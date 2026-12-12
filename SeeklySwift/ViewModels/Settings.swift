@@ -1,6 +1,43 @@
 import SwiftUI
+import UIKit
 import UserNotifications
 import BackgroundTasks
+
+/// 顶栏与底栏玻璃材质样式
+enum ChromeGlassStyle: String, CaseIterable, Identifiable {
+    case liquidRegular = "liquid_regular"   // iOS 26 液态玻璃（常规）
+    case liquidClear   = "liquid_clear"     // iOS 26 液态玻璃（通透）
+    case frostedBlur   = "frosted_blur"     // 经典毛玻璃（全系统统一）
+    case solidTint     = "solid_tint"       // 纯色半透明（无模糊）
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .liquidRegular: return "液态常规"
+        case .liquidClear:   return "液态通透"
+        case .frostedBlur:   return "经典毛玻璃"
+        case .solidTint:     return "纯色半透明"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .liquidRegular: return "iOS 26 常规液态玻璃（低版本自动降级毛玻璃）"
+        case .liquidClear:   return "更清透的液态折射（低版本降级超薄毛玻璃）"
+        case .frostedBlur:   return "传统系统高斯模糊材质，层次稳定"
+        case .solidTint:     return "关闭背景模糊，仅显示自定义半透明底色"
+        }
+    }
+}
+
+/// 顶栏/底栏预设颜色（hex 为空代表自动冷灰，随日夜模式切换）
+struct ChromeColorPreset: Identifiable {
+    let id: String
+    let name: String
+    let hex: String          // "" 表示自动冷灰
+    let previewColor: Color
+}
 
 @MainActor
 final class AppSettings: ObservableObject {
@@ -23,6 +60,55 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.notifyInbox") var notifyInbox = false
     @AppStorage("set.keywords") var keywordsText = ""
     @AppStorage("set.sort") var sortRaw = SortMode.newPost.rawValue
+
+    // MARK: 顶栏与底栏外观 & 缩回/固定
+    /// 玻璃样式：liquid_regular / liquid_clear / frosted_blur / solid_tint
+    @AppStorage("set.chrome.style") var chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+    /// 顶栏/底栏着色 Hex（空字符串 = 自动冷灰，浅色 #E3E3E8 / 深色 #29292E）
+    @AppStorage("set.chrome.tintHex") var chromeTintHex = ""
+    /// 顶栏/底栏着色不透明度（0.0 ~ 0.95，默认 0.58）
+    @AppStorage("set.chrome.tintAlpha") var chromeTintAlpha = 0.58
+    /// 顶栏/底栏胶囊描边不透明度（0.0 ~ 0.28，默认 0.10）
+    @AppStorage("set.chrome.borderAlpha") var chromeBorderAlpha = 0.10
+    /// 顶栏滚动自动缩回（true = 滚动隐藏，false = 始终固定）
+    @AppStorage("set.chrome.topAutoHide") var topBarAutoHide = true
+    /// 底栏滚动自动缩回（true = 滚动缩成胶囊，false = 始终固定展开）
+    @AppStorage("set.chrome.bottomAutoHide") var bottomBarAutoHide = true
+
+    static let chromeColorPresets: [ChromeColorPreset] = [
+        ChromeColorPreset(id: "auto",   name: "自动冷灰", hex: "",        previewColor: Color(red: 0.89, green: 0.89, blue: 0.91)),
+        ChromeColorPreset(id: "white",  name: "纯白",     hex: "#FFFFFF", previewColor: .white),
+        ChromeColorPreset(id: "ice",    name: "浅蓝灰",   hex: "#DDE7F2", previewColor: Color(red: 0.867, green: 0.906, blue: 0.949)),
+        ChromeColorPreset(id: "warm",   name: "暖米灰",   hex: "#EFECE6", previewColor: Color(red: 0.937, green: 0.925, blue: 0.902)),
+        ChromeColorPreset(id: "sage",   name: "淡雾绿",   hex: "#E2ECE7", previewColor: Color(red: 0.886, green: 0.925, blue: 0.906)),
+        ChromeColorPreset(id: "lilac",  name: "淡紫灰",   hex: "#EAE7F2", previewColor: Color(red: 0.918, green: 0.906, blue: 0.949)),
+        ChromeColorPreset(id: "slate",  name: "深炭灰",   hex: "#29292E", previewColor: Color(red: 0.161, green: 0.161, blue: 0.180)),
+    ]
+
+    var chromeGlassStyle: ChromeGlassStyle {
+        get { ChromeGlassStyle(rawValue: chromeGlassStyleRaw) ?? .liquidRegular }
+        set { chromeGlassStyleRaw = newValue.rawValue }
+    }
+
+    /// 根据当前日夜模式和用户设置解析出 UIColor（不含 alpha）
+    func resolvedChromeTintBaseColor(dark: Bool) -> UIColor {
+        if let custom = UIColor(chromeHex: chromeTintHex) {
+            return custom
+        }
+        return dark
+            ? UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1)
+            : UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 1)
+    }
+
+    /// 恢复顶栏与底栏默认外观与滚动行为
+    func resetChromeBarAppearance() {
+        chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+        chromeTintHex = ""
+        chromeTintAlpha = 0.58
+        chromeBorderAlpha = 0.10
+        topBarAutoHide = true
+        bottomBarAutoHide = true
+    }
 
     static let accents: [(String, Color)] = [
         ("橙", .orange), ("蓝", .blue), ("绿", .green), ("红", .red),
@@ -199,5 +285,26 @@ enum NotifyService {
         let c = UNMutableNotificationContent(); c.title = title; c.body = body; c.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+}
+
+extension UIColor {
+    convenience init?(chromeHex: String) {
+        let s = chromeHex.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "#", with: "")
+        guard s.count == 6, let val = UInt32(s, radix: 16) else { return nil }
+        let r = CGFloat((val >> 16) & 0xFF) / 255.0
+        let g = CGFloat((val >> 8) & 0xFF) / 255.0
+        let b = CGFloat(val & 0xFF) / 255.0
+        self.init(red: r, green: g, blue: b, alpha: 1)
+    }
+
+    var chromeHexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#E3E3E8" }
+        return String(format: "#%02X%02X%02X",
+                      Int(round(min(max(r, 0), 1) * 255)),
+                      Int(round(min(max(g, 0), 1) * 255)),
+                      Int(round(min(max(b, 0), 1) * 255)))
     }
 }

@@ -58,17 +58,22 @@ final class ScrollChromeController: ObservableObject {
     /// offsetY: 0 at top, grows as the user scrolls down (content moves up).
     func handle(id: String, offsetY: CGFloat) {
         let currentY = offsetY
+        let settings = AppSettings.shared
+
+        // 固定模式直接归零，不再跟随滚动偏移
+        if !settings.topBarAutoHide && topOffset != 0 {
+            topOffset = 0
+        }
+        if !settings.bottomBarAutoHide {
+            bottomLocked = false
+            if bottomOffset != 0 { bottomOffset = 0 }
+        }
+
         if keyboardUp {
-            // Keyboard up: pause all chrome accumulation, change nothing.
-            // In particular do NOT expand a shrunk bottom bar.
             lastScrollY[id] = currentY
             return
         }
         if currentY <= 0 {
-            // Back at the top the TOP bar always shows. The bottom bar
-            // does not auto-expand here either: a shrunk/locked capsule
-            // stays shrunk until tapped. Boundary value already 0:
-            // do not republish @Published every frame.
             if topOffset != 0 { topOffset = 0 }
             lastScrollY[id] = currentY
             return
@@ -76,15 +81,11 @@ final class ScrollChromeController: ObservableObject {
         if let last = lastScrollY[id] {
             let delta = currentY - last
             if delta != 0 {
-                // Top bar: follows the scroll both ways (down hides, up shows).
-                // Assign only on change: clamped at a boundary, further
-                // scrolling in the same direction must not republish.
-                let newTop = min(topHideDistance, max(0, topOffset + delta))
-                if newTop != topOffset { topOffset = newTop }
-                // Bottom bar: while locked, scroll deltas never move it.
-                // Before the latch engages it still follows both ways; once
-                // it reaches the fully-shrunk capsule it latches.
-                if !bottomLocked {
+                if settings.topBarAutoHide {
+                    let newTop = min(topHideDistance, max(0, topOffset + delta))
+                    if newTop != topOffset { topOffset = newTop }
+                }
+                if settings.bottomBarAutoHide && !bottomLocked {
                     let suppressingShrink = delta > 0 && Date() < suppressBottomUntil
                     if !suppressingShrink {
                         let newBottom = min(bottomHideDistance,
@@ -95,10 +96,18 @@ final class ScrollChromeController: ObservableObject {
                 }
             }
         }
-        // Always take the newest position as the next frame's baseline:
-        // fully hidden + more scrolling accumulates nothing extra, and
-        // scrolling back up starts restoring the top bar on the first frame.
         lastScrollY[id] = currentY
+    }
+
+    /// 切换「固定 / 自动缩回」开关时调用：切到固定立即平滑展开对应栏
+    func applyPinSettings() {
+        let settings = AppSettings.shared
+        if !settings.topBarAutoHide {
+            expand()
+        }
+        if !settings.bottomBarAutoHide {
+            expandBottomBar(suppressShrink: false)
+        }
     }
 
     /// Show the TOP bar only (refresh, category switch, ...). This used
@@ -331,8 +340,10 @@ struct SwipeBackEnabler: UIViewRepresentable {
 //   off (useIsLiquidGlassActive / isLiquidGlassSupported); the glass
 //   itself is the system GlassView with glassEffectStyle "regular"
 //   (default), isInteractive false unless a button asks for it.
-//   1.1.24 deviation: a soft cool-grey tint is applied (zhihu uses
-//   none) so the capsules read against a pure-white page.
+//   Deviation: a soft cool-grey tint is applied by default (zhihu
+//   uses none) so the capsules read against a pure-white page;
+//   1.1.25 makes style/tint/alpha/border user-customizable in
+//   Settings (defaults = the 1.1.24 cool-grey values).
 // - src/components/home/GlassTopNavigation.tsx: the top track is that
 //   regular GlassView as an absolute-fill layer BEHIND the tabs
 //   (pointerEvents none), colorScheme forced light/dark, inside a
@@ -350,8 +361,8 @@ struct SwipeBackEnabler: UIViewRepresentable {
 //   BlurView intensity 100 (top) / 130 (bottom), tint light/dark, over
 //   rgba(255,255,255,0.85) light / rgba(0,0,0,0.7) dark, same hairline
 //   border, same radius (bottom 32/64). Mapped below to
-//   systemThinMaterial (100) / systemMaterial (130); 1.1.24 deepens
-//   the ground colours to cool grey for contrast on white pages.
+//   systemThinMaterial (100) / systemMaterial (130) with the
+//   customizable cool-grey tint (1.1.24/1.1.25) for contrast.
 //
 // Why the bars read as solid white before: they used CommonViews'
 // glassCapsule, which wrapped the glass in a SwiftUI .clipShape mask,
@@ -368,21 +379,21 @@ struct SwipeBackEnabler: UIViewRepresentable {
 // unmasked) and the hairline border. No opacity, no shadow, no fill.
 struct ChromeGlassBackground: UIViewRepresentable {
     var cornerRadius: CGFloat
-    /// zhihu BlurView intensity for the non-glass fallback: 100 top, 130 bottom.
     var fallbackIntensity: CGFloat
     var dark: Bool
     var reduceTransparency: Bool
+    var style: ChromeGlassStyle
+    var tintBaseColor: UIColor
+    var tintAlpha: CGFloat
 
     final class Coordinator {
-        var key = ""
+        var structureKey = ""
         var effectView: UIVisualEffectView?
+        var solidView: UIView?
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    /// FloatingSurface.isLiquidGlassSupported + useIsLiquidGlassActive:
-    /// iOS 26+ glass API present, Reduce Transparency off. Runtime class
-    /// lookup, so this still compiles/runs with deployment target iOS 17.
-    private var liquidGlassActive: Bool {
+    private var liquidGlassAvailable: Bool {
         !reduceTransparency
             && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
             && NSClassFromString("UIGlassEffect") != nil
@@ -401,35 +412,56 @@ struct ChromeGlassBackground: UIViewRepresentable {
     }
 
     private func configure(_ container: UIView, context: Context) {
-        // zhihu wrapper: borderRadius = half the height, overflow hidden.
-        // Updated on every pass so the bottom capsule's shrink animation
-        // (height 64 -> 52, radius height/2) tracks without rebuilding
-        // the effect. The effect view itself gets no corner radius, no
-        // clipsToBounds and no masksToBounds.
         container.layer.cornerRadius = cornerRadius
         container.layer.cornerCurve = .continuous
         container.clipsToBounds = true
 
-        let glass = liquidGlassActive
-        let key = "\(glass)|\(dark)|\(fallbackIntensity)"
-        guard context.coordinator.key != key else { return }
-        context.coordinator.key = key
-        context.coordinator.effectView?.removeFromSuperview()
+        let clampedAlpha = min(max(tintAlpha, 0), 0.95)
+        let useLiquid = (style == .liquidRegular || style == .liquidClear) && liquidGlassAvailable
+        let structureKey = "\(style.rawValue)|\(useLiquid)|\(dark)|\(fallbackIntensity)|\(reduceTransparency)"
 
-        let effectView: UIVisualEffectView
-        if glass, let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
-            // GlassView glassEffectStyle="regular", not interactive.
-            // 1.1.24: 柔和冷灰 tint 拉出与白色主页面的层级区分，
-            // 保留液态玻璃折射透光（原 tint nil 在白底上几乎透明）。
+        // 1. 纯色半透明模式（无模糊）
+        if style == .solidTint || reduceTransparency {
+            if context.coordinator.structureKey != structureKey {
+                context.coordinator.structureKey = structureKey
+                context.coordinator.effectView?.removeFromSuperview()
+                context.coordinator.effectView = nil
+                context.coordinator.solidView?.removeFromSuperview()
+
+                let solid = UIView()
+                solid.isUserInteractionEnabled = false
+                solid.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(solid)
+                NSLayoutConstraint.activate([
+                    solid.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    solid.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    solid.topAnchor.constraint(equalTo: container.topAnchor),
+                    solid.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                ])
+                context.coordinator.solidView = solid
+            }
+            // 纯色模式下默认略微提高不透明度，避免过淡看不清文字
+            let solidAlpha = reduceTransparency ? max(clampedAlpha, 0.88) : clampedAlpha
+            context.coordinator.solidView?.backgroundColor = tintBaseColor.withAlphaComponent(solidAlpha)
+            return
+        }
+
+        // 2. 液态玻璃（iOS 26+）或 经典毛玻璃（全系统 / iOS 17–18 降级）
+        context.coordinator.solidView?.removeFromSuperview()
+        context.coordinator.solidView = nil
+
+        if useLiquid, let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
+            // 液态玻璃：tintColor 变化需重新赋 effect，原地更新无须拆装约束
             let effect = glassClass.init()
             if effect.responds(to: Selector(("setStyle:"))) {
-                effect.setValue(0, forKey: "style") // UIGlassEffectStyleRegular
+                // 0 = UIGlassEffectStyleRegular, 1 = UIGlassEffectStyleClear
+                let styleCode = (style == .liquidClear) ? 1 : 0
+                effect.setValue(styleCode, forKey: "style")
             }
             if effect.responds(to: Selector(("setTintColor:"))) {
-                // 浅色 #E4E4E8 叠色 / 深色 #28282D 叠色
-                let tint = dark
-                    ? UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0.65)
-                    : UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 0.58)
+                let tint: UIColor? = clampedAlpha <= 0.01
+                    ? nil
+                    : tintBaseColor.withAlphaComponent(clampedAlpha)
                 effect.setValue(tint, forKey: "tintColor")
             }
             if effect.responds(to: Selector(("setIsInteractive:"))) {
@@ -437,32 +469,59 @@ struct ChromeGlassBackground: UIViewRepresentable {
             } else if effect.responds(to: Selector(("setInteractive:"))) {
                 effect.setValue(false, forKey: "interactive")
             }
-            effectView = UIVisualEffectView(effect: effect)
-            effectView.contentView.backgroundColor = .clear
+
+            if let existing = context.coordinator.effectView,
+               context.coordinator.structureKey == structureKey {
+                existing.effect = effect
+                existing.overrideUserInterfaceStyle = dark ? .dark : .light
+            } else {
+                context.coordinator.structureKey = structureKey
+                context.coordinator.effectView?.removeFromSuperview()
+                let ev = UIVisualEffectView(effect: effect)
+                ev.backgroundColor = .clear
+                ev.contentView.backgroundColor = .clear
+                ev.isUserInteractionEnabled = false
+                ev.overrideUserInterfaceStyle = dark ? .dark : .light
+                ev.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(ev)
+                NSLayoutConstraint.activate([
+                    ev.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    ev.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    ev.topAnchor.constraint(equalTo: container.topAnchor),
+                    ev.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                ])
+                context.coordinator.effectView = ev
+            }
         } else {
-            // BlurView fallback: intensity 100/130, tint light/dark.
-            // 1.1.24: 浅冷灰替代纯白底（原 white 0.85 / black 0.7
-            // 在白底页面上对比不足），与液态玻璃 tint 同色系。
-            effectView = UIVisualEffectView(
-                effect: UIBlurEffect(style: fallbackIntensity >= 130
-                    ? .systemMaterial : .systemThinMaterial))
-            effectView.contentView.backgroundColor = dark
-                ? UIColor(red: 0.14, green: 0.14, blue: 0.16, alpha: 0.80)
-                : UIColor(red: 0.92, green: 0.92, blue: 0.94, alpha: 0.86)
+            // 经典毛玻璃 / iOS 17–18 降级路径
+            let blurStyle: UIBlurEffect.Style
+            if style == .liquidClear {
+                blurStyle = .systemUltraThinMaterial
+            } else {
+                blurStyle = fallbackIntensity >= 130 ? .systemMaterial : .systemThinMaterial
+            }
+
+            if context.coordinator.structureKey != structureKey || context.coordinator.effectView == nil {
+                context.coordinator.structureKey = structureKey
+                context.coordinator.effectView?.removeFromSuperview()
+                let ev = UIVisualEffectView(effect: UIBlurEffect(style: blurStyle))
+                ev.backgroundColor = .clear
+                ev.isUserInteractionEnabled = false
+                ev.overrideUserInterfaceStyle = dark ? .dark : .light
+                ev.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(ev)
+                NSLayoutConstraint.activate([
+                    ev.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    ev.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                    ev.topAnchor.constraint(equalTo: container.topAnchor),
+                    ev.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                ])
+                context.coordinator.effectView = ev
+            }
+            context.coordinator.effectView?.overrideUserInterfaceStyle = dark ? .dark : .light
+            context.coordinator.effectView?.contentView.backgroundColor =
+                tintBaseColor.withAlphaComponent(clampedAlpha)
         }
-        effectView.backgroundColor = .clear
-        effectView.isUserInteractionEnabled = false
-        // GlassTopNavigation forces colorScheme light/dark (not auto).
-        effectView.overrideUserInterfaceStyle = dark ? .dark : .light
-        effectView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(effectView)
-        NSLayoutConstraint.activate([
-            effectView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            effectView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            effectView.topAnchor.constraint(equalTo: container.topAnchor),
-            effectView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        context.coordinator.effectView = effectView
     }
 }
 
@@ -471,26 +530,27 @@ struct ChromeGlassCapsuleModifier: ViewModifier {
     var fallbackIntensity: CGFloat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @EnvironmentObject private var settings: AppSettings
 
     func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let borderOpacity = min(max(settings.chromeBorderAlpha, 0), 0.28)
         content
-            // Absolute-fill glass behind the content, pointerEvents none
-            // (GlassTopNavigation tabsTrackGlass), nothing else layered
-            // over or under it: no fill, no sheen, no shadow, no mask.
             .background(ChromeGlassBackground(
                 cornerRadius: radius,
                 fallbackIntensity: fallbackIntensity,
-                dark: scheme == .dark,
-                reduceTransparency: reduceTransparency))
-            // Hairline border; 1.1.24 加深描边（原 secondary 0.16
-            // 在白底上过淡），浅/深色轮廓都清晰。
+                dark: dark,
+                reduceTransparency: reduceTransparency,
+                style: settings.chromeGlassStyle,
+                tintBaseColor: settings.resolvedChromeTintBaseColor(dark: dark),
+                tintAlpha: CGFloat(settings.chromeTintAlpha)))
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        scheme == .dark
-                            ? Color.white.opacity(0.15)
-                            : Color.black.opacity(0.10),
-                        lineWidth: 0.5)
+                        dark
+                            ? Color.white.opacity(borderOpacity * 1.4)
+                            : Color.black.opacity(borderOpacity),
+                        lineWidth: borderOpacity > 0.005 ? 0.5 : 0)
                     .allowsHitTesting(false))
     }
 }

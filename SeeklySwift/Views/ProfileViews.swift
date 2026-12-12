@@ -435,6 +435,10 @@ struct ProfileView: View {
             rowDivider
             layoutSizeRow
             rowDivider
+            NavigationLink { ChromeBarSettingsView() } label: {
+                rowLabel("顶栏与底栏外观", icon: "rectangle.topthird.inset.filled", color: .cyan, chevron: true)
+            }.buttonStyle(.plain)
+            rowDivider
             settingPicker("评论浏览方式", icon: "text.justify.left", color: .brown,
                           selection: $settings.commentMode,
                           options: [("scroll", "连续滚动"), ("page", "翻页")],
@@ -1652,5 +1656,238 @@ struct EditProfileView: View {
                                 height: size.height * side / crop))
         }
         return out.pngData()
+    }
+}
+
+// MARK: - 顶栏与底栏外观 & 缩回/固定设置
+struct ChromeBarSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
+
+    /// 绑定系统 ColorPicker（读取/写回 chromeTintHex）
+    private var customColorBinding: Binding<Color> {
+        Binding(
+            get: {
+                let ui = settings.resolvedChromeTintBaseColor(dark: scheme == .dark)
+                return Color(uiColor: ui)
+            },
+            set: { newColor in
+                let ui = UIColor(newColor)
+                settings.chromeTintHex = ui.chromeHexString
+            }
+        )
+    }
+
+    var body: some View {
+        List {
+            // 1. 实时效果预览
+            Section {
+                previewCard
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+            } header: {
+                Text("实时预览")
+            }
+
+            // 2. 顶部 / 底部栏缩回与固定
+            Section {
+                Toggle(isOn: $settings.topBarAutoHide) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("顶栏滚动自动缩回")
+                        Text(settings.topBarAutoHide ? "上滑隐藏、下滑出现" : "始终固定在屏幕顶部")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .onChange(of: settings.topBarAutoHide) { _, _ in
+                    ScrollChromeController.shared.applyPinSettings()
+                }
+
+                Toggle(isOn: $settings.bottomBarAutoHide) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("底栏滚动自动缩回")
+                        Text(settings.bottomBarAutoHide ? "上滑缩成小胶囊，点击展开" : "始终固定展开在底部")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .onChange(of: settings.bottomBarAutoHide) { _, _ in
+                    ScrollChromeController.shared.applyPinSettings()
+                }
+            } header: {
+                Text("滚动缩回与固定")
+            }
+
+            // 3. 玻璃样式
+            Section {
+                Picker("玻璃样式", selection: $settings.chromeGlassStyleRaw) {
+                    ForEach(ChromeGlassStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(settings.chromeGlassStyle.subtitle)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } header: {
+                Text("材质样式")
+            }
+
+            // 4. 颜色调节（预设色板 + 自定义取色）
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(AppSettings.chromeColorPresets) { preset in
+                            let selected = settings.chromeTintHex.caseInsensitiveCompare(preset.hex) == .orderedSame
+                            Button {
+                                settings.chromeTintHex = preset.hex
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Circle()
+                                        .fill(preset.previewColor)
+                                        .frame(width: 30, height: 30)
+                                        .overlay(
+                                            Circle().stroke(
+                                                selected ? settings.accent : Color.secondary.opacity(0.3),
+                                                lineWidth: selected ? 2.5 : 1)
+                                        )
+                                        .overlay {
+                                            if selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundColor(preset.id == "slate" ? .white : settings.accent)
+                                            }
+                                        }
+                                    Text(preset.name)
+                                        .font(.caption2)
+                                        .foregroundColor(selected ? settings.accent : .secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                ColorPicker("自定义颜色", selection: customColorBinding, supportsOpacity: false)
+            } header: {
+                Text("底色调节")
+            }
+
+            // 5. 透明度与描边滑块
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("背景透明度")
+                        Spacer()
+                        Text("\(Int(round(settings.chromeTintAlpha * 100)))%")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.chromeTintAlpha, in: 0.0...0.95, step: 0.01)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("边缘描边强度")
+                        Spacer()
+                        Text("\(Int(round(settings.chromeBorderAlpha * 100)))%")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.chromeBorderAlpha, in: 0.0...0.28, step: 0.01)
+                }
+            } header: {
+                Text("透明度与边框")
+            }
+
+            // 6. 恢复默认
+            Section {
+                Button(role: .destructive) {
+                    withAnimation {
+                        settings.resetChromeBarAppearance()
+                        ScrollChromeController.shared.applyPinSettings()
+                    }
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("恢复默认外观与滚动行为")
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .navigationTitle("顶栏与底栏外观")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+    }
+
+    /// 模拟真实页面底图（含彩色内容块）叠加真实 ChromeGlassCapsule，所见即所得
+    private var previewCard: some View {
+        ZStack {
+            // 模拟主页面内容背景（含色块，方便观察透光折射效果）
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(settings.accent.opacity(0.28))
+                        .frame(width: 64, height: 34)
+                    VStack(alignment: .leading, spacing: 5) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.secondary.opacity(0.28))
+                            .frame(height: 10)
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.secondary.opacity(0.16))
+                            .frame(width: 140, height: 8)
+                    }
+                }
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.blue.opacity(0.22))
+                        .frame(height: 36)
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.purple.opacity(0.22))
+                        .frame(height: 36)
+                }
+            }
+            .padding(14)
+
+            VStack(spacing: 18) {
+                // 模拟顶栏胶囊
+                HStack(spacing: 8) {
+                    Text("全部").font(.caption).foregroundColor(.primary)
+                    Text("推荐")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(settings.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(settings.accent.opacity(0.24))
+                        .clipShape(Capsule())
+                    Text("技术").font(.caption).foregroundColor(.primary)
+                    Text("情报").font(.caption).foregroundColor(.primary)
+                    Text("测评").font(.caption).foregroundColor(.primary)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .chromeGlassCapsule(radius: 20, fallbackIntensity: 100)
+
+                // 模拟底栏胶囊
+                HStack(spacing: 24) {
+                    Image(systemName: "house.fill").foregroundColor(settings.accent)
+                    Image(systemName: "clock.arrow.circlepath").foregroundColor(.primary)
+                    Image(systemName: "magnifyingglass").foregroundColor(.primary)
+                    Image(systemName: "bell").foregroundColor(.primary)
+                    Image(systemName: "person").foregroundColor(.primary)
+                }
+                .font(.system(size: 16))
+                .padding(.horizontal, 22).padding(.vertical, 12)
+                .chromeGlassCapsule(radius: 24, fallbackIntensity: 130)
+            }
+            .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.secondary.opacity(0.15), lineWidth: 0.5)
+        )
     }
 }
