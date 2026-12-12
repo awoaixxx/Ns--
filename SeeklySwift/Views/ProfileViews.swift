@@ -34,7 +34,7 @@ struct LoginWebView: UIViewRepresentable {
             let url = wv.url?.absoluteString ?? ""
             let leftLoginPage = !url.contains("/signIn") && !url.contains("/signin") && !url.contains("/login") && url.contains("nodeseek.com")
             let cookies = await WebCookieSync.pullFromWebView()
-            let hasSession = cookies.contains { SessionStore.isAccountSession($0) }
+            let hasSession = cookies.contains { NSCookieClass.isAccountSession($0) }
             var domLoggedIn = false
             if let html = (try? await wv.evaluateJavaScript("document.documentElement.outerHTML")) as? String {
                 domLoggedIn = HTMLParse.isLoggedInPage(html) && !HTTPClient.isCloudflare(html, status: 403)

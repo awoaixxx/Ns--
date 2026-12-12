@@ -67,13 +67,15 @@ enum HTMLParse {
     /// collectionCount,collected,comments[{commentId,floorIndex,markdown,poster{uid},
     /// upvoteCount,likeCount,dislikeCount,upvoted,pined}]}。
     static func configRoot(_ doc: Document) -> [String: Any]? {
-        if let payload = text(sel(doc, "script#temp-script").first), !payload.isEmpty,
+        let payload = text(sel(doc, "script#temp-script").first)
+        if !payload.isEmpty,
            let data = Data(base64Encoded: payload, options: [.ignoreUnknownCharacters]),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return root
         }
-        if let payload = text(sel(doc, "script#nodeseek-captured-config").first), !payload.isEmpty,
-           let data = payload.data(using: .utf8),
+        let payload2 = text(sel(doc, "script#nodeseek-captured-config").first)
+        if !payload2.isEmpty,
+           let data = payload2.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return root
         }
@@ -421,7 +423,7 @@ enum HTMLParse {
         if let card = sel(doc, "#nsk-right-panel-container .user-card, .user-card").first {
             let nameEl = sel(card, "a.Username, a[href*=/space/]").first
             let name = text(nameEl)
-            let uid = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
+            let uid: Int? = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
                 ?? sel(card, "a[href*=/space/]").first.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
             if let uid {
                 return NSUser(uid: uid, name: name.isEmpty ? "用户\(uid)" : name,
