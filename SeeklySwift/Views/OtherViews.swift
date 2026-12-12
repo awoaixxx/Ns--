@@ -72,7 +72,7 @@ struct SearchView: View {
                         ForEach(Array(hot.prefix(10).enumerated()), id: \.element.id) { i, post in
                             Button { selected = post; local.recordView(post) } label: {
                                 HStack(spacing: 4) {
-                                    Text("\(i + 1)").font(.system(size: 15, weight: .bold))
+                                    Text(verbatim: String(i + 1)).font(.system(size: 15, weight: .bold))
                                         .foregroundColor(i < 3 ? .red : .secondary).frame(width: 28)
                                     PostRow(post: post)
                                 }
@@ -169,7 +169,7 @@ struct MessagesView: View {
                                                 Text(t.lastText).font(settings.font(14)).foregroundColor(.secondary).lineLimit(1)
                                                 Spacer()
                                                 if t.unread > 0 {
-                                                    Text("\(t.unread)").font(.caption2).foregroundColor(.white)
+                                                    Text(verbatim: String(t.unread)).font(.caption2).foregroundColor(.white)
                                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                                         .background(Color.red).clipShape(Capsule())
                                                 }
@@ -480,7 +480,7 @@ struct UserProfileView: View {
                         RoleBadges(roles: user?.roles ?? [])
                         Spacer()
                     }
-                    Text(metaLine).font(.footnote).foregroundColor(.secondary)
+                    Text(verbatim: metaLine).font(.footnote).foregroundColor(.secondary)
                 }
             }
             HStack(spacing: 0) {

@@ -322,9 +322,9 @@ struct PostDetailView: View {
 
         Rectangle().fill(Color.secondary.opacity(0.1)).frame(height: 10)
         HStack {
-            Text("\(d.totalComments) 条回复").font(settings.font(15, weight: .medium)).foregroundColor(.secondary)
+            Text(verbatim: "\(d.totalComments) 条回复").font(settings.font(15, weight: .medium)).foregroundColor(.secondary)
             Spacer()
-            Text("已加载 \(vm.loadedPages)/\(max(d.totalPages, 1)) 页")
+            Text(verbatim: "已加载 \(vm.loadedPages)/\(max(d.totalPages, 1)) 页")
                 .font(settings.font(13)).foregroundColor(.secondary)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -345,7 +345,7 @@ struct PostDetailView: View {
             HStack(spacing: 16) {
                 Button("上一页") { Task { await vm.goPage(max(1, vm.loadedPages - 1)) } }
                     .disabled(vm.loadedPages <= 1)
-                Text("\(vm.loadedPages)/\(max(d.totalPages, 1))").foregroundColor(.secondary)
+                Text(verbatim: "\(vm.loadedPages)/\(max(d.totalPages, 1))").foregroundColor(.secondary)
                 Button("下一页") { Task { await vm.goPage(min(d.totalPages, vm.loadedPages + 1)) } }
                     .disabled(vm.loadedPages >= d.totalPages)
             }
@@ -359,7 +359,7 @@ struct PostDetailView: View {
             reactButton("hand.thumbsup", likes, kind: "like", postID: postID)
             Spacer()
             Button { Task { await react("chicken", postID) } } label: {
-                HStack(spacing: 4) { Text("🍗"); if chicken > 0 { Text("\(chicken)") } }
+                HStack(spacing: 4) { Text("🍗"); if chicken > 0 { Text(verbatim: String(chicken)) } }
             }
             Spacer()
             reactButton("hand.thumbsdown", dislikes, kind: "dislike", postID: postID)
@@ -376,7 +376,7 @@ struct PostDetailView: View {
     }
     private func reactButton(_ icon: String, _ count: Int, kind: String, postID: Int) -> some View {
         Button { Task { await react(kind, postID) } } label: {
-            HStack(spacing: 4) { Image(systemName: icon); if count > 0 { Text("\(count)") } }
+            HStack(spacing: 4) { Image(systemName: icon); if count > 0 { Text(verbatim: String(count)) } }
         }
     }
     private func react(_ kind: String, _ postID: Int) async {
@@ -572,7 +572,7 @@ struct CommentRow: View {
                         Label("查看主页", systemImage: "person")
                     }
                 } label: { Image(systemName: "ellipsis") }
-                Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
+                Text(verbatim: "#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
             }
             .font(.system(size: 14)).foregroundColor(.secondary)
             if let replyTo {
@@ -599,16 +599,16 @@ struct CommentRow: View {
             HStack {
                 Button { Task { await react("like") } } label: {
                     HStack(spacing: 4) { Image(systemName: "hand.thumbsup")
-                        if comment.likes > 0 { Text("\(comment.likes)") } }
+                        if comment.likes > 0 { Text(verbatim: String(comment.likes)) } }
                 }
                 Spacer()
                 Button { Task { await react("chicken") } } label: {
-                    HStack(spacing: 4) { Text("🍗"); if comment.chicken > 0 { Text("\(comment.chicken)") } }
+                    HStack(spacing: 4) { Text("🍗"); if comment.chicken > 0 { Text(verbatim: String(comment.chicken)) } }
                 }
                 Spacer()
                 Button { Task { await react("dislike") } } label: {
                     HStack(spacing: 4) { Image(systemName: "hand.thumbsdown")
-                        if comment.dislikes > 0 { Text("\(comment.dislikes)") } }
+                        if comment.dislikes > 0 { Text(verbatim: String(comment.dislikes)) } }
                 }
                 Spacer()
                 Button(settings.t("回复")) { showReply = true }

@@ -301,7 +301,7 @@ struct EditorSheet: View {
                 if uploading {
                     HStack(spacing: 10) {
                         ProgressView(value: uploadProgress)
-                        Text("上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
+                        Text(verbatim: "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
                             .font(.footnote).foregroundColor(.secondary)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 8)
@@ -542,11 +542,21 @@ struct NodeImageAuthWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        // 授权按钮走 window.open 新窗口：不处理就会被弹窗拦截
+        // （真机红条「无法打开授权窗口」）。对照 NS Connect
+        // NodeImageAuthViewController：允许 JS 开窗 + WKUIDelegate
+        // createWebViewWith 把弹窗 WebView 叠在同一视图打开。
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.customUserAgent = NSConfig.userAgent
+        wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
         context.coordinator.webView = wv
         context.coordinator.onKey = onKey
-        wv.load(URLRequest(url: URL(string: "https://www.nodeimage.com/")!))
+        Task { @MainActor in
+            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
+            wv.load(URLRequest(url: URL(string: "https://www.nodeimage.com/")!))
+        }
         context.coordinator.startPolling()
         return wv
     }
@@ -554,9 +564,57 @@ struct NodeImageAuthWebView: UIViewRepresentable {
     func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) { coordinator.stop() }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         weak var webView: WKWebView?
+        private var popupWebView: WKWebView?
         var onKey: (() -> Void)?
+
+        // window.open 新窗口：在同一视图叠一层弹窗 WebView 打开
+        // NodeSeek 授权页，授权完成回跳 nodeimage.com 后关掉弹窗、
+        // 继续轮询提取 Key（对照 NS Connect 同名委托实现）。
+        func webView(_ webView: WKWebView,
+                     createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            guard navigationAction.targetFrame == nil else { return nil }
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.customUserAgent = NSConfig.userAgent
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.translatesAutoresizingMaskIntoConstraints = false
+            popupWebView?.removeFromSuperview()
+            popupWebView = popup
+            if let host = webView.superview ?? Optional(webView) {
+                host.addSubview(popup)
+                NSLayoutConstraint.activate([
+                    popup.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                    popup.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                    popup.topAnchor.constraint(equalTo: host.topAnchor),
+                    popup.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                ])
+            }
+            return popup
+        }
+        func webViewDidClose(_ webView: WKWebView) {
+            guard webView === popupWebView else { return }
+            popupWebView?.removeFromSuperview()
+            popupWebView = nil
+            if let wv = self.webView { Task { @MainActor in await self.poll(wv) } }
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // 弹窗授权完成回跳 nodeimage.com：关弹窗，回主页面取 Key
+            if webView === popupWebView,
+               webView.url?.host?.lowercased().contains("nodeimage.com") == true {
+                popupWebView?.removeFromSuperview()
+                popupWebView = nil
+                if let wv = self.webView {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        await self.poll(wv)
+                    }
+                }
+            }
+        }
         private var timer: Timer?
         private var done = false
         private var clickedAuth = false

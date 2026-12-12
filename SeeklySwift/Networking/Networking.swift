@@ -240,6 +240,14 @@ final class HTTPClient {
 
     /// GET page HTML; on CF block, fall back to hidden WKWebView outerHTML.
     func getHTML(_ path: String) async throws -> String {
+        try await getHTMLResolved(path).html
+    }
+
+    /// 同 getHTML，另回重定向后的最终 URL。按名进主页走
+    /// /member?t={name}，站点会重定向到 /space/{uid}，最终 URL
+    /// 本身就是 uid 来源（旧实现只拿 HTML、丢掉跳转目标，
+    /// 中文名解析不到 uid 导致主页加载失败）。
+    func getHTMLResolved(_ path: String) async throws -> (html: String, finalURL: URL?) {
         let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path)!
         let req = await makeRequest(url, method: "GET", body: nil, json: false, extra: [:])
         do {
@@ -248,12 +256,12 @@ final class HTTPClient {
             let html = String(decoding: data, as: UTF8.self)
             await syncResponseCookies(resp)
             if Self.isCloudflare(html, status: status) || status == 403 || status == 503 {
-                return try await WebFallback.shared.fetchHTML(url: url)
+                return (try await WebFallback.shared.fetchHTML(url: url), resp.url)
             }
             if status >= 400 { throw NSErr.http(status, html) }
-            return html
+            return (html, resp.url)
         } catch let e as NSErr { throw e }
-        catch { return try await WebFallback.shared.fetchHTML(url: url) }
+        catch { return (try await WebFallback.shared.fetchHTML(url: url), nil) }
     }
 
     func requestJSON(_ path: String, method: String = "GET", body: [String: Any]? = nil,

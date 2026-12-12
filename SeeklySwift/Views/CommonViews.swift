@@ -317,7 +317,7 @@ struct PostRow: View {
                         Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
                         Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
                         Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text("\(post.comments)").font(settings.font(13)).foregroundColor(.secondary)
+                        Text(verbatim: String(post.comments)).font(settings.font(13)).foregroundColor(.secondary)
                     }
                 }
             }
@@ -359,7 +359,7 @@ struct LevelBadge: View {
     var joinedDays: Int? = nil
     var body: some View {
         let c: Color = level == 0 ? .red : .orange
-        Text(joinedDays.map { "Lv \(level) · \($0)天" } ?? "Lv \(level)")
+        Text(verbatim: joinedDays.map { "Lv \(level) · \($0)天" } ?? "Lv \(level)")
             .font(.system(size: 11, weight: .medium)).foregroundColor(c)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(c.opacity(0.14)).cornerRadius(5)

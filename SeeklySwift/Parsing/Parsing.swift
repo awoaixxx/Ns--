@@ -833,15 +833,18 @@ enum HTMLParse {
         return out
     }
 
-    /// 纯文本 @用户名 → uid：抓 /space/{name} 页面，从配置里找
-    /// member_name 与名字一致的 member_id，或 canonical /space/{uid}。
-    /// 找不到返回 nil（点击不乱跳）。
+    /// 纯文本 @用户名 → uid。@链接形态是 /member?t={name}（对照
+    /// NS Connect 详情样本），站点重定向到 /space/{uid}；仓库层
+    /// 先看最终 URL，这里再从页面多路提取。中文名（点点滴滴）
+    /// 旧实现只抓 /space/{name} 一条路且只认配置里名字全等，
+    /// 真机解析失败主页全空。找不到返回 nil（点击不乱跳）。
     static func resolveUID(html: String, name: String) -> Int? {
-        guard let doc = try? SwiftSoup.parse(html) else { return nil }
+        let target = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !target.isEmpty, let doc = try? SwiftSoup.parse(html) else { return nil }
         func search(_ any: Any) -> Int? {
             if let d = any as? [String: Any] {
                 if let n = cfgStr(d, ["member_name", "memberName", "username"]),
-                   n.lowercased() == name.lowercased(),
+                   n.trimmingCharacters(in: .whitespaces).lowercased() == target,
                    let uid = cfgInt(d, ["member_id", "memberId", "uid", "id"]), uid > 0 {
                     return uid
                 }
@@ -852,9 +855,39 @@ enum HTMLParse {
             return nil
         }
         for root in configRoots(doc) { if let r = search(root) { return r } }
-        if let href = try? sel(doc, "link[rel=canonical]").first?.attr("href"),
-           let m = href.range(of: #"/space/(\d+)"#, options: .regularExpression),
-           let uid = Int(href[m].dropFirst(7)) { return uid }
+        // canonical / og:url 指向 /space/{uid}
+        for css in ["link[rel=canonical]", "meta[property=og:url]"] {
+            for el in sel(doc, css) {
+                let v = (try? el.attr("href")) ?? (try? el.attr("content")) ?? ""
+                if let uid = uid(from: v) { return uid }
+            }
+        }
+        // 页面里文字正好是该用户名的 /space/{uid} 链接
+        for a in sel(doc, "a[href*=/space/]") {
+            let href = (try? a.attr("href")) ?? ""
+            guard let uid = uid(from: href) else { continue }
+            let label = text(a).trimmingCharacters(in: .whitespaces).lowercased()
+            if label == target || label == "@" + target { return uid }
+        }
+        // 原始 JSON 文本里 member_name/member_id 成对出现（名字可能是
+        // \uXXXX 转义形态，两种都认），顺序不限、间隔限窗防误配。
+        let escaped = name.unicodeScalars.map { s -> String in
+            s.isASCII ? String(s) : String(format: "\\u%04x", s.value)
+        }.joined()
+        for needle in [name, escaped] where !needle.isEmpty {
+            let pats = [
+                #""member_name"\s*:\s*""# + NSRegularExpression.escapedPattern(for: needle)
+                    + #""[^}]{0,300}?"member_id"\s*:\s*(\d+)"#,
+                #""member_id"\s*:\s*(\d+)[^}]{0,300}?"member_name"\s*:\s*""#
+                    + NSRegularExpression.escapedPattern(for: needle) + #"""#,
+            ]
+            for pat in pats {
+                if let re = try? NSRegularExpression(pattern: pat),
+                   let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                   let r = Range(m.range(at: 1), in: html),
+                   let uid = Int(html[r]), uid > 0 { return uid }
+            }
+        }
         return nil
     }
 

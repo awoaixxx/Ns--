@@ -35,7 +35,7 @@ GPL-3.0）：`src/hooks/useCollapsibleChromeScroll.ts` 的滚动增量累积
 更新、回顶部清零）与 `src/app/(tabs)/index.tsx` 中顶栏
 translateY=-topOffset、opacity=1-topOffset/hideDistance 的应用方式，
 适配为 SwiftUI 的 `ScrollChromeController`（底栏改为以 bottomOffset
-驱动缩成小胶囊）。该部分代码遵循 GPL-3.0，仓库保持私有个人使用。
+驱动缩成小胶囊）。该部分代码遵循 GPL-3.0，本仓库整体以 GPL-3.0 发布（见 LICENSE）。
 
 顶栏/底栏液态玻璃材质同样移植自 zhihu-minus-minus（GPL-3.0）：
 `src/components/surfaces/FloatingSurface.tsx` 的可用性判定
@@ -194,3 +194,20 @@ SOFTWARE.
   （scaledSize scale=min(1,…)）；@用户链接一律原生主页
   （AppDeepLink user 路由），按名直推、主页内解析 uid；
   楼中楼关系补认渲染形态引用头。玻璃改 regular 样式无白层。
+
+## 1.1.6 参考记录
+
+- 按名进主页：@链接形态为 `/member?t={name}`（NS Connect 详情样本），
+  站点重定向 `/space/{uid}`；解析先看重定向最终 URL，再从页面
+  配置/canonical/用户名链接/原始 JSON 多路提取 member_id，
+  中文名严格百分号编码。
+- 邀请好友：原站 1000 鸡腿或 200 星辰兑换邀请码（/invite），
+  邀请码只显示一次、无可读历史；原生页显示价格与余额、确认后
+  打开原站兑换页（参考 Nodyssey InviteScreen 的功能划分，
+  未复制其代码）。
+- NodeImage 授权弹窗：对照 NS Connect
+  `NodeImageAuthViewController` 的 WKUIDelegate
+  `createWebViewWith` + `javaScriptCanOpenWindowsAutomatically`，
+  授权新窗口在同一视图打开、回跳后关弹窗提取 Key。
+- NS Connect 部分遵循 MIT License，Copyright (c) 2026
+  NodeSeek iOS contributors，署名见本文件开头。

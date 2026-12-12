@@ -296,16 +296,35 @@ struct PostRepository {
     }
 
     /// 纯文本 @用户名解析 uid（HTML @链接已带 uid 时不走这里）。
-    /// 抓 /space/{name} 解析，成功结果缓存；解析不到返回 nil 不乱跳。
+    /// @链接形态是 /member?t={name}（对照 NS Connect 详情样本），
+    /// 站点重定向到 /space/{uid}：先走这条并看最终 URL，再退
+    /// /space/{name} 页面多路解析。中文名必须严格百分号编码
+    /// （只留非保留字符），旧实现只抓 /space/{name} 一条路，
+    /// 点点滴滴这类中文名真机解析失败、主页加载全空。
+    /// 成功结果缓存；解析不到返回 nil 不乱跳。
     func resolveUID(name: String) async -> Int? {
-        if let cached = await MentionUIDCache.shared.get(name) { return cached }
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        guard let html = try? await HTTPClient.shared.getHTML("/space/\(encoded)"),
-              let uid = await Task.detached(priority: .userInitiated, operation: {
-                  HTMLParse.resolveUID(html: html, name: name)
-              }).value else { return nil }
-        await MentionUIDCache.shared.set(name, uid)
-        return uid
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        if let cached = await MentionUIDCache.shared.get(trimmed) { return cached }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed
+        for path in ["/member?t=\(encoded)", "/space/\(encoded)"] {
+            guard let page = try? await HTTPClient.shared.getHTMLResolved(path) else { continue }
+            if let final = page.finalURL?.absoluteString,
+               let uid = HTMLParse.uid(from: final), uid > 0 {
+                await MentionUIDCache.shared.set(trimmed, uid)
+                return uid
+            }
+            let html = page.html
+            if let uid = await Task.detached(priority: .userInitiated, operation: {
+                HTMLParse.resolveUID(html: html, name: trimmed)
+            }).value {
+                await MentionUIDCache.shared.set(trimmed, uid)
+                return uid
+            }
+        }
+        return nil
     }
 
     /// 用户主页资料。对照 NS Connect NodeSeekUserContentClient.loadProfile：

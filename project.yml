@@ -19,8 +19,8 @@ targets:
       path: SeeklySwift/Info.plist
       properties:
         CFBundleDisplayName: Seekly
-        CFBundleShortVersionString: "1.1.5"
-        CFBundleVersion: "16"
+        CFBundleShortVersionString: "1.1.6"
+        CFBundleVersion: "17"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -38,8 +38,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.1.5"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "1.1.6"
+        CURRENT_PROJECT_VERSION: "17"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGNING_ALLOWED: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: ""

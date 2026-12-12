@@ -176,7 +176,7 @@ struct ProfileView: View {
                 NodeImageAuthSheet { nodeImageAuthorized = true }
             }
             .sheet(isPresented: $showInvite) {
-                ShareSheet(items: ["来 NodeSeek 一起玩：\(NSConfig.base)"])
+                InviteView()
             }
             .overlay(alignment: .bottom) {
                 if let toast {
@@ -218,7 +218,7 @@ struct ProfileView: View {
                                     LevelBadge(level: u.level ?? 0)
                                     RoleBadges(roles: u.roles ?? [])
                                 }
-                                Text(metaLine(u)).font(.subheadline).foregroundColor(.secondary)
+                                Text(verbatim: metaLine(u)).font(.subheadline).foregroundColor(.secondary)
                             }
                         }
                     }.buttonStyle(.plain)
@@ -273,7 +273,7 @@ struct ProfileView: View {
         // 刷新后换成真实值（入口照旧可点）。
         NavigationLink { dest() } label: {
             HStack(spacing: 5) {
-                Text("\(value ?? 0)").font(settings.font(17, weight: .bold)).foregroundColor(.primary)
+                Text(verbatim: String(value ?? 0)).font(settings.font(17, weight: .bold)).foregroundColor(.primary)
                 Text(label).font(.subheadline).foregroundColor(.secondary)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -546,14 +546,110 @@ struct ProfileView: View {
     }
 }
 
+// MARK: - 邀请好友（鸡腿兑换邀请码）
+// 原站规则：1000 鸡腿或 200 星辰兑换一个邀请码，在「邀请好友」
+// 功能区（/invite）兑换；邀请码生成后只显示一次、站点不保留可读
+// 历史。NS Connect 无此功能；Nodyssey 的做法是原生页显示价格与
+// 鸡腿余额、确认后打开原站 /invite 完成兑换（站点侧扣费），
+// 不编造兑换接口。本页照此：余额真实读取，确认弹窗明示扣费，
+// 兑换在已登录内嵌页完成，邀请码在该页长按复制。
+struct InviteView: View {
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @Environment(\.dismiss) var dismiss
+    @State private var coin: Int?
+    @State private var stardust: Int?
+    @State private var confirming = false
+    @State private var goRedeem = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2.fill")
+                            .font(.system(size: 26)).foregroundColor(.pink)
+                        Text("用鸡腿或星辰兑换论坛邀请码，邀请朋友加入 NodeSeek。")
+                            .font(settings.font(15)).foregroundColor(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        priceRow(icon: "🍗", title: "1000 鸡腿兑换 1 个邀请码",
+                                 balance: coin.map { "当前鸡腿余额 \($0)" })
+                        Divider()
+                        priceRow(icon: "✨", title: "200 星辰兑换 1 个邀请码",
+                                 balance: stardust.map { "当前星辰余额 \($0)" })
+                    }
+                    .padding(16)
+                    .background(Color(.systemBackground)).cornerRadius(16)
+                    Button {
+                        confirming = true
+                    } label: {
+                        Text("兑换邀请码")
+                            .font(settings.font(16, weight: .semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .background(settings.accent).foregroundColor(.white)
+                            .cornerRadius(12)
+                    }
+                    Text("兑换在原站「邀请好友」页面完成并扣费；邀请码生成后只显示一次，请及时长按复制保存，站点不保留历史记录。余额不足或账号需重新登录/开启二验时，页面会给出提示。")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                .padding(16)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("邀请好友").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .alert("确认兑换邀请码？", isPresented: $confirming) {
+                Button("取消", role: .cancel) {}
+                Button("去兑换") { goRedeem = true }
+            } message: {
+                Text(coin.map { "将打开原站兑换页，兑换 1 个邀请码扣 1000 鸡腿（或 200 星辰）。你当前鸡腿余额 \($0)。" }
+                     ?? "将打开原站兑换页，兑换 1 个邀请码扣 1000 鸡腿（或 200 星辰）。")
+            }
+            .navigationDestination(isPresented: $goRedeem) {
+                SiteWebPageView(title: "邀请好友",
+                                url: URL(string: NSConfig.base + "/invite")!)
+            }
+            .task {
+                coin = session.currentUser?.coin
+                stardust = session.currentUser?.stardust
+                if let u = try? await PostRepository().currentUser() {
+                    coin = u.coin ?? coin
+                    stardust = u.stardust ?? stardust
+                }
+            }
+        }
+    }
+    private func priceRow(icon: String, title: String, balance: String?) -> some View {
+        HStack(spacing: 12) {
+            Text(icon).font(.system(size: 20))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(settings.font(15, weight: .medium))
+                if let balance {
+                    Text(verbatim: balance).font(.footnote).foregroundColor(.secondary)
+                }
+            }
+            Spacer()
+        }
+    }
+}
+
 // MARK: - 站点页面（已登录 WKWebView，抽奖 /lucky 等原生无接口的页面）
 struct SiteWebView: UIViewRepresentable {
     var url: URL
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        // 站内页面 window.open 新窗口同样要在同一视图打开，
+        // 否则被弹窗拦截（邀请/抽奖等页面）。
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.customUserAgent = NSConfig.userAgent
+        wv.uiDelegate = context.coordinator
+        wv.navigationDelegate = context.coordinator
         Task { @MainActor in
             await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
             wv.load(URLRequest(url: url))
@@ -561,6 +657,39 @@ struct SiteWebView: UIViewRepresentable {
         return wv
     }
     func updateUIView(_ wv: WKWebView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private var popupWebView: WKWebView?
+        func webView(_ webView: WKWebView,
+                     createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            guard navigationAction.targetFrame == nil else { return nil }
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.customUserAgent = NSConfig.userAgent
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.translatesAutoresizingMaskIntoConstraints = false
+            popupWebView?.removeFromSuperview()
+            popupWebView = popup
+            if let host = webView.superview ?? Optional(webView) {
+                host.addSubview(popup)
+                NSLayoutConstraint.activate([
+                    popup.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                    popup.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                    popup.topAnchor.constraint(equalTo: host.topAnchor),
+                    popup.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                ])
+            }
+            return popup
+        }
+        func webViewDidClose(_ webView: WKWebView) {
+            guard webView === popupWebView else { return }
+            popupWebView?.removeFromSuperview()
+            popupWebView = nil
+        }
+    }
 }
 struct SiteWebPageView: View {
     var title: String
@@ -1089,7 +1218,7 @@ struct CreditListView: View {
                         Text(r.diff > 0 ? "+\(r.diff)" : "\(r.diff)")
                             .font(settings.font(16, weight: .semibold))
                             .foregroundColor(r.diff >= 0 ? .orange : .secondary)
-                        Text("余额 \(r.balance)").font(.footnote).foregroundColor(.secondary)
+                        Text(verbatim: "余额 \(r.balance)").font(.footnote).foregroundColor(.secondary)
                     }
                 }.padding(.vertical, 2)
             }
