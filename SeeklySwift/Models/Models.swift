@@ -67,6 +67,12 @@ struct CommentItem: Identifiable, Hashable {
     var likes: Int = 0
     var chicken: Int = 0
     var dislikes: Int = 0
+    /// 当前账号是否已点赞/投鸡腿/点踩（__config__ upvoted +
+    /// 渲染菜单 .menu-item.clicked，对照 NS Connect
+    /// parseReactionClicked）。三者只有 add、不可取消。
+    var liked: Bool = false
+    var chickenGiven: Bool = false
+    var disliked: Bool = false
     var children: [CommentItem] = []
     /// 楼中楼父楼层（原始 Markdown 前导引用/@回复前缀的第一个目标，
     /// 对照 NS Connect CommentReplyRelationParser.extractTargets）。
@@ -96,7 +102,13 @@ struct PostDetail {
     var likes: Int = 0
     var chicken: Int = 0
     var dislikes: Int = 0
+    /// 收藏数（postData.collectionCount）；favorited 为当前账号
+    /// 是否已收藏（postData.collected）。收藏可 add/remove 切换。
+    var favorites: Int = 0
     var favorited: Bool = false
+    var liked: Bool = false
+    var chickenGiven: Bool = false
+    var disliked: Bool = false
     /// 主楼的服务端评论 ID（点赞/鸡腿/反对接口传的是它，不是 postId）。
     var mainCommentID: Int? = nil
     /// 阅读限制 rank：0 公开 / 1–6 等级 / 255 私有（发帖人设置）。

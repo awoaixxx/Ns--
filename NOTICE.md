@@ -396,3 +396,25 @@ SOFTWARE.
   可一键回默认 100%，持久保存。旧紧凑开关值迁移：
   开=86%（约旧紧凑档）、关/未设置=100%，只迁移
   一次。数值钳制在范围内，极端值不挤坏布局。
+
+## 1.1.18 记录
+
+- 帖子详情主楼点赞/鸡腿/点踩/收藏做实功能 + 确认弹窗 +
+  数量显示（sry 2026-12-12 要求）。接口对照 NS Connect
+  （tyrad/nodeseek，MIT）Post/Comment*AutomationScript 与
+  NodeSeekCommentSubmitter：点赞 POST /api/statistics/upvote、
+  鸡腿 POST /api/statistics/like、点踩 POST
+  /api/statistics/dislike，均 {commentId, action:"add"}
+  （主楼传主楼 commentId），只有 add、不可取消，已操作
+  服务端拒绝；收藏 POST /api/statistics/collection
+  {postId, action:"add"/"remove"} 可切换。数量来源：
+  __config__ comments[].upvoteCount/likeCount/dislikeCount
+  与 postData.collectionCount（缺失退渲染菜单数字），
+  已操作状态看 upvoted 与菜单 .menu-item.clicked
+  （对照其 KannaNodeSeekParser parseReactionClicked）；
+  成功后数量以响应 current / postCollectionCount 为准，
+  没带时 +1/-1。点击任一动作先弹确认弹窗，确认才请求，
+  取消不发；已点赞/投鸡腿/点踩再点只告知不能取消；
+  未登录先打开登录页。回复/楼中楼点赞/鸡腿/点踩同弹窗、
+  数量常显（含 0），评论无收藏。沙箱被 Cloudflare 挡，
+  真实请求未在沙箱验证，以真机为准。

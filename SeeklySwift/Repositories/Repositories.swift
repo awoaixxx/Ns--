@@ -658,20 +658,33 @@ struct ActionRepository {
         return cid
     }
 
-    /// kind: like（点赞 upvote）/ chicken（鸡腿 like）/ dislike（反对）/ favorite（收藏 collection）
-    /// 注意：现有 View 层评论行按钮也调用本方法且只传 postID，实际作用于主楼；
-    /// 评论级反应请用 reactComment(commentID:kind:)（需 View 层改传 comment.commentID）。
-    func react(postID: Int, kind: String) async throws {
+    /// 四个动作（对照 NS Connect Post/Comment*AutomationScript +
+    /// NodeSeekCommentSubmitter，MIT）：
+    /// - 点赞 POST /api/statistics/upvote {commentId, action:"add"}
+    /// - 鸡腿 POST /api/statistics/like {commentId, action:"add"}
+    /// - 点踩 POST /api/statistics/dislike {commentId, action:"add"}
+    ///   三者只有 add、不可取消，已操作再发服务端拒绝
+    ///   （参考实现靠菜单 clicked 类提前拦「该帖子已点赞」等）。
+    /// - 收藏 POST /api/statistics/collection {postId, action:"add"/"remove"}
+    ///   可切换。主楼传主楼 commentId，不是 postId（收藏除外）。
+    /// 返回服务端最新数量：点赞/鸡腿/点踩响应 current，
+    /// 收藏响应 postCollectionCount；响应没带数量时返回 nil，
+    /// 调用方按 +1/-1 更新。success=false 由 post() 抛真实错误。
+    @discardableResult
+    func react(postID: Int, kind: String) async throws -> Int? {
         if kind == "favorite" {
-            _ = try await post("/api/statistics/collection",
+            let obj = try await post("/api/statistics/collection",
                                ["postId": postID, "action": "add"],
                                referer: "\(NSConfig.base)/post-\(postID)-1")
-            return
+            return (obj as? [String: Any]).flatMap {
+                jsonInt($0, ["postCollectionCount", "current"])
+            }
         }
         let cid = try await mainCommentID(postID: postID)
-        try await reactComment(commentID: cid, kind: kind, postID: postID)
+        return try await reactComment(commentID: cid, kind: kind, postID: postID)
     }
-    func reactComment(commentID: Int, kind: String, postID: Int? = nil) async throws {
+    @discardableResult
+    func reactComment(commentID: Int, kind: String, postID: Int? = nil) async throws -> Int? {
         let path: String
         switch kind {
         case "like": path = "/api/statistics/upvote"
@@ -679,13 +692,18 @@ struct ActionRepository {
         case "dislike": path = "/api/statistics/dislike"
         default: throw NSErr.msg("未知操作 \(kind)")
         }
-        _ = try await post(path, ["commentId": commentID, "action": "add"],
+        let obj = try await post(path, ["commentId": commentID, "action": "add"],
                            referer: postID.map { "\(NSConfig.base)/post-\($0)-1" })
+        return (obj as? [String: Any]).flatMap { jsonInt($0, ["current"]) }
     }
-    func unfavorite(postID: Int) async throws {
-        _ = try await post("/api/statistics/collection",
+    @discardableResult
+    func unfavorite(postID: Int) async throws -> Int? {
+        let obj = try await post("/api/statistics/collection",
                            ["postId": postID, "action": "remove"],
                            referer: "\(NSConfig.base)/post-\(postID)-1")
+        return (obj as? [String: Any]).flatMap {
+            jsonInt($0, ["postCollectionCount", "current"])
+        }
     }
 
     func follow(uid: Int) async throws {

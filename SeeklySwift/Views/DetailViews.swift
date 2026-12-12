@@ -1,6 +1,48 @@
 import SwiftUI
 import PhotosUI
 
+/// 点赞/鸡腿/点踩/收藏点击后的确认弹窗（sry 要求：先弹窗确认，
+/// 点确认才发请求）。点赞/鸡腿/点踩只有 add、不可取消
+/// （对照 NS Connect：已 clicked 时直接报「该帖子已点赞」等），
+/// 已操作时弹窗只告知、不发请求；收藏 add/remove 可切换。
+struct ReactionConfirm: Identifiable {
+    let id = UUID()
+    var kind: String
+    var message: String
+    /// nil = 只告知（已操作），无确认按钮。
+    var confirmTitle: String?
+    static func make(kind: String, isPost: Bool, active: Bool,
+                     favorited: Bool = false) -> ReactionConfirm {
+        let target = isPost ? "这篇帖子" : "这条回复"
+        switch kind {
+        case "like":
+            return active
+                ? ReactionConfirm(kind: kind, message: "已经点过赞了，点赞不能取消。", confirmTitle: nil)
+                : ReactionConfirm(kind: kind, message: "确定给\(target)点赞？点赞后不能取消。", confirmTitle: "点赞")
+        case "chicken":
+            return active
+                ? ReactionConfirm(kind: kind, message: "已经投过鸡腿了，鸡腿不能取消。", confirmTitle: nil)
+                : ReactionConfirm(kind: kind, message: "确定给\(target)投鸡腿？投出后不能取消。", confirmTitle: "投鸡腿")
+        case "dislike":
+            return active
+                ? ReactionConfirm(kind: kind, message: "已经点过踩了，点踩不能取消。", confirmTitle: nil)
+                : ReactionConfirm(kind: kind, message: "确定给\(target)点踩？点踩后不能取消。", confirmTitle: "点踩")
+        default: // favorite
+            return favorited
+                ? ReactionConfirm(kind: kind, message: "确定取消收藏这篇帖子？", confirmTitle: "取消收藏")
+                : ReactionConfirm(kind: kind, message: "确定收藏这篇帖子？", confirmTitle: "收藏")
+        }
+    }
+    var doneToast: String {
+        switch kind {
+        case "like": return "已点赞"
+        case "chicken": return "已投鸡腿"
+        case "dislike": return "已点踩"
+        default: return "已收藏"
+        }
+    }
+}
+
 @MainActor
 final class DetailViewModel: ObservableObject {
     @Published var detail: PostDetail?
@@ -43,7 +85,8 @@ final class DetailViewModel: ObservableObject {
     func goPage(_ p: Int) async {
         loading = true; defer { loading = false }
         do {
-            let d = try await PostRepository().detail(id: postID, page: p)
+            var d = try await PostRepository().detail(id: postID, page: p)
+            preserveMain(into: &d)
             detail = d; ingest(d, reset: false)
             loadedPages = p
         } catch { self.error = error.localizedDescription }
@@ -61,12 +104,14 @@ final class DetailViewModel: ObservableObject {
         do {
             if pageMode {
                 let page = loadedPages
-                let nd = try await PostRepository().detail(id: postID, page: page)
+                var nd = try await PostRepository().detail(id: postID, page: page)
+                preserveMain(into: &nd)
                 detail = nd
                 ingest(nd, reset: false)
                 loadedPages = page
             } else if d.totalPages <= 1 {
-                let nd = try await PostRepository().detail(id: postID, page: 1)
+                var nd = try await PostRepository().detail(id: postID, page: 1)
+                preserveMain(into: &nd)
                 if nd.totalPages <= 1 {
                     detail = nd
                     ingest(nd, reset: true)
@@ -106,6 +151,56 @@ final class DetailViewModel: ObservableObject {
         detail = merged
         // 连续滚动已补齐到最后一页
         loadedPages = newTotal
+    }
+
+    /// 后续页没有主楼节点，解析出的主楼计数/状态是 0/false，
+    /// 换页/刷新时保留已加载的主楼反应数据，不显示假 0。
+    private func preserveMain(into nd: inout PostDetail) {
+        guard nd.mainCommentID == nil, let old = detail else { return }
+        nd.likes = old.likes; nd.chicken = old.chicken
+        nd.dislikes = old.dislikes; nd.favorites = old.favorites
+        nd.favorited = old.favorited; nd.liked = old.liked
+        nd.chickenGiven = old.chickenGiven; nd.disliked = old.disliked
+        nd.mainCommentID = old.mainCommentID
+    }
+    /// 主楼反应成功后即时更新数量与选中态。current 为服务端
+    /// 返回的最新数量（点赞/鸡腿/点踩 current、收藏
+    /// postCollectionCount），没带时按 +1/-1。
+    func applyMainReaction(kind: String, current: Int?) {
+        guard var d = detail else { return }
+        switch kind {
+        case "like": d.liked = true; d.likes = current ?? d.likes + 1
+        case "chicken": d.chickenGiven = true; d.chicken = current ?? d.chicken + 1
+        case "dislike": d.disliked = true; d.dislikes = current ?? d.dislikes + 1
+        case "favorite":
+            d.favorited = true; d.favorites = current ?? d.favorites + 1
+        case "unfavorite":
+            d.favorited = false
+            d.favorites = current ?? max(0, d.favorites - 1)
+        default: break
+        }
+        detail = d
+    }
+    /// 评论/楼中楼反应成功后即时更新（allByFloor 是建树数据源，
+    /// detail.comments 同步一份）。
+    func applyCommentReaction(commentID: Int, kind: String, current: Int?) {
+        func bump(_ c: inout CommentItem) {
+            switch kind {
+            case "like": c.liked = true; c.likes = current ?? c.likes + 1
+            case "chicken": c.chickenGiven = true; c.chicken = current ?? c.chicken + 1
+            case "dislike": c.disliked = true; c.dislikes = current ?? c.dislikes + 1
+            default: break
+            }
+        }
+        for (floor, var c) in allByFloor where c.commentID == commentID {
+            bump(&c); allByFloor[floor] = c
+        }
+        if var d = detail {
+            for i in d.comments.indices where d.comments[i].commentID == commentID {
+                bump(&d.comments[i])
+            }
+            detail = d
+        }
     }
 
     /// 楼中楼只套一层：根楼下全部后代（回复根楼的、回复子楼的、
@@ -161,6 +256,9 @@ struct PostDetailView: View {
     @StateObject private var vm: DetailViewModel
     @State private var showShare = false
     @State private var showEditPost = false
+    @State private var pendingReaction: ReactionConfirm?
+    @State private var reacting = false
+    @State private var showLogin = false
     @State private var showReply = false
     @State private var replyText = ""
     @State private var sending = false
@@ -279,9 +377,24 @@ struct PostDetailView: View {
                 }
             }
         }
-        .alert("提示", isPresented: .constant(toast != nil)) {
-            Button("好") { toast = nil }
-        } message: { Text(toast ?? "") }
+        // 提示与确认共用一个 alert：同视图叠两个 alert 修饰符
+        // 真机可能只认一个，确认弹窗会弹不出来。
+        .alert(Text(pendingReaction != nil ? "确认操作" : "提示"),
+               isPresented: Binding(
+                get: { toast != nil || pendingReaction != nil },
+                set: { if !$0 { toast = nil; pendingReaction = nil } })) {
+            if let pending = pendingReaction, let confirmTitle = pending.confirmTitle {
+                Button("取消", role: .cancel) {}
+                Button(confirmTitle) {
+                    Task { await performReaction(pending) }
+                }
+            } else {
+                Button("好", role: .cancel) {}
+            }
+        } message: {
+            Text(pendingReaction?.message ?? toast ?? "")
+        }
+        .sheet(isPresented: $showLogin) { LoginSheet() }
         .task { if vm.detail == nil { await vm.load() } }
     }
 
@@ -387,7 +500,7 @@ struct PostDetailView: View {
                 LotteryCard(info: lottery,
                             onMention: { target = .mention(uid: $0, name: $1) })
             }
-            actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
+            actionRow(d)
         }
         .padding(16)
 
@@ -404,7 +517,11 @@ struct PostDetailView: View {
         ForEach(vm.commentTree(pageMode: settings.commentMode != "scroll")) { c in
             CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
                        onMention: { target = .mention(uid: $0, name: $1) },
-                       onPost: { target = .post(pid: $0) })
+                       onPost: { target = .post(pid: $0) },
+                       onReacted: { cid, kind, current in
+                           vm.applyCommentReaction(commentID: cid, kind: kind,
+                                                   current: current)
+                       })
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
@@ -454,42 +571,86 @@ struct PostDetailView: View {
         Color.clear.frame(height: 20)
     }
 
-    private func actionRow(postID: Int, likes: Int, chicken: Int, dislikes: Int, showFavorite: Bool, favorited: Bool = false) -> some View {
+    /// 主楼四个动作：点赞/鸡腿/点踩/收藏，数量常显（含 0，
+    /// 不加千分位），已操作橙色高亮。点击先弹确认弹窗，
+    /// 确认才发请求；未登录先走登录页，不发无效请求。
+    private func actionRow(_ d: PostDetail) -> some View {
         HStack {
-            reactButton("hand.thumbsup", likes, kind: "like", postID: postID)
-            Spacer()
-            Button { Task { await react("chicken", postID) } } label: {
-                HStack(spacing: 4) { Text("🍗"); if chicken > 0 { Text(verbatim: String(chicken)) } }
+            reactionButton(icon: d.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                           count: d.likes, active: d.liked) {
+                requestReaction(kind: "like", active: d.liked)
             }
             Spacer()
-            reactButton("hand.thumbsdown", dislikes, kind: "dislike", postID: postID)
-            if showFavorite {
-                Spacer()
-                Button { Task { await toggleFavorite(postID, favorited: favorited) } } label: {
-                    Image(systemName: favorited ? "star.fill" : "star")
-                        .foregroundColor(favorited ? settings.accent : .secondary)
-                }
+            reactionButton(icon: nil, count: d.chicken, active: d.chickenGiven) {
+                requestReaction(kind: "chicken", active: d.chickenGiven)
+            }
+            Spacer()
+            reactionButton(icon: d.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                           count: d.dislikes, active: d.disliked) {
+                requestReaction(kind: "dislike", active: d.disliked)
+            }
+            Spacer()
+            reactionButton(icon: d.favorited ? "star.fill" : "star",
+                           count: d.favorites, active: d.favorited) {
+                requestReaction(kind: "favorite", active: d.favorited,
+                                favorited: d.favorited)
             }
         }
-        .font(settings.font(15)).foregroundColor(.secondary)
+        .font(settings.font(15))
         .padding(.vertical, 4)
+        .disabled(reacting)
     }
-    private func reactButton(_ icon: String, _ count: Int, kind: String, postID: Int) -> some View {
-        Button { Task { await react(kind, postID) } } label: {
-            HStack(spacing: 4) { Image(systemName: icon); if count > 0 { Text(verbatim: String(count)) } }
+    private func reactionButton(icon: String?, count: Int, active: Bool,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon { Image(systemName: icon) } else { Text("🍗") }
+                Text(verbatim: String(count))
+            }
+            .foregroundColor(active ? .orange : .secondary)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(active ? Color.orange.opacity(0.14) : Color.clear)
+            .clipShape(Capsule())
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
-    private func react(_ kind: String, _ postID: Int) async {
-        do { try await ActionRepository().react(postID: postID, kind: kind); toast = "操作成功" }
-        catch { toast = "操作失败：\(error.localizedDescription)" }
+    private func requestReaction(kind: String, active: Bool,
+                                 favorited: Bool = false) {
+        guard session.isLoggedIn || session.currentUser != nil else {
+            showLogin = true
+            return
+        }
+        pendingReaction = .make(kind: kind, isPost: true, active: active,
+                                favorited: favorited)
     }
-    private func toggleFavorite(_ postID: Int, favorited: Bool) async {
+    private func performReaction(_ pending: ReactionConfirm) async {
+        guard let d = vm.detail, !reacting else { return }
+        reacting = true
+        defer { reacting = false }
         do {
-            if favorited { try await ActionRepository().unfavorite(postID: postID) }
-            else { try await ActionRepository().react(postID: postID, kind: "favorite") }
-            toast = favorited ? "已取消收藏" : "已收藏"
-            await vm.load()
-        } catch { toast = "操作失败：\(error.localizedDescription)" }
+            let repo = ActionRepository()
+            let current: Int?
+            if pending.kind == "favorite" {
+                if d.favorited {
+                    current = try await repo.unfavorite(postID: d.id)
+                    vm.applyMainReaction(kind: "unfavorite", current: current)
+                    toast = "已取消收藏"
+                    return
+                }
+                current = try await repo.react(postID: d.id, kind: "favorite")
+            } else if let cid = d.mainCommentID {
+                current = try await repo.reactComment(
+                    commentID: cid, kind: pending.kind, postID: d.id)
+            } else {
+                current = try await repo.react(postID: d.id, kind: pending.kind)
+            }
+            vm.applyMainReaction(kind: pending.kind, current: current)
+            toast = pending.doneToast
+        } catch {
+            // 失败不改数量/选中态，弹服务端真实错误
+            toast = "操作失败：\(error.localizedDescription)"
+        }
     }
     private func translate() async {
         guard let d = vm.detail else { return }
@@ -577,12 +738,18 @@ struct CommentRow: View {
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
+    /// 评论反应成功回调（commentID, kind, 服务端最新数量）。
+    var onReacted: ((Int, String, Int?) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
     var parentName: String? = nil
     var parentUID: Int? = nil
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @State private var pendingReaction: ReactionConfirm?
+    @State private var reacting = false
+    @State private var showLogin = false
     @State private var expanded: Bool
     @State private var showEdit = false
     @State private var showReply = false
@@ -591,10 +758,12 @@ struct CommentRow: View {
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
          onPost: ((Int) -> Void)? = nil,
+         onReacted: ((Int, String, Int?) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
         self.onPost = onPost
+        self.onReacted = onReacted
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         _expanded = State(initialValue: AppSettings.shared.autoExpand)
     }
@@ -690,23 +859,21 @@ struct CommentRow: View {
                 }
             }
             HStack {
-                Button { Task { await react("like") } } label: {
-                    HStack(spacing: 4) { Image(systemName: "hand.thumbsup")
-                        if comment.likes > 0 { Text(verbatim: String(comment.likes)) } }
-                }
+                commentReactionButton(
+                    icon: comment.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    count: comment.likes, active: comment.liked, kind: "like")
                 Spacer()
-                Button { Task { await react("chicken") } } label: {
-                    HStack(spacing: 4) { Text("🍗"); if comment.chicken > 0 { Text(verbatim: String(comment.chicken)) } }
-                }
+                commentReactionButton(icon: nil, count: comment.chicken,
+                                      active: comment.chickenGiven, kind: "chicken")
                 Spacer()
-                Button { Task { await react("dislike") } } label: {
-                    HStack(spacing: 4) { Image(systemName: "hand.thumbsdown")
-                        if comment.dislikes > 0 { Text(verbatim: String(comment.dislikes)) } }
-                }
+                commentReactionButton(
+                    icon: comment.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                    count: comment.dislikes, active: comment.disliked, kind: "dislike")
                 Spacer()
                 Button(settings.t("回复")) { showReply = true }
             }
             .font(settings.font(14)).foregroundColor(.secondary)
+            .disabled(reacting)
             if !comment.children.isEmpty {
                 // 楼中楼只套一层：全部后代同一缩进+竖线平铺在根楼下；
                 // 整个线程只有一个展开/收起，在嵌套块底部
@@ -721,6 +888,7 @@ struct CommentRow: View {
                                 CommentRow(comment: child, postID: postID,
                                            onChanged: onChanged,
                                            onMention: onMention, onPost: onPost,
+                                           onReacted: onReacted,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID)
@@ -761,18 +929,61 @@ struct CommentRow: View {
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
         }
-        .alert("提示", isPresented: .constant(toast != nil)) {
-            Button("好") { toast = nil }
-        } message: { Text(toast ?? "") }
-    }
-    private func react(_ kind: String) async {
-        do {
-            if let cid = comment.commentID {
-                try await ActionRepository().reactComment(commentID: cid, kind: kind, postID: postID)
+        // 提示与确认共用一个 alert：同视图叠两个 alert 修饰符
+        // 真机可能只认一个，确认弹窗会弹不出来。
+        .alert(Text(pendingReaction != nil ? "确认操作" : "提示"),
+               isPresented: Binding(
+                get: { toast != nil || pendingReaction != nil },
+                set: { if !$0 { toast = nil; pendingReaction = nil } })) {
+            if let pending = pendingReaction, let confirmTitle = pending.confirmTitle {
+                Button("取消", role: .cancel) {}
+                Button(confirmTitle) {
+                    Task { await performReaction(pending) }
+                }
             } else {
-                try await ActionRepository().react(postID: postID, kind: kind)
+                Button("好", role: .cancel) {}
             }
-            toast = "操作成功"
-        } catch { toast = "操作失败：\(error.localizedDescription)" }
+        } message: {
+            Text(pendingReaction?.message ?? toast ?? "")
+        }
+        .sheet(isPresented: $showLogin) { LoginSheet() }
+    }
+    private func commentReactionButton(icon: String?, count: Int,
+                                       active: Bool, kind: String) -> some View {
+        Button {
+            guard session.isLoggedIn || session.currentUser != nil else {
+                showLogin = true
+                return
+            }
+            guard comment.commentID != nil else {
+                toast = "这条回复没有服务端 ID，无法操作"
+                return
+            }
+            pendingReaction = .make(kind: kind, isPost: false, active: active)
+        } label: {
+            HStack(spacing: 4) {
+                if let icon { Image(systemName: icon) } else { Text("🍗") }
+                Text(verbatim: String(count))
+            }
+            .foregroundColor(active ? .orange : .secondary)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(active ? Color.orange.opacity(0.14) : Color.clear)
+            .clipShape(Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    private func performReaction(_ pending: ReactionConfirm) async {
+        guard let cid = comment.commentID, !reacting else { return }
+        reacting = true
+        defer { reacting = false }
+        do {
+            let current = try await ActionRepository().reactComment(
+                commentID: cid, kind: pending.kind, postID: postID)
+            onReacted?(cid, pending.kind, current)
+            toast = pending.doneToast
+        } catch {
+            toast = "操作失败：\(error.localizedDescription)"
+        }
     }
 }
