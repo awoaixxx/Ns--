@@ -95,20 +95,32 @@ enum HTMLParse {
     /// user{member_id,member_name,rank,avatar}、postData{op,category,postPageCount,
     /// collectionCount,collected,comments[{commentId,floorIndex,markdown,poster{uid},
     /// upvoteCount,likeCount,dislikeCount,upvoted,pined}]}。
-    static func configRoot(_ doc: Document) -> [String: Any]? {
+    /// 全部页面配置根：temp-script（base64）+ captured-config（登录页注入的
+    /// window.__config__ JSON）。对照 NS Connect configRoots：两处都读，
+    /// 不能只认先命中的一份——temp-script 里 user 可能只有 member_id，
+    /// member_name/rank/coin 在 captured-config 里，反之亦然。
+    static func configRoots(_ doc: Document) -> [[String: Any]] {
+        var roots: [[String: Any]] = []
         let payload = text(sel(doc, "script#temp-script").first)
         if !payload.isEmpty,
            let data = Data(base64Encoded: payload, options: [.ignoreUnknownCharacters]),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return root
+            roots.append(root)
         }
         let payload2 = text(sel(doc, "script#nodeseek-captured-config").first)
         if !payload2.isEmpty,
            let data = payload2.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return root
+            roots.append(root)
         }
-        return nil
+        return roots
+    }
+    static func configRoot(_ doc: Document) -> [String: Any]? {
+        let roots = configRoots(doc)
+        // 详情优先带 postData 的那份，账号优先带 user 的那份，其余取第一份
+        return roots.first { $0["postData"] != nil }
+            ?? roots.first { $0["user"] != nil }
+            ?? roots.first
     }
     static func cfgInt(_ d: [String: Any]?, _ keys: [String]) -> Int? {
         guard let d else { return nil }
@@ -328,17 +340,31 @@ enum HTMLParse {
             if auid == nil, let a = sel(el, ".avatar-wrapper a[href*=/space/]").first {
                 auid = uid(from: (try? a.attr("href")) ?? "")
             }
-            if author.isEmpty { author = cfgStr(cfg?["poster"] as? [String: Any], ["name"]) ?? "" }
-            if auid == nil { auid = cfgInt(cfg?["poster"] as? [String: Any], ["uid"]) }
+            if author.isEmpty {
+                author = cfgStr(cfg?["poster"] as? [String: Any],
+                                ["name", "member_name", "memberName", "username"]) ?? ""
+            }
+            if auid == nil {
+                auid = cfgInt(cfg?["poster"] as? [String: Any], ["uid", "member_id", "memberID", "id"])
+            }
             // 等级：.author-info 的 .nsk-badge/.role-tag 徽章优先；
             // 兜底 __config__ poster 的 rank/level，再兜底按 poster.coin 官网算法算。
             var lv: Int?
-            for badge in sel(el, ".author-info .nsk-badge, .author-info .role-tag, .author-info span") {
+            // 徽章对照 NS Connect contentAuthorBadges：
+            // .author-info 内的 .nsk-badge / .role-tag，文字形如「Lv3」；
+            // 再放宽到 author-info 内任意带 Lv 文字的元素。
+            for badge in sel(el, ".author-info .nsk-badge, .author-info .role-tag") {
                 if let v = level(in: text(badge)) { lv = v; break }
             }
             if lv == nil {
+                for badge in sel(el, ".author-info span, .author-info a") {
+                    if let v = level(in: text(badge)) { lv = v; break }
+                }
+            }
+            if lv == nil {
                 let poster = cfg?["poster"] as? [String: Any]
-                lv = cfgInt(poster, ["rank", "level"]) ?? levelFromCoin(cfgInt(poster, ["coin"]))
+                lv = cfgInt(poster, ["rank", "level", "member_rank"])
+                    ?? levelFromCoin(cfgInt(poster, ["coin"]))
             }
             let timeEl = sel(el, ".date-created time").first
             var time = text(timeEl)
@@ -378,10 +404,13 @@ enum HTMLParse {
         }
         // 后续页没有主楼，楼主身份/等级从 postData.op 取
         if let op = postData?["op"] as? [String: Any] {
-            if opUID == nil { opUID = cfgInt(op, ["uid"]) }
-            if opAuthor.isEmpty { opAuthor = cfgStr(op, ["name"]) ?? "" }
+            if opUID == nil { opUID = cfgInt(op, ["uid", "member_id", "memberID", "id"]) }
+            if opAuthor.isEmpty {
+                opAuthor = cfgStr(op, ["name", "member_name", "memberName", "username"]) ?? ""
+            }
             if opLevel == nil {
-                opLevel = cfgInt(op, ["rank", "level"]) ?? levelFromCoin(cfgInt(op, ["coin"]))
+                opLevel = cfgInt(op, ["rank", "level", "member_rank"])
+                    ?? levelFromCoin(cfgInt(op, ["coin"]))
             }
         }
         if mainCommentID == nil, let main = cfgByFloor[0] {
@@ -474,40 +503,51 @@ enum HTMLParse {
 
     static func parseCurrentUser(_ html: String) -> NSUser? {
         guard let doc = try? SwiftSoup.parse(html) else { return nil }
-        // 1) 右侧用户卡片 #nsk-right-panel-container .user-card
+        // 对照 NS Connect parseAccount：用户卡片、temp-script、captured-config
+        // 三处合并取值。旧实现卡片名字为空/邮箱且有配置就整段放弃、配置里
+        // member_name 缺失又返回 nil，于是当前用户永远刷新不出来，只剩缓存里
+        // 的「用户{uid}」占位。现在只要拿到 uid 就返回，用户名/等级/鸡腿
+        // 缺项由仓库层 getInfo 补齐（与用户主页同一条链路）。
+        var uid: Int?
+        var name = ""
+        var avatar: String?
+        // 1) 用户卡片 #nsk-right-panel-container .user-card
         if let card = sel(doc, "#nsk-right-panel-container .user-card, .user-card").first {
             let nameEl = sel(card, "a.Username, a[href*=/space/]").first
-            let name = text(nameEl)
-            let userID: Int? = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
+            uid = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
                 ?? sel(card, "a[href*=/space/]").first.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
-            if let uid = userID {
-                // 名字只认用户名；卡片文字若是邮箱形态不采信，退到下面的 __config__。
-                if !name.isEmpty, !name.contains("@") {
-                    return NSUser(uid: uid, name: name, avatarURL: avatarSrc(in: card))
-                }
-                if configRoot(doc) == nil {
-                    return NSUser(uid: uid, name: "用户\(uid)", avatarURL: avatarSrc(in: card))
-                }
-            }
+            // 名字兜底照 NS Connect parseAccountFromUserCard：
+            // 用户名节点文字 → title 属性 → 头像 alt
+            let candidates = [text(nameEl),
+                              ((try? nameEl?.attr("title")) ?? ""),
+                              ((try? sel(card, "img").first?.attr("alt")) ?? "")]
+            name = candidates.first { !$0.isEmpty && !$0.contains("@") } ?? ""
+            avatar = avatarSrc(in: card)
         }
-        // 2) temp-script / captured __config__ user{member_id,member_name,rank,avatar}
-        //    (keys widened per NS Connect parseAccountFromConfiguration)
-        if let root = configRoot(doc),
-           let user = (["user", "currentUser", "current_user", "member"]
-               .compactMap { root[$0] as? [String: Any] }.first ?? root) as [String: Any]?,
-           let uid = cfgInt(user, ["member_id", "memberID", "uid", "id"]), uid > 0,
-           let name = cfgStr(user, ["member_name", "memberName", "name", "username"]),
-           !name.contains("@") {
-            return NSUser(uid: uid, name: name,
-                          avatarURL: cfgStr(user, ["avatar"]) ?? "/avatar/\(uid).png",
-                          level: cfgInt(user, ["rank"]),
-                          coin: cfgInt(user, ["coin"]), stardust: cfgInt(user, ["stardust"]),
-                          postCount: cfgInt(user, ["nPost"]), commentCount: cfgInt(user, ["nComment"]),
-                          follows: cfgInt(user, ["follows"]), fans: cfgInt(user, ["fans"]),
-                          bio: cfgStr(user, ["bio"]),
-                          joinedDays: joinedDays(fromCreatedAt: cfgStr(user, ["created_at", "createdAt"])))
+        // 2) 全部配置根的 user{member_id,member_name,rank,coin,stardust,...}
+        var cfgUser: [String: Any] = [:]
+        for root in configRoots(doc) {
+            let u = (["user", "currentUser", "current_user", "member"]
+                .compactMap { root[$0] as? [String: Any] }.first) ?? root
+            for (k, v) in u where cfgUser[k] == nil { cfgUser[k] = v }
         }
-        return nil
+        if uid == nil { uid = cfgInt(cfgUser, ["member_id", "memberID", "uid", "id"]) }
+        if name.isEmpty {
+            name = cfgStr(cfgUser, ["member_name", "memberName", "name", "username"]) ?? ""
+            if name.contains("@") { name = "" }
+        }
+        guard let uid, uid > 0 else { return nil }
+        let coin = cfgInt(cfgUser, ["coin"])
+        return NSUser(uid: uid,
+                      name: name.isEmpty ? "用户\(uid)" : name,
+                      avatarURL: avatar ?? cfgStr(cfgUser, ["avatar"]) ?? "/avatar/\(uid).png",
+                      level: cfgInt(cfgUser, ["rank", "level"]) ?? levelFromCoin(coin),
+                      coin: coin, stardust: cfgInt(cfgUser, ["stardust"]),
+                      postCount: cfgInt(cfgUser, ["nPost"]),
+                      commentCount: cfgInt(cfgUser, ["nComment"]),
+                      follows: cfgInt(cfgUser, ["follows"]), fans: cfgInt(cfgUser, ["fans"]),
+                      bio: cfgStr(cfgUser, ["bio"]),
+                      joinedDays: joinedDays(fromCreatedAt: cfgStr(cfgUser, ["created_at", "createdAt"])))
     }
 
     static func isLoggedInPage(_ html: String) -> Bool {

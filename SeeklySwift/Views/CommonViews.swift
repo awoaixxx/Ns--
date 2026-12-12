@@ -197,10 +197,12 @@ struct PostRow: View {
                 HStack(spacing: 4) {
                     Text(metaText).font(settings.font(13)).foregroundColor(.secondary).lineLimit(1)
                     Spacer(minLength: 4)
-                    Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                    Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
-                    Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                    Text("\(post.comments)").font(settings.font(13)).foregroundColor(.secondary)
+                    if post.countsKnown != false {
+                        Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
+                        Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
+                        Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
+                        Text("\(post.comments)").font(settings.font(13)).foregroundColor(.secondary)
+                    }
                 }
             }
         }

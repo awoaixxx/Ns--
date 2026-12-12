@@ -65,6 +65,20 @@ translateY=-topOffset、opacity=1-topOffset/hideDistance 的应用方式，
   100×等级²、最高 6 级的算法出自 iNod（chentyke/iNod）docs/API.md
   接口记录，该文档亦记录了上述官网接口格式。
 
+## 1.0.7 参考对照
+
+- 当前用户：NS Connect `NodeSeekService.loadAccount` +
+  `KannaNodeSeekParser.parseAccount`（用户卡片 / temp-script /
+  captured-config 三处合并，名字兜底顺序）与
+  `NodeSeekUserContentClient.loadProfile`（getInfo detail 字段：
+  member_id/member_name/rank/coin/stardust/nPost/nComment/follows/fans/
+  bio/readme/created_at）。首页解析只取 uid，资料以 getInfo 为准。
+- 详情等级：徽章选择器同 1.0.6 的 `contentAuthorBadges`；徽章/配置
+  缺失时按 uid 用 getInfo 的 detail.rank 补齐。
+- 用户主页帖子计数：NS Connect `DiscussionItem` 只有 rank/title/post_id，
+  list-discussions 不返回浏览/评论数，界面隐藏计数不显示假 0。
+
+
 NS Connect 采用 MIT 许可证，全文如下：
 
 ```

@@ -274,14 +274,14 @@ struct ProfileView: View {
     }
     @ViewBuilder private func statLink<Dest: View>(_ value: Int?, _ label: String,
                                                    @ViewBuilder dest: () -> Dest) -> some View {
-        if let value {
-            NavigationLink { dest() } label: {
-                HStack(spacing: 5) {
-                    Text("\(value)").font(settings.font(17, weight: .bold)).foregroundColor(.primary)
-                    Text(label).font(.subheadline).foregroundColor(.secondary)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-        }
+        // 数据行常显：值为 0 显示 0，数据未到也占位显示 0 不整行消失，
+        // 刷新后换成真实值（入口照旧可点）。
+        NavigationLink { dest() } label: {
+            HStack(spacing: 5) {
+                Text("\(value ?? 0)").font(settings.font(17, weight: .bold)).foregroundColor(.primary)
+                Text(label).font(.subheadline).foregroundColor(.secondary)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     // MARK: 介绍

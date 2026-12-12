@@ -15,6 +15,10 @@ struct PostSummary: Identifiable, Hashable, Codable {
     var pinned: Bool = false
     /// 阅读权限等级（列表锁形徽章旁的数字），与作者等级 `level` 不同。
     var requiredLevel: Int? = nil
+    /// 浏览/评论数是否来自接口真实字段。list-discussions 等接口只回
+    /// rank/title/post_id（对照 NS Connect DiscussionItem），无计数时为
+    /// false，行视图隐藏计数而不是显示假的 0。旧缓存无此键解码为 nil。
+    var countsKnown: Bool? = nil
 }
 
 struct ContentBlock: Identifiable, Hashable {

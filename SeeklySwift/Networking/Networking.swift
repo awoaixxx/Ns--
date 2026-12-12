@@ -172,7 +172,9 @@ final class SessionStore: ObservableObject {
         currentUser = u
         if let u, let d = try? JSONEncoder().encode(u) { UserDefaults.standard.set(d, forKey: "ns.currentUser") }
         if let u, let i = accounts.firstIndex(where: { $0.id == currentID }) {
-            accounts[i].name = u.name; accounts[i].uid = u.uid; persist()
+            // 占位名（用户{uid}/邮箱）不覆盖账号快照里的真实用户名
+            if !isPlaceholderName(u.name) { accounts[i].name = u.name }
+            accounts[i].uid = u.uid; persist()
         }
     }
 }

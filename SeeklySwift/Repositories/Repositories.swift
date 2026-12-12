@@ -87,10 +87,42 @@ struct PostRepository {
 
     func detail(id: Int, page: Int) async throws -> PostDetail {
         let html = try await HTTPClient.shared.getHTML("/post-\(id)-\(max(1, page))")
-        guard let d = await Task.detached(priority: .userInitiated, operation: {
+        guard var d = await Task.detached(priority: .userInitiated, operation: {
             HTMLParse.parseDetail(html, postID: id, page: page)
         }).value else { throw NSErr.parse }
+        await fillMissingLevels(&d)
         return d
+    }
+
+    /// 详情等级补齐：徽章/配置没给等级时，按 uid 调 getInfo 取 rank
+    /// （与用户主页 Lv 同一字段，对照 NS Connect loadProfile 的 detail.rank）。
+    /// 结果按 uid 缓存，翻页/重复进帖不重复请求；失败保持 nil 不编造。
+    private func fillMissingLevels(_ d: inout PostDetail) async {
+        var missing = Set<Int>()
+        if d.level == nil, let u = d.authorUID { missing.insert(u) }
+        for c in d.comments where c.level == nil {
+            if let u = c.authorUID { missing.insert(u) }
+            for ch in c.children where ch.level == nil {
+                if let u = ch.authorUID { missing.insert(u) }
+            }
+        }
+        guard !missing.isEmpty else { return }
+        let levels = await LevelCache.shared.levels(for: Array(missing)) { uid in
+            (try? await self.user(uid: uid))?.level
+        }
+        guard !levels.isEmpty else { return }
+        if d.level == nil, let u = d.authorUID { d.level = levels[u] }
+        for i in d.comments.indices {
+            if d.comments[i].level == nil, let u = d.comments[i].authorUID {
+                d.comments[i].level = levels[u]
+            }
+            for j in d.comments[i].children.indices
+            where d.comments[i].children[j].level == nil {
+                if let u = d.comments[i].children[j].authorUID {
+                    d.comments[i].children[j].level = levels[u]
+                }
+            }
+        }
     }
 
     func search(_ keyword: String, page: Int) async throws -> [PostSummary] {
@@ -149,7 +181,7 @@ struct PostRepository {
                 guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
                 return PostSummary(id: pid, title: title, author: "", authorUID: nil, avatarURL: nil,
                                    level: nil, timeText: "", category: "", views: 0, comments: 0,
-                                   requiredLevel: jsonInt(d, ["rank"]))
+                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         case "comments":
             let obj = try await HTTPClient.shared.requestJSON("/api/content/list-comments?uid=\(uid)&page=\(p)")
@@ -162,7 +194,7 @@ struct PostRepository {
                                    avatarURL: "/avatar/\(uid).png", level: nil,
                                    timeText: floor > 0 ? "#\(floor)" : "",
                                    category: jsonStr(d, ["text"]) ?? "", views: 0, comments: 0,
-                                   requiredLevel: jsonInt(d, ["rank"]))
+                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         case "following":
             // 关注名单接口 /api/fans/follow 只返回当前账号名单且是用户列表，
@@ -174,10 +206,12 @@ struct PostRepository {
             let items = (obj as? [String: Any])?["discussions"] as? [[String: Any]] ?? []
             return items.compactMap { d in
                 guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
+                // list-discussions 只回 rank/title/post_id（对照 NS Connect
+                // DiscussionItem），没有浏览/评论数字段，隐藏计数不显示假 0
                 return PostSummary(id: pid, title: title, author: "", authorUID: uid,
                                    avatarURL: "/avatar/\(uid).png", level: nil, timeText: "",
                                    category: "", views: 0, comments: 0,
-                                   requiredLevel: jsonInt(d, ["rank"]))
+                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         }
     }
@@ -196,7 +230,7 @@ struct PostRepository {
             return NSUser(uid: realUID,
                           name: sanitizedDisplayName(jsonStr(detail, ["member_name"]) ?? "", uid: realUID),
                           avatarURL: "/avatar/\(realUID).png",
-                          level: jsonInt(detail, ["rank"]),
+                          level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])),
                           signature: jsonStr(detail, ["signatureMarkdown", "signature"]),
                           following: (detail["followed"] as? Bool) ?? false,
                           coin: jsonInt(detail, ["coin"]),
@@ -214,21 +248,49 @@ struct PostRepository {
     }
 
     func currentUser() async throws -> NSUser? {
-        let html = try await HTTPClient.shared.getHTML("/")
-        guard let parsed = await Task.detached { HTMLParse.parseCurrentUser(html) }.value
-        else { return nil }
-        // 首页解析只有用户名/头像（__config__ 偶带 coin），「我的」头部数据
-        // （鸡腿/星辰/主题帖/评论/等级/介绍/加入天数）用 getInfo 补齐；
-        // getInfo 失败时保留首页解析结果，缺项界面隐藏，不编造数字。
-        if let full = try? await user(uid: parsed.uid), full.uid == parsed.uid {
+        // 当前用户链路（对照 NS Connect loadAccount + loadProfile）：
+        // 首页解析拿 uid（卡片/配置任一处），再用 getInfo 补齐全部资料；
+        // 首页解析不到时用已知 uid（缓存用户/账号快照）直走 getInfo——
+        // 用户主页就是这条链路且真机正常，旧实现把 getInfo 堵在首页解析
+        // 成功之后，解析一断我的页就只剩「用户{uid}」占位、无数据行。
+        let known: (uid: Int?, cached: NSUser?) = await MainActor.run {
+            let s = SessionStore.shared
+            let accountUID = s.accounts.first { $0.id == s.currentID }?.uid
+                ?? Int(s.currentID)
+            return (s.currentUser?.uid ?? accountUID, s.currentUser)
+        }
+        var parsed: NSUser?
+        if let html = try? await HTTPClient.shared.getHTML("/") {
+            parsed = await Task.detached { HTMLParse.parseCurrentUser(html) }.value
+        }
+        guard let uid = parsed?.uid ?? known.uid, uid > 0 else { return nil }
+        if let full = try? await user(uid: uid), full.uid == uid {
             var merged = full
-            if merged.name.hasPrefix("用户"), !parsed.name.hasPrefix("用户") { merged.name = parsed.name }
-            if merged.avatarURL == nil { merged.avatarURL = parsed.avatarURL }
-            if merged.coin == nil { merged.coin = parsed.coin }
-            if merged.stardust == nil { merged.stardust = parsed.stardust }
+            // getInfo 名字异常时才退到首页解析的真实用户名，占位名不覆盖
+            if isPlaceholderName(merged.name), let p = parsed, !isPlaceholderName(p.name) {
+                merged.name = p.name
+            }
+            if merged.avatarURL == nil { merged.avatarURL = parsed?.avatarURL }
+            if merged.level == nil { merged.level = parsed?.level }
+            if merged.coin == nil { merged.coin = parsed?.coin }
+            if merged.stardust == nil { merged.stardust = parsed?.stardust }
             return merged
         }
-        return parsed
+        // getInfo 失败：首页解析结果 + 同 uid 缓存数据合并，数据行不消失
+        if var p = parsed {
+            if let c = known.cached, c.uid == uid {
+                if isPlaceholderName(p.name), !isPlaceholderName(c.name) { p.name = c.name }
+                if p.level == nil { p.level = c.level }
+                if p.coin == nil { p.coin = c.coin }
+                if p.stardust == nil { p.stardust = c.stardust }
+                if p.postCount == nil { p.postCount = c.postCount }
+                if p.commentCount == nil { p.commentCount = c.commentCount }
+                if p.joinedDays == nil { p.joinedDays = c.joinedDays }
+                if p.bio == nil { p.bio = c.bio }
+            }
+            return p
+        }
+        return known.cached?.uid == uid ? known.cached : nil
     }
 
     /// 关注/粉丝名单：GET /api/fans/follow | /api/fans/fans，只返回当前账号名单
@@ -772,5 +834,38 @@ struct SeekMailRepository {
         let mail = (data?["mail"] as? [String: Any]) ?? data
         guard let mail, let item = mailItem(mail) else { throw NSErr.parse }
         return item
+    }
+}
+
+
+/// 占位名判定：「用户{uid}」/空/邮箱形态都不是真实用户名，不能覆盖真名。
+func isPlaceholderName(_ name: String) -> Bool {
+    let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if t.isEmpty || t.contains("@") { return true }
+    if t.hasPrefix("用户"), Int(t.dropFirst(2)) != nil { return true }
+    return false
+}
+
+/// uid → 等级缓存（详情补等级用），进程内有效。
+actor LevelCache {
+    static let shared = LevelCache()
+    private var cache: [Int: Int] = [:]
+    func levels(for uids: [Int], fetch: @escaping @Sendable (Int) async -> Int?) async -> [Int: Int] {
+        var out: [Int: Int] = [:]
+        var todo: [Int] = []
+        for u in uids {
+            if let v = cache[u] { out[u] = v } else { todo.append(u) }
+        }
+        guard !todo.isEmpty else { return out }
+        let fetched = await withTaskGroup(of: (Int, Int?).self) { group in
+            for u in todo {
+                group.addTask { (u, await fetch(u)) }
+            }
+            var acc: [Int: Int] = [:]
+            for await (u, v) in group { if let v { acc[u] = v } }
+            return acc
+        }
+        for (u, v) in fetched { cache[u] = v; out[u] = v }
+        return out
     }
 }
