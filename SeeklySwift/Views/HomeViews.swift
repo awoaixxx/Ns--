@@ -5,6 +5,7 @@ final class HomeViewModel: ObservableObject {
     @Published var posts: [PostSummary] = []
     @Published var pinned: [PostSummary] = []
     @Published var loading = false
+    @Published var refreshing = false
     @Published var error: String?
     @Published var category: Category = .all
     @Published var sort: SortMode = .newPost
@@ -26,6 +27,14 @@ final class HomeViewModel: ObservableObject {
             if list.isEmpty { ended = true }
             error = nil
         } catch { self.error = error.localizedDescription }
+    }
+    /// 下拉刷新/刷新按钮共用：回到第一页重新请求当前分类，
+    /// 列表与横幅一起更新；防连点，失败保留旧列表。
+    func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        await load(reset: true)
     }
     func loadMoreIfNeeded(current: PostSummary) async {
         guard !ended, !loading, let idx = posts.firstIndex(of: current), idx >= posts.count - 5 else { return }
@@ -69,10 +78,11 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
+          ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        Color.clear.frame(height: 64)
+                        Color.clear.frame(height: 64).id("home-top")
                         if !vm.pinned.isEmpty { pinnedCarousel }
                         if let e = vm.error, vm.posts.isEmpty {
                             VStack(spacing: 10) {
@@ -93,16 +103,39 @@ struct HomeView: View {
                     }
                     .scrollChromeTracker(id: "home")
                 }
+                // 下拉刷新直接挂滚动容器并强制可回弹：旧版 refreshable
+                // 挂在 scrollChrome/onChange 修饰链末尾、内容顶部有
+                // 64pt 占位+横幅横向滚动区，真机下拉不触发/无转圈。
+                .refreshable { chrome.expand(); await vm.refresh() }
+                .scrollBounceBehavior(.always)
                 .scrollChrome(chrome, id: "home")
                 .onChange(of: vm.posts.count) { _, _ in
                     // Warm the on-phone avatar cache for the visible page.
                     let items = vm.posts.prefix(40).map { (uid: $0.authorUID, pageURL: $0.avatarURL) }
                     Task { await ImageLoader.shared.prefetchAvatars(items) }
                 }
-                .refreshable { chrome.expand(); await vm.load() }
 
-                // floating buttons: sort (icon only) + new post
+                // floating buttons: refresh + sort (icon only) + new post
                 VStack(alignment: .trailing, spacing: 12) {
+                    Button {
+                        chrome.expand()
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo("home-top", anchor: .top)
+                        }
+                        Task { await vm.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 17, weight: .medium))
+                            .frame(width: 52, height: 52)
+                            .rotationEffect(.degrees(vm.refreshing ? 360 : 0))
+                            .animation(vm.refreshing
+                                       ? .linear(duration: 0.8).repeatForever(autoreverses: false)
+                                       : .default,
+                                       value: vm.refreshing)
+                    }
+                    .glassCapsule(radius: 26)
+                    .disabled(vm.refreshing)
+                    .accessibilityLabel("刷新")
                     HStack(spacing: 8) {
                         if showSortLabel {
                             Text(vm.sort.rawValue)
@@ -159,6 +192,7 @@ struct HomeView: View {
                 vm.sort = SortMode(rawValue: settings.sortRaw) ?? .newPost
                 if vm.posts.isEmpty { await vm.load() }
             }
+          }
         }
     }
 

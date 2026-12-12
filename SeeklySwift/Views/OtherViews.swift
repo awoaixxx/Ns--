@@ -208,6 +208,7 @@ struct MessagesView: View {
                 }
                 .scrollChrome(chrome, id: "messages")
                 .refreshable { chrome.expand(); await load() }
+                .scrollBounceBehavior(.always)
             }
             .navigationTitle(settings.t("消息"))
             .task(id: tab) { await load() }

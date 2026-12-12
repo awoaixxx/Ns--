@@ -190,6 +190,7 @@ struct ProfileView: View {
             .animation(.easeInOut(duration: 0.2), value: toast)
             .task { await refreshUser(); await refreshCheckInState() }
             .refreshable { await refreshUser() }
+            .scrollBounceBehavior(.always)
         }
     }
 
@@ -745,6 +746,7 @@ struct BlockedListView: View {
             message: { Text(toast ?? "") }
         .task { await load() }
         .refreshable { await load() }
+        .scrollBounceBehavior(.always)
     }
     private func load() async {
         loading = true; defer { loading = false }
@@ -799,6 +801,7 @@ struct FavoritesView: View {
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         .task { await loadMore() }
         .refreshable { page = 1; posts = []; await loadMore() }
+        .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
         guard !loading else { return }
@@ -864,6 +867,7 @@ struct ConnectionsView: View {
             message: { Text(toast ?? "") }
         .task { await load() }
         .refreshable { await load() }
+        .scrollBounceBehavior(.always)
     }
     private func load() async {
         loading = true; defer { loading = false }
@@ -971,6 +975,7 @@ struct MailboxView: View {
             }
             .listStyle(.plain)
             .refreshable { await loadMails() }
+            .scrollBounceBehavior(.always)
         }
     }
     private func mailboxChip(_ id: Int64?, _ label: String) -> some View {
@@ -1235,6 +1240,7 @@ struct CreditListView: View {
         .hidesBottomBar()
         .task { if records.isEmpty { await loadMore() } }
         .refreshable { page = 0; records = []; await loadMore() }
+        .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
         guard !loading else { return }
@@ -1286,6 +1292,7 @@ struct StardustListView: View {
         .hidesBottomBar()
         .task { if records.isEmpty { await loadMore() } }
         .refreshable { cursor = nil; records = []; hasMore = true; await loadMore() }
+        .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
         guard !loading, hasMore else { return }
@@ -1336,6 +1343,7 @@ struct MyContentListView: View {
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         .task { if posts.isEmpty { await loadMore() } }
         .refreshable { page = 1; posts = []; await loadMore() }
+        .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
         guard !loading else { return }

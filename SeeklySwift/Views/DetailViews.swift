@@ -5,6 +5,7 @@ import PhotosUI
 final class DetailViewModel: ObservableObject {
     @Published var detail: PostDetail?
     @Published var loading = false
+    @Published var refreshing = false
     @Published var error: String?
     @Published var loadedPages = 1
     /// 已加载各页的平铺评论（按楼层索引）：楼中楼建树的数据源。
@@ -46,6 +47,65 @@ final class DetailViewModel: ObservableObject {
             detail = d; ingest(d, reset: false)
             loadedPages = p
         } catch { self.error = error.localizedDescription }
+    }
+
+    /// 底部「刷新最新回复」：不跳回顶部、不清已加载评论，
+    /// 楼中楼展开状态靠行 identity 保留。
+    /// 翻页模式刷新当前页并更新总页数；连续滚动模式拉最后一页
+    /// 拿新总页数，中间缺的页补齐合并，新回复直接接在后面。
+    func refreshLatest(pageMode: Bool) async {
+        guard !refreshing else { return }
+        guard let d = detail else { await load(); return }
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            if pageMode {
+                let page = loadedPages
+                let nd = try await PostRepository().detail(id: postID, page: page)
+                detail = nd
+                ingest(nd, reset: false)
+                loadedPages = page
+            } else if d.totalPages <= 1 {
+                let nd = try await PostRepository().detail(id: postID, page: 1)
+                if nd.totalPages <= 1 {
+                    detail = nd
+                    ingest(nd, reset: true)
+                    loadedPages = 1
+                } else {
+                    // 已有新页：主楼用新数据，继续走下面补页逻辑
+                    detail = nd
+                    ingest(nd, reset: false)
+                    loadedPages = 1
+                    let last = try await PostRepository().detail(
+                        id: postID, page: nd.totalPages)
+                    await refreshLatestPages(from: last)
+                }
+            } else {
+                let last = try await PostRepository().detail(
+                    id: postID, page: d.totalPages)
+                await refreshLatestPages(from: last)
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+    /// last 为刚拉到的原最后一页（带新总页数/总回复数）。
+    private func refreshLatestPages(from last: PostDetail) async {
+        guard var merged = detail else { return }
+        let newTotal = max(last.totalPages, 1)
+        if newTotal > loadedPages + 1 {
+            for page in (loadedPages + 1)..<newTotal {
+                if let extra = try? await PostRepository().detail(id: postID, page: page) {
+                    ingest(extra, reset: false)
+                }
+            }
+        }
+        ingest(last, reset: false)
+        merged.totalPages = newTotal
+        merged.totalComments = last.totalComments
+        merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
+        detail = merged
+        // 连续滚动已补齐到最后一页
+        loadedPages = newTotal
     }
 
     /// 楼中楼只套一层：根楼下全部后代（回复根楼的、回复子楼的、
@@ -161,6 +221,7 @@ struct PostDetailView: View {
                 }
             }
             .refreshable { await vm.load() }
+            .scrollBounceBehavior(.always)
             replyBar
         }
         .hidesBottomBar()
@@ -361,6 +422,35 @@ struct PostDetailView: View {
             }
             .frame(maxWidth: .infinity).padding(16)
         }
+        // 截图同款：浅灰带 + 居中浅灰胶囊「刷新最新回复」
+        HStack {
+            Spacer()
+            Button {
+                Task {
+                    await vm.refreshLatest(
+                        pageMode: settings.commentMode != "scroll")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if vm.refreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Text(vm.refreshing ? "刷新中…" : "刷新最新回复")
+                }
+                .font(settings.font(15))
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 22).padding(.vertical, 12)
+                .background(Color.secondary.opacity(0.14))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.refreshing)
+            Spacer()
+        }
+        .padding(.vertical, 18)
+        .background(Color.secondary.opacity(0.07))
         Color.clear.frame(height: 20)
     }
 
