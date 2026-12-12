@@ -117,13 +117,25 @@ struct PostDetailView: View {
                 .frame(width: 44, height: 44).glassCapsule(radius: 22)
             }
             HStack(spacing: 18) {
-                Button { showShare = true } label: { Image(systemName: "square.and.arrow.up") }
                 Menu {
-                    Button { showShare = true } label: { Label("分享", systemImage: "square.and.arrow.up") }
                     Button {
                         UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
-                        toast = "链接已复制"
-                    } label: { Label("复制链接", systemImage: "link") }
+                        toast = "帖子链接已复制"
+                    } label: { Label("复制帖子链接", systemImage: "link") }
+                    Button {
+                        UIPasteboard.general.string = "\(summary.id)"
+                        toast = "帖子 ID 已复制"
+                    } label: { Label("复制帖子 ID", systemImage: "number") }
+                } label: { Image(systemName: "square.and.arrow.up") }
+                Menu {
+                    Button {
+                        UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
+                        toast = "帖子链接已复制"
+                    } label: { Label("复制帖子链接", systemImage: "link") }
+                    Button {
+                        UIPasteboard.general.string = "\(summary.id)"
+                        toast = "帖子 ID 已复制"
+                    } label: { Label("复制帖子 ID", systemImage: "number") }
                     Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
                     if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,

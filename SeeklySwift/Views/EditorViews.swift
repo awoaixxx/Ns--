@@ -99,48 +99,74 @@ struct MarkdownToolbar: View {
     @ObservedObject var controller: EditorController
     var onPreview: () -> Void
     var onPickImage: () -> Void
+    @State private var expanded = false
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        VStack(spacing: 0) {
+            if expanded {
+                // 展开面板：全部 Markdown 格式（论坛实测支持的写法；
+                // 高亮==/上下标/剧透||/脚注未确认，不提供）
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 4) {
+                    tool("eye", "预览") { onPreview() }
+                    tool("bold", "粗体") { controller.wrap("**", "**", placeholder: "粗体文字", binding: $text) }
+                    tool("italic", "斜体") { controller.wrap("*", "*", placeholder: "斜体文字", binding: $text) }
+                    tool("strikethrough", "删除线") { controller.wrap("~~", "~~", placeholder: "删除文字", binding: $text) }
+                    tool("textformat.size", "标题") { controller.linePrefix("## ", placeholder: "标题", binding: $text) }
+                    tool("link", "链接") {
+                        controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
+                    }
+                    tool("chevron.left.forwardslash.chevron.right", "代码") {
+                        controller.wrap("`", "`", placeholder: "code", binding: $text)
+                    }
+                    tool("curlybraces", "代码块") {
+                        controller.insert("\n```\n代码\n```\n", binding: $text, selectRange: NSRange(location: 5, length: 2))
+                    }
+                    tool("text.quote", "引用") { controller.linePrefix("> ", placeholder: "引用文字", binding: $text) }
+                    tool("list.bullet", "无序列表") { controller.linePrefix("- ", placeholder: "列表项", binding: $text) }
+                    tool("list.number", "有序列表") { controller.linePrefix("1. ", placeholder: "列表项", binding: $text) }
+                    tool("minus", "分割线") { controller.insert("\n---\n", binding: $text) }
+                    tool("tablecells", "表格") {
+                        controller.insert("\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n", binding: $text)
+                    }
+                    tool("checklist", "任务") { controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text) }
+                    tool("rectangle.compress.vertical", "折叠") {
+                        controller.insert("\n::: details 点击展开\n折叠内容\n:::\n", binding: $text,
+                                          selectRange: NSRange(location: 13, length: 4))
+                    }
+                    tool("rectangle.split.2x1", "Tabs") {
+                        controller.insert("\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n::: tab-item 标签2\n内容2\n:::\n::::\n",
+                                          binding: $text, selectRange: NSRange(location: 24, length: 3))
+                    }
+                    tool("exclamationmark.bubble", "提示") {
+                        controller.insert("\n> [!NOTE]\n> 提示内容\n", binding: $text,
+                                          selectRange: NSRange(location: 13, length: 4))
+                    }
+                    tool("function", "公式") { controller.wrap("$", "$", placeholder: "a^2+b^2=c^2", binding: $text) }
+                    tool("at", "提及") { controller.insert("@", binding: $text) }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                Divider()
+            }
+            // 常驻行：图片点按直接选图上传（不弹格式菜单），
+            // 四角框展开按钮切换更多格式面板。
             HStack(spacing: 4) {
-                tool("eye", "预览") { onPreview() }
-                tool("bold", "粗体") { controller.wrap("**", "**", placeholder: "粗体文字", binding: $text) }
-                tool("italic", "斜体") { controller.wrap("*", "*", placeholder: "斜体文字", binding: $text) }
-                tool("strikethrough", "删除线") { controller.wrap("~~", "~~", placeholder: "删除文字", binding: $text) }
-                tool("textformat.size", "标题") { controller.linePrefix("## ", placeholder: "标题", binding: $text) }
+                tool("photo", "图片") { onPickImage() }
                 tool("link", "链接") {
                     controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
                 }
-                tool("photo", "图片") { onPickImage() }
-                tool("chevron.left.forwardslash.chevron.right", "代码") {
-                    controller.wrap("`", "`", placeholder: "code", binding: $text)
+                tool("bold", "粗体") { controller.wrap("**", "**", placeholder: "粗体文字", binding: $text) }
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 16))
+                        Text(expanded ? "收起" : "展开").font(.system(size: 9))
+                    }
+                    .frame(width: 46, height: 40)
+                    .foregroundColor(expanded ? .orange : .primary)
                 }
-                tool("curlybraces", "代码块") {
-                    controller.insert("\n```\n代码\n```\n", binding: $text, selectRange: NSRange(location: 5, length: 2))
-                }
-                tool("text.quote", "引用") { controller.linePrefix("> ", placeholder: "引用文字", binding: $text) }
-                tool("list.bullet", "无序列表") { controller.linePrefix("- ", placeholder: "列表项", binding: $text) }
-                tool("list.number", "有序列表") { controller.linePrefix("1. ", placeholder: "列表项", binding: $text) }
-                tool("minus", "分割线") { controller.insert("\n---\n", binding: $text) }
-                tool("tablecells", "表格") {
-                    controller.insert("\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n", binding: $text)
-                }
-                // 以下均为 NodeSeek 论坛实测支持的扩展写法（兼容性测试帖 post-255160、
-                // tabs/details 教程 post-661603）；高亮==/上下标/剧透||/脚注未确认，不提供。
-                tool("checklist", "任务") { controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text) }
-                tool("rectangle.compress.vertical", "折叠") {
-                    controller.insert("\n::: details 点击展开\n折叠内容\n:::\n", binding: $text,
-                                      selectRange: NSRange(location: 13, length: 4))
-                }
-                tool("rectangle.split.2x1", "Tabs") {
-                    controller.insert("\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n::: tab-item 标签2\n内容2\n:::\n::::\n",
-                                      binding: $text, selectRange: NSRange(location: 24, length: 3))
-                }
-                tool("exclamationmark.bubble", "提示") {
-                    controller.insert("\n> [!NOTE]\n> 提示内容\n", binding: $text,
-                                      selectRange: NSRange(location: 13, length: 4))
-                }
-                tool("function", "公式") { controller.wrap("$", "$", placeholder: "a^2+b^2=c^2", binding: $text) }
-                tool("at", "提及") { controller.insert("@", binding: $text) }
+                .accessibilityLabel(expanded ? "收起更多格式" : "展开更多格式")
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
