@@ -322,6 +322,9 @@ struct PostDetailView: View {
                            onMention: { target = .mention(uid: $0, name: $1) },
                            onPost: { target = .post(pid: $0) })
             }
+            if let lottery = LotteryInfo(detail: d, fallbackTitle: summary.title) {
+                LotteryCard(info: lottery)
+            }
             actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
         }
         .padding(16)
