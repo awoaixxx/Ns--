@@ -270,9 +270,9 @@ struct ProfileView: View {
                         rowIcon("bell.fill", .purple); Text("通知提醒")
                     }
                     Button {
-                        Task { await ImageLoader.shared.clearDisk(); toast = "图片缓存已清理" }
+                        Task { await ImageLoader.shared.clearDisk(); toast = "图片与头像缓存已清理" }
                     } label: {
-                        HStack { rowIcon("trash", .gray); Text("清理图片缓存") }
+                        HStack { rowIcon("trash", .gray); Text("清理图片缓存（含头像）") }
                     }.foregroundColor(.primary)
                 }
                 Section {

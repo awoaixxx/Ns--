@@ -369,6 +369,94 @@ actor ImageLoader {
         return nil
     }
 
+    // MARK: Avatars — cached on the phone, keyed by uid (not by size/URL),
+    // so list/detail/comments/profile/tab bar all share one disk entry and
+    // a relaunch renders from disk without re-downloading.
+    func avatar(uid: Int?, pageURL: String?, maxPixel: CGFloat = 160) async -> UIImage? {
+        let candidates = avatarCandidates(uid: uid, pageURL: pageURL)
+        guard !candidates.isEmpty else { return nil }
+        let key = uid.map { "avatar-uid-\($0)" }
+            ?? "avatar-url-" + SHA256.hash(data: Data(candidates[0].utf8)).map { String(format: "%02x", $0) }.joined()
+        if let m = memory[key] { return m }
+        if let t = inflight[key] { return await t.value }
+        let task = Task<UIImage?, Never> {
+            await self.loadAvatar(key: key, candidates: candidates, maxPixel: max(256, maxPixel))
+        }
+        inflight[key] = task
+        let result = await task.value
+        inflight[key] = nil
+        return result
+    }
+
+    /// Fire-and-forget warm-up for visible rows; deduped via inflight/memory.
+    func prefetchAvatars(_ items: [(uid: Int?, pageURL: String?)]) {
+        for item in items {
+            Task { _ = await self.avatar(uid: item.uid, pageURL: item.pageURL) }
+        }
+    }
+
+    private func loadAvatar(key: String, candidates: [String], maxPixel: CGFloat) async -> UIImage? {
+        let file = diskDir.appendingPathComponent(
+            SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
+        if let data = try? Data(contentsOf: file) {
+            if Self.isImageData(data), let img = Self.downsample(data, maxPixel: maxPixel),
+               img.size.width >= 8 {
+                memory[key] = img; return img
+            }
+            try? FileManager.default.removeItem(at: file)   // corrupt/HTML cache: drop, refetch
+        }
+        for url in candidates {
+            if let data = await fetchImageData(url),
+               let img = Self.downsample(data, maxPixel: maxPixel), img.size.width >= 8 {
+                try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+                try? data.write(to: file, options: .atomic)
+                memory[key] = img
+                return img
+            }
+            // candidate failed (404 / CF HTML / not an image): try next, cache nothing
+        }
+        return nil
+    }
+
+    /// One candidate, up to 2 attempts. Returns data only if it really is an
+    /// image (magic bytes), never a Cloudflare challenge page.
+    private func fetchImageData(_ url: String) async -> Data? {
+        guard let u = URL(string: url) else { return nil }
+        await acquire()
+        defer { release() }
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            var req = URLRequest(url: u, timeoutInterval: 15)
+            req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
+            req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+            req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
+            // 登录 Cookie 只发给 nodeseek 域，绝不带到第三方图床/Gravatar。
+            if let host = u.host, NSConfig.isNodeSeekDomain(host) {
+                let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
+                if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               Self.isImageData(data) {
+                return data
+            }
+        }
+        return nil
+    }
+
+    static func isImageData(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        let b = [UInt8](data.prefix(12))
+        if b[0] == 0x89, b[1] == 0x50, b[2] == 0x4E, b[3] == 0x47 { return true }        // PNG
+        if b[0] == 0xFF, b[1] == 0xD8, b[2] == 0xFF { return true }                      // JPEG
+        if b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 { return true }                      // GIF
+        if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46,
+           b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 { return true }      // WebP
+        if b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return true }        // AVIF/HEIF (ftyp)
+        return false
+    }
+
     func image(url: String, maxPixel: CGFloat = 160) async -> UIImage? {
         let key = "\(url)|\(Int(maxPixel))"
         if let m = memory[key] { return m }
@@ -382,8 +470,11 @@ actor ImageLoader {
 
     private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
         let file = diskDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
-        if let data = try? Data(contentsOf: file), let img = Self.downsample(data, maxPixel: maxPixel) {
-            memory[key] = img; return img
+        if let data = try? Data(contentsOf: file) {
+            if Self.isImageData(data), let img = Self.downsample(data, maxPixel: maxPixel) {
+                memory[key] = img; return img
+            }
+            try? FileManager.default.removeItem(at: file)
         }
         guard let u = URL(string: url) else { return nil }
         await acquire()
@@ -401,9 +492,10 @@ actor ImageLoader {
                 if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
+               (resp as? HTTPURLResponse)?.statusCode == 200, Self.isImageData(data),
                let img = Self.downsample(data, maxPixel: maxPixel) {
-                try? data.write(to: file)
+                try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+                try? data.write(to: file, options: .atomic)
                 memory[key] = img
                 return img
             }
@@ -420,7 +512,13 @@ actor ImageLoader {
         return UIImage(cgImage: cg)
     }
 
-    func clearDisk() { try? FileManager.default.removeItem(at: diskDir); memory.removeAll() }
+    func clearDisk() {
+        try? FileManager.default.removeItem(at: diskDir)
+        // Recreate immediately: without this, every later disk write fails
+        // silently until relaunch and avatars stop being cached.
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+        memory.removeAll()
+    }
 }
 
 /// Avatar candidates: canonical /avatar/{uid}.png first (built from UID, always current),
@@ -428,9 +526,16 @@ actor ImageLoader {
 func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
     var out: [String] = []
     if let uid { out.append("\(NSConfig.base)/avatar/\(uid).png") }
-    if let p = pageURL, !p.isEmpty {
-        let abs = p.hasPrefix("http") ? p : (p.hasPrefix("//") ? "https:" + p : NSConfig.base + (p.hasPrefix("/") ? p : "/" + p))
+    if let p0 = pageURL, !p0.isEmpty {
+        var p = p0.replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("http://") { p = "https://" + p.dropFirst(7) }   // ATS: upgrade
+        let abs = p.hasPrefix("https://") ? p : (p.hasPrefix("//") ? "https:" + p : NSConfig.base + (p.hasPrefix("/") ? p : "/" + p))
         if !out.contains(abs) { out.append(abs) }
+        // Gravatar: ask for a bigger render than the scraped thumbnail size
+        if abs.contains("gravatar.com"), !abs.contains("s=") {
+            out.append(abs + (abs.contains("?") ? "&" : "?") + "s=256")
+        }
     }
     return out
 }

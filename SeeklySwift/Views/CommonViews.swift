@@ -39,9 +39,12 @@ extension View {
 struct AvatarView: View {
     var uid: Int?; var pageURL: String?; var size: CGFloat = 44; var name: String = ""
     @State private var image: UIImage?
+    @State private var loadedKey = ""
+    @State private var retryTick = 0
+    private var identity: String { "\(uid ?? 0)|\(pageURL ?? "")" }
     var body: some View {
         Group {
-            if let image {
+            if let image, loadedKey == identity {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 ZStack {
@@ -53,9 +56,18 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: "\(uid ?? 0)|\(pageURL ?? "")") {
-            image = await ImageLoader.shared.image(urls: avatarCandidates(uid: uid, pageURL: pageURL),
-                                                   maxPixel: size * 3)
+        .task(id: "\(identity)#\(retryTick)") {
+            let key = identity
+            if loadedKey != key { image = nil }
+            if let img = await ImageLoader.shared.avatar(uid: uid, pageURL: pageURL,
+                                                         maxPixel: size * 3) {
+                image = img; loadedKey = key
+            }
+        }
+        .onAppear {
+            // Failed before (placeholder showing): retry when it reappears.
+            // Failures are never cached, so this can succeed next time.
+            if image == nil || loadedKey != identity { retryTick += 1 }
         }
     }
 }
@@ -132,6 +144,9 @@ struct PostRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, settings.compact ? 8 : 12)
         .contentShape(Rectangle())
+        .onAppear {
+            Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
+        }
     }
     private var metaText: String {
         [post.author, post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")

@@ -65,6 +65,11 @@ struct HomeView: View {
                     .scrollChromeTracker(id: "home")
                 }
                 .scrollChrome(chrome, id: "home")
+                .onChange(of: vm.posts.count) { _, _ in
+                    // Warm the on-phone avatar cache for the visible page.
+                    let items = vm.posts.prefix(40).map { (uid: $0.authorUID, pageURL: $0.avatarURL) }
+                    Task { await ImageLoader.shared.prefetchAvatars(items) }
+                }
                 .refreshable { chrome.expand(); await vm.load() }
 
                 // floating buttons: sort + new post

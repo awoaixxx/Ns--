@@ -24,11 +24,21 @@ enum HTMLParse {
     }
     static func imgSrc(_ el: Element?) -> String? {
         guard let el else { return nil }
-        for attr in ["src", "data-src", "data-original"] {
-            if let v = try? el.attr(attr), !v.isEmpty, !v.hasPrefix("data:") { return v }
+        func clean(_ v: String) -> String? {
+            let s = v.replacingOccurrences(of: "&amp;", with: "&")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.isEmpty || s.hasPrefix("data:") { return nil }
+            let low = s.lowercased()
+            if low.contains("placeholder") || low.contains("loading") || low.contains("blank.") { return nil }
+            return s
+        }
+        // Lazy-loaded imgs keep the real URL in data-src; src may be a
+        // placeholder. Prefer a real data-src, then src, then srcset.
+        for attr in ["data-src", "data-original", "data-lazy-src", "src"] {
+            if let v = try? el.attr(attr), let s = clean(v) { return s }
         }
         if let ss = try? el.attr("srcset"), !ss.isEmpty {
-            return ss.split(separator: ",").first?.split(separator: " ").first.map(String.init)
+            return ss.split(separator: ",").first?.split(separator: " ").first.flatMap { clean(String($0)) }
         }
         return nil
     }
@@ -58,7 +68,26 @@ enum HTMLParse {
         return ""
     }
     private static func avatarSrc(in el: Element) -> String? {
-        imgSrc(sel(el, "img.avatar, img[src*=/avatar/]").first)
+        // 1) explicit avatar imgs / avatar containers / author-space links.
+        //    External (Gravatar etc.) avatars don't contain /avatar/ in src,
+        //    so the old img.avatar-only selector missed them entirely.
+        for css in ["img.avatar", ".avatar img", "a.avatar img",
+                    "a[href*=/space/] img", ".user-card img",
+                    "img[src*=/avatar/]", "img[data-src*=/avatar/]"] {
+            if let s = imgSrc(sel(el, css).first) { return s }
+        }
+        // 2) any img whose URL smells like an avatar
+        for img in sel(el, "img") {
+            if let s = imgSrc(img) {
+                let low = s.lowercased()
+                if low.contains("avatar") || low.contains("gravatar") { return s }
+            }
+        }
+        // 3) list items only: first img is the author avatar
+        if !sel(el, ".post-title, .info-author").isEmpty {
+            return imgSrc(sel(el, "img").first)
+        }
+        return nil
     }
 
     // MARK: - 页面配置 __config__（temp-script 是 base64 JSON）
