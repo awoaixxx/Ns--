@@ -235,204 +235,452 @@ struct MessagesView: View {
     @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
-    @State private var tab = 0 // 0私信 1回复 2@我
     @State private var threads: [MessageThread] = []
-    @State private var notices: [NoticeItem] = []
     @State private var loading = false
+    @State private var refreshing = false
     @State private var error: String?
     @State private var msgTarget: MsgTarget?
-    /// 上次加载所属账号：切号后先清旧账号列表，免得加载失败时还留着上个号的私信/通知。
+    @State private var showLogin = false
+    @State private var unreadReply = 0
+    @State private var unreadAtMe = 0
+    /// 上次加载所属账号：切号后先清旧账号列表与角标，
+    /// 免得加载失败时还留着上个号的私信/未读数。
     @State private var loadedAccountID: String?
+
+    private var isLoggedIn: Bool {
+        session.isLoggedIn || session.currentUser != nil
+    }
+
+    enum NoticeKind: String, Hashable {
+        case reply, mention
+        var title: String { self == .reply ? "回复我的" : "@ 我的" }
+    }
 
     enum MsgTarget: Identifiable, Hashable {
         case chat(MessageThread)
         case user(uid: Int, name: String)
-        case post(pid: Int, floor: Int?)
+        case notice(NoticeKind)
+        case myComments(uid: Int)
         var id: String {
             switch self {
             case .chat(let t): return "c-\(t.uid)"
             case .user(let uid, let name): return "u-\(uid)-\(name)"
-            case .post(let pid, let floor): return "p-\(pid)-\(floor ?? 0)"
+            case .notice(let k): return "n-\(k.rawValue)"
+            case .myComments(let uid): return "mc-\(uid)"
             }
         }
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("", selection: $tab) {
-                    Text("私信").tag(0)
-                    Text("回复").tag(1)
-                    Text("@我").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .padding(14)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if refreshing {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在刷新…").font(.footnote).foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                    }
 
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if loading { ProgressView().padding(24) }
+                    // 顶部三宫格快捷入口（回复我的 / @ 我的 / 我的评论）
+                    shortcutRow
+
+                    Divider()
+                        .padding(.top, 6)
+
+                    // 下方：未登录引导 或 私聊消息列表
+                    if !isLoggedIn {
+                        loggedOutPlaceholder
+                    } else {
+                        if loading && threads.isEmpty {
+                            ProgressView().padding(32)
+                        }
                         if let error {
                             Text(error)
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                                 .padding(16)
                         }
-                        if tab == 0 {
-                            ForEach(threads) { t in
-                                HStack(spacing: 12) {
-                                    UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
-                                                   onTap: { msgTarget = .user(uid: $0, name: $1) }) {
-                                        AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46,
-                                                   name: sanitizedDisplayName(t.name, uid: t.uid))
-                                    }
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack {
-                                            UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
-                                                           onTap: { msgTarget = .user(uid: $0, name: $1) }) {
-                                                Text(sanitizedDisplayName(t.name, uid: t.uid))
-                                                    .font(settings.font(15, weight: .semibold))
-                                                    .foregroundColor(.primary)
-                                                    .padding(.vertical, 2)
-                                                    .contentShape(Rectangle())
-                                            }
-                                            Spacer()
-                                            Text(t.timeText).font(.footnote).foregroundColor(.secondary)
-                                        }
-                                        HStack {
-                                            Text(t.lastText)
-                                                .font(settings.font(14))
-                                                .foregroundColor(.secondary)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            if t.unread > 0 {
-                                                Text(verbatim: String(t.unread))
-                                                    .font(.caption2)
-                                                    .foregroundColor(.white)
-                                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                                    .background(Color.red)
-                                                    .clipShape(Capsule())
-                                            }
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 16).padding(.vertical, 10)
-                                .contentShape(Rectangle())
-                                .onTapGesture { msgTarget = .chat(t) }
-                                Divider().padding(.leading, 74)
-                            }
-                            if threads.isEmpty && !loading && error == nil {
-                                Text("暂无私信（未登录时为空）").foregroundColor(.secondary).padding(30)
-                            }
-                        } else {
-                            ForEach(notices) { n in
-                                HStack(alignment: .top, spacing: 10) {
-                                    // 消息场景（非帖子列表）：点头像进对方主页，整行进帖子。
-                                    if let uid = n.uid, uid > 0 {
-                                        UserProfileTap(uid: uid, name: "",
-                                                       onTap: { msgTarget = .user(uid: $0, name: $1) }) {
-                                            AvatarView(uid: uid, pageURL: n.avatarURL, size: 38, name: n.title)
-                                        }
-                                    } else {
-                                        Color.clear.frame(width: 38, height: 38)
-                                    }
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            if n.unread {
-                                                Circle().fill(Color.red).frame(width: 7, height: 7)
-                                            }
-                                            Text(n.title.isEmpty ? "通知" : n.title)
-                                                .font(settings.font(15, weight: .semibold))
-                                                .foregroundColor(.primary)
-                                                .lineLimit(2)
-                                            Spacer()
-                                            Text(n.timeText).font(.footnote).foregroundColor(.secondary)
-                                        }
-                                        HStack {
-                                            Text(n.body)
-                                                .font(settings.font(14))
-                                                .foregroundColor(.secondary)
-                                                .lineLimit(2)
-                                            Spacer()
-                                            if n.postID != nil {
-                                                Image(systemName: "chevron.right")
-                                                    .font(.system(size: 12, weight: .medium))
-                                                    .foregroundColor(.secondary.opacity(0.6))
-                                            }
-                                        }
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 16).padding(.vertical, 10)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    if let pid = n.postID, pid > 0 {
-                                        chrome.expand()
-                                        msgTarget = .post(pid: pid, floor: n.floor)
-                                    } else if let uid = n.uid, uid > 0 {
-                                        chrome.expand()
-                                        msgTarget = .user(uid: uid, name: "")
-                                    }
-                                }
-                                Divider().padding(.leading, 16)
-                            }
-                            if notices.isEmpty && !loading && error == nil {
-                                Text("暂无通知").foregroundColor(.secondary).padding(30)
-                            }
+                        ForEach(threads) { t in
+                            chatThreadRow(t)
+                            Divider().padding(.leading, 74)
                         }
-                        Color.clear.frame(height: 110)
+                        if threads.isEmpty && !loading && error == nil {
+                            VStack(spacing: 8) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.system(size: 32))
+                                    .foregroundColor(.secondary.opacity(0.6))
+                                Text("暂无私聊消息")
+                                    .font(settings.font(14))
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 56)
+                        }
                     }
-                    .scrollChromeTracker(id: "messages")
+
+                    Color.clear.frame(height: 110)
                 }
-                .scrollChrome(chrome, id: "messages")
-                .refreshable { chrome.expand(); await load() }
-                .scrollBounceBehavior(.always)
+                .animation(.easeInOut(duration: 0.2), value: refreshing)
+                .scrollChromeTracker(id: "messages")
             }
+            .scrollChrome(chrome, id: "messages")
+            .refreshable {
+                chrome.expand()
+                refreshing = true
+                defer { refreshing = false }
+                await load()
+            }
+            .scrollBounceBehavior(.always)
             .navigationTitle(settings.t("消息"))
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showLogin) { LoginSheet() }
             .navigationDestination(item: $msgTarget) { t in
                 switch t {
                 case .chat(let thread):
                     ChatView(thread: thread)
                 case .user(let uid, let name):
                     UserProfileView(uid: uid, name: name)
-                case .post(let pid, let floor):
-                    PostDetailView(summary: PostSummary(
-                        id: pid, title: "", author: "", authorUID: nil,
-                        avatarURL: nil, level: nil, timeText: "", category: "",
-                        views: 0, comments: 0, countsKnown: false),
-                        initialFloor: floor)
+                case .notice(let kind):
+                    NoticeListView(kind: kind, chrome: chrome)
+                case .myComments(let uid):
+                    // 我的评论：复用现有 MyContentListView 真实数据
+                    // （PostRepository.userPosts tab=comments），无新接口。
+                    MyContentListView(uid: uid, tab: "comments", title: "我的评论")
                 }
             }
-            .task(id: "\(session.currentID)-\(tab)") { await load() }
+            .task(id: "\(session.currentID)-\(isLoggedIn)") { await load() }
         }
     }
 
+    // MARK: 顶部三宫格
+    private var shortcutRow: some View {
+        HStack(spacing: 0) {
+            shortcutButton(
+                title: "回复我的",
+                icon: "arrowshape.turn.up.left.fill",
+                color: .orange,
+                badge: unreadReply
+            ) {
+                if isLoggedIn {
+                    chrome.expand()
+                    msgTarget = .notice(.reply)
+                } else {
+                    showLogin = true
+                }
+            }
+            shortcutButton(
+                title: "@ 我的",
+                icon: "at",
+                color: .blue,
+                badge: unreadAtMe
+            ) {
+                if isLoggedIn {
+                    chrome.expand()
+                    msgTarget = .notice(.mention)
+                } else {
+                    showLogin = true
+                }
+            }
+            shortcutButton(
+                title: "我的评论",
+                icon: "ellipsis.message.fill",
+                color: .green,
+                badge: 0
+            ) {
+                if !isLoggedIn {
+                    showLogin = true
+                } else if let uid = session.currentUser?.uid, uid > 0 {
+                    chrome.expand()
+                    msgTarget = .myComments(uid: uid)
+                } else {
+                    // 已登录但 currentUser 还没拉到：先补拉再进，
+                    // 不让宫格点了没反应。
+                    Task {
+                        if let u = try? await PostRepository().currentUser() {
+                            session.setCurrentUser(u)
+                            chrome.expand()
+                            msgTarget = .myComments(uid: u.uid)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+    }
+
+    private func shortcutButton(title: String, icon: String, color: Color,
+                                badge: Int, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 9) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(color.opacity(0.14))
+                        .frame(width: 56, height: 56)
+                        .overlay {
+                            Image(systemName: icon)
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(color)
+                        }
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.red)
+                            .clipShape(Capsule())
+                            .offset(x: 6, y: -5)
+                    }
+                }
+                Text(title)
+                    .font(settings.font(13, weight: .medium))
+                    .foregroundColor(.primary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 未登录引导（对照参考图）
+    private var loggedOutPlaceholder: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 44, weight: .regular))
+                .foregroundColor(.secondary.opacity(0.75))
+                .padding(.bottom, 4)
+            Text("登录后才能看消息")
+                .font(settings.font(16, weight: .semibold))
+                .foregroundColor(.primary)
+            Text("回复、@ 和私信都属于你的账号内容")
+                .font(settings.font(13.5))
+                .foregroundColor(.secondary)
+            Button {
+                showLogin = true
+            } label: {
+                Text("去登录")
+                    .font(settings.font(15, weight: .medium))
+                    .foregroundColor(settings.accent)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 10)
+                    .background(Color.secondary.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+    }
+
+    // MARK: 私聊单行
+    private func chatThreadRow(_ t: MessageThread) -> some View {
+        HStack(spacing: 12) {
+            UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                           onTap: { msgTarget = .user(uid: $0, name: $1) }) {
+                AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46,
+                           name: sanitizedDisplayName(t.name, uid: t.uid))
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                                   onTap: { msgTarget = .user(uid: $0, name: $1) }) {
+                        Text(sanitizedDisplayName(t.name, uid: t.uid))
+                            .font(settings.font(15, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                    }
+                    Spacer()
+                    Text(t.timeText).font(.footnote).foregroundColor(.secondary)
+                }
+                HStack {
+                    Text(t.lastText)
+                        .font(settings.font(14))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    if t.unread > 0 {
+                        Text(verbatim: String(t.unread))
+                            .font(.caption2)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.red)
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture { msgTarget = .chat(t) }
+    }
+
     private func load() async {
-        let currentTab = tab
         let accountID = session.currentID
-        loading = true
-        error = nil
         if loadedAccountID != accountID {
             threads = []
+            unreadReply = 0
+            unreadAtMe = 0
+            loadedAccountID = accountID
+        }
+        guard isLoggedIn else {
+            threads = []
+            unreadReply = 0
+            unreadAtMe = 0
+            loading = false
+            error = nil
+            return
+        }
+        loading = true
+        error = nil
+        defer { loading = false }
+
+        async let countsTask = MessageRepository().unreadBreakdown()
+        do {
+            let list = try await MessageRepository().threads()
+            guard !Task.isCancelled, session.currentID == accountID else { return }
+            threads = list
+        } catch {
+            guard !Task.isCancelled, session.currentID == accountID else { return }
+            self.error = error.localizedDescription
+        }
+        // 私信列表失败时角标也照常更新，不留旧数。
+        let counts = await countsTask
+        guard !Task.isCancelled, session.currentID == accountID else { return }
+        unreadReply = counts.reply
+        unreadAtMe = counts.atMe
+    }
+}
+
+/// 二级页：回复我的 / @ 我的通知列表
+struct NoticeListView: View {
+    let kind: MessagesView.NoticeKind
+    @ObservedObject var chrome: ScrollChromeController
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @State private var notices: [NoticeItem] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var target: Target?
+    /// 上次加载所属账号：切号后先清旧账号通知不残留。
+    @State private var loadedAccountID: String?
+
+    enum Target: Identifiable, Hashable {
+        case post(pid: Int, floor: Int?)
+        case user(uid: Int, name: String)
+        var id: String {
+            switch self {
+            case .post(let pid, let floor): return "p-\(pid)-\(floor ?? 0)"
+            case .user(let uid, let name): return "u-\(uid)-\(name)"
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if loading && notices.isEmpty { ProgressView().padding(28) }
+                if let error {
+                    Text(error).font(.footnote).foregroundColor(.secondary).padding(16)
+                }
+                ForEach(notices) { n in
+                    HStack(alignment: .top, spacing: 10) {
+                        // 消息场景（非帖子列表）：点头像进对方主页，整行进帖子。
+                        if let uid = n.uid, uid > 0 {
+                            UserProfileTap(uid: uid, name: "",
+                                           onTap: { target = .user(uid: $0, name: $1) }) {
+                                AvatarView(uid: uid, pageURL: n.avatarURL, size: 38, name: n.title)
+                            }
+                        } else {
+                            Color.clear.frame(width: 38, height: 38)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                if n.unread {
+                                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                                }
+                                Text(n.title.isEmpty ? "通知" : n.title)
+                                    .font(settings.font(15, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(n.timeText).font(.footnote).foregroundColor(.secondary)
+                            }
+                            HStack {
+                                Text(n.body)
+                                    .font(settings.font(14))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                Spacer()
+                                if n.postID != nil {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(.secondary.opacity(0.6))
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let pid = n.postID, pid > 0 {
+                            chrome.expand()
+                            target = .post(pid: pid, floor: n.floor)
+                        } else if let uid = n.uid, uid > 0 {
+                            chrome.expand()
+                            target = .user(uid: uid, name: "")
+                        }
+                    }
+                    Divider().padding(.leading, 16)
+                }
+                if notices.isEmpty && !loading && error == nil {
+                    Text("暂无通知").foregroundColor(.secondary).padding(40)
+                }
+            }
+        }
+        .refreshable { await load() }
+        .scrollBounceBehavior(.always)
+        .navigationTitle(kind.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .navigationDestination(item: $target) { t in
+            switch t {
+            case .post(let pid, let floor):
+                PostDetailView(
+                    summary: PostSummary(
+                        id: pid, title: "", author: "", authorUID: nil,
+                        avatarURL: nil, level: nil, timeText: "", category: "",
+                        views: 0, comments: 0, countsKnown: false),
+                    initialFloor: floor)
+            case .user(let uid, let name):
+                UserProfileView(uid: uid, name: name)
+            }
+        }
+        .task(id: session.currentID) { await load() }
+    }
+
+    private func load() async {
+        let accountID = session.currentID
+        if loadedAccountID != accountID {
             notices = []
             loadedAccountID = accountID
         }
-        if currentTab != 0 { notices = [] }
-        defer { if tab == currentTab { loading = false } }
+        loading = true
+        error = nil
+        defer { loading = false }
         do {
-            if currentTab == 0 {
-                let list = try await MessageRepository().threads()
-                guard !Task.isCancelled, tab == currentTab,
-                      session.currentID == accountID else { return }
-                threads = list
-            } else {
-                let type = currentTab == 1 ? "reply" : "mention"
-                let list = try await MessageRepository().notifications(type: type)
-                guard !Task.isCancelled, tab == currentTab,
-                      session.currentID == accountID else { return }
-                notices = list
-            }
+            let list = try await MessageRepository().notifications(type: kind.rawValue)
+            guard !Task.isCancelled, session.currentID == accountID else { return }
+            notices = list
         } catch {
-            guard !Task.isCancelled, tab == currentTab else { return }
+            guard !Task.isCancelled, session.currentID == accountID else { return }
             self.error = error.localizedDescription
         }
     }

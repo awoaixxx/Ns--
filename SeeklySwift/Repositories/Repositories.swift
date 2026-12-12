@@ -955,6 +955,22 @@ struct MessageRepository {
             + (jsonInt(counts, ["reply"]) ?? 0)
     }
 
+    /// 拆分未读数：私信 / @我 / 回复（供消息页顶部三宫格角标展示）
+    func unreadBreakdown() async -> (message: Int, atMe: Int, reply: Int) {
+        guard let obj = try? await HTTPClient.shared.requestJSON(
+            "/api/notification/unread-count",
+            extra: ["Referer": "\(NSConfig.base)/notification"]),
+              let d = obj as? [String: Any],
+              let counts = d["unreadCount"] as? [String: Any] else {
+            return (0, 0, 0)
+        }
+        return (
+            jsonInt(counts, ["message"]) ?? 0,
+            jsonInt(counts, ["atMe"]) ?? 0,
+            jsonInt(counts, ["reply"]) ?? 0
+        )
+    }
+
     func notifications(type: String) async throws -> [NoticeItem] {
         // type: reply -> reply-to-me/list，mention -> at-me/list；站点无 system 通知接口
         let path: String

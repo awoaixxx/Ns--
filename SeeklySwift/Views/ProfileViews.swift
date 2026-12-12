@@ -191,6 +191,7 @@ struct ProfileView: View {
     @State private var nodeImageAuthorized = NodeImageKey.isAuthorized
     @State private var checkingIn = false
     @State private var checkedToday = false
+    @State private var showLogoutConfirm = false
 
     private var user: NSUser? { session.currentUser }
     private var loggedIn: Bool { user != nil && session.isLoggedIn }
@@ -206,6 +207,22 @@ struct ProfileView: View {
                     gridSection
                     separator
                     settingsSection
+                    if loggedIn || user != nil {
+                        separator
+                        section {
+                            Button(role: .destructive) {
+                                showLogoutConfirm = true
+                            } label: {
+                                Text("退出登录")
+                                    .font(settings.font(16, weight: .medium))
+                                    .foregroundColor(.red)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     Text("Seekly · 自己写的 SwiftUI 客户端，非官方应用")
                         .font(.footnote).foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -223,6 +240,17 @@ struct ProfileView: View {
             }
             .sheet(isPresented: $showInvite) {
                 InviteView()
+            }
+            .alert("退出登录", isPresented: $showLogoutConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("退出登录", role: .destructive) {
+                    session.logout()
+                    checkedToday = false
+                    checkingIn = false
+                    showToast("已退出登录")
+                }
+            } message: {
+                Text("确定退出当前账号？退出后可随时重新登录。")
             }
             .overlay(alignment: .bottom) {
                 if let toast {

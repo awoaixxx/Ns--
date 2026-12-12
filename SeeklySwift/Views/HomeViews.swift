@@ -97,6 +97,18 @@ struct HomeView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         Color.clear.frame(height: 64).id("home-top")
+                        if vm.refreshing {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在刷新…")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
                         if !vm.pinned.isEmpty {
                             PinnedPostCarousel(
                                 posts: vm.pinned,
@@ -126,6 +138,7 @@ struct HomeView: View {
                         if vm.loading { ProgressView().padding(20) }
                         Color.clear.frame(height: 130) // bottom padding, last row not covered
                     }
+                    .animation(.easeInOut(duration: 0.2), value: vm.refreshing)
                     .scrollChromeTracker(id: "home")
                 }
                 // 下拉刷新直接挂滚动容器并强制可回弹：旧版 refreshable

@@ -636,3 +636,41 @@ SOFTWARE.
   带迷你顶/底栏实时预览卡（同参数渲染）与一键
   恢复默认外观与滚动行为。
 - 玻璃效果沙箱无法验证，以真机为准。
+
+## 1.1.26 记录
+
+- 按 sry 2026-12-13 提供的界面改版与交互优化
+  文档（基线 97f593c v1.1.23、无第三方来源/
+  许可证标注）实施四项，涉及 DetailViews、
+  HomeViews、Repositories、OtherViews、
+  ProfileViews，并适配当前版另动 Networking
+  （SessionStore.logout）与 SeeklyApp（未读徽标
+  随账号刷新）；1.1.24/1.1.25 的通知跳楼层+
+  左滑返回、详情无分享按钮、顶底栏自定义外观
+  未回滚。
+- 「刷新最新回复」去掉整行灰底，只留居中浅灰
+  胶囊（底色 0.12、上下留白 20）。
+- 下拉刷新可见转圈：首页顶栏下方进度行
+  （vm.refreshing，下拉/刷新按钮都可见）；
+  详情页顶部进度行只在下拉触发时显示
+  （pullRefreshing，触底加载/翻页不在顶部
+  冒转圈顶开正文，文档原案为 vm.loading）。
+- 消息改版：去掉分段控件，顶部三宫格
+  （回复我的橙/@ 我的蓝/我的评论绿，回复与
+  @ 带未读角标，unreadBreakdown 拆
+  /api/notification/unread-count）+ 下方直接
+  私聊列表，未登录居中登录引导；独立
+  NoticeListView 承接回复/@我，点头像进主页、
+  整行跳帖子定位楼层（initialFloor），切号
+  清旧列表不残留。我的评论复用现有
+  MyContentListView（userPosts tab=comments
+  真实数据），无新接口；已登录但 currentUser
+  未拉到时先补拉再进。私聊发图/气泡图片不变。
+- 「我的」底部红色「退出登录」+二次确认；
+  确认走 SessionStore.logout 只移除当前账号
+  登录态、其他账号保留、界面回未登录态
+  （文档原案 removeAccount 会自动切到下一个
+  账号，故适配为独立 logout）；底栏未读徽标
+  随 currentID 变化刷新不残留。
+- 沙箱被 Cloudflare 挡，真实数据无法验证，
+  以真机为准。

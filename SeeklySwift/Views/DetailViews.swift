@@ -354,6 +354,9 @@ struct PostDetailView: View {
             }
         }
     }
+    /// 下拉刷新可见转圈：只在下拉触发时显示，触底加载下一页/
+    /// 翻页的 vm.loading 不在顶部冒转圈顶开正文。
+    @State private var pullRefreshing = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
@@ -373,6 +376,18 @@ struct PostDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if pullRefreshing && vm.detail != nil {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("正在刷新…")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .transition(.opacity)
+                        }
                         if let d = vm.detail {
                             content(d)
                         } else if vm.loading {
@@ -390,7 +405,12 @@ struct PostDetailView: View {
                         }
                     }
                 }
-                .refreshable { await vm.load() }
+                .animation(.easeInOut(duration: 0.2), value: pullRefreshing)
+                .refreshable {
+                    pullRefreshing = true
+                    await vm.load()
+                    pullRefreshing = false
+                }
                 .scrollBounceBehavior(.always)
                 .task {
                     guard vm.detail == nil else { return }
@@ -680,7 +700,7 @@ struct PostDetailView: View {
             }
             .frame(maxWidth: .infinity).padding(16)
         }
-        // 截图同款：浅灰带 + 居中浅灰胶囊「刷新最新回复」
+        // 居中浅灰胶囊「刷新最新回复」（无整行灰底）
         HStack {
             Spacer()
             Button {
@@ -700,15 +720,14 @@ struct PostDetailView: View {
                 .font(settings.font(15))
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 22).padding(.vertical, 12)
-                .background(Color.secondary.opacity(0.14))
+                .background(Color.secondary.opacity(0.12))
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(vm.refreshing)
             Spacer()
         }
-        .padding(.vertical, 18)
-        .background(Color.secondary.opacity(0.07))
+        .padding(.vertical, 20)
         Color.clear.frame(height: 20)
     }
 

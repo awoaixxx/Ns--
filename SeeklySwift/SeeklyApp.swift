@@ -105,6 +105,11 @@ struct RootView: View {
         .onChange(of: session.currentUser?.uid) { _, _ in
             Task { await autoCheckIn() }
         }
+        .onChange(of: session.currentID) { _, _ in
+            // 切号/退出登录后底栏未读徽标立即按新账号刷新，
+            // 不残留上个账号的数字。
+            Task { unread = await MessageRepository().unreadCount() }
+        }
         .onChange(of: tab) { old, new in
             visited.insert(new)
             depthByTab[old] = chrome.pushedDepth

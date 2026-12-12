@@ -240,6 +240,20 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// 退出登录：只移除当前账号登录态，其他账号快照保留，
+    /// 界面回到未登录态（不自动切到下一个账号）。currentID
+    /// 指向一个空槽位，重新登录时在此槽位建新快照；
+    /// 账号管理里仍可手动切到保留的其他账号。
+    func logout() {
+        accounts.removeAll { $0.id == currentID }
+        currentID = "guest-\(UUID().uuidString)"
+        currentUser = nil
+        sessionExpired = false
+        UserDefaults.standard.removeObject(forKey: "ns.currentUser")
+        persist(); applyToHTTPCookieStorage()
+        Task { await WebCookieSync.pushToWebView([]) }
+    }
+
     func setCurrentUser(_ u: NSUser?) {
         currentUser = u
         if let u, let d = try? JSONEncoder().encode(u) { UserDefaults.standard.set(d, forKey: "ns.currentUser") }
