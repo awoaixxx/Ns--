@@ -61,7 +61,7 @@ final class ScrollChromeController: ObservableObject {
 
     private func setHidden(_ value: Bool) {
         guard hidden != value else { return }
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+        withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
             hidden = value
         }
     }

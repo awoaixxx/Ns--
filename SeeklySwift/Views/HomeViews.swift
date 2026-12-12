@@ -90,7 +90,7 @@ struct HomeView: View {
                 .foregroundColor(.primary)
                 .padding(.trailing, 16)
                 .padding(.bottom, chrome.hidden ? 84 : 104)
-                .animation(.spring(response: 0.35, dampingFraction: 0.82), value: chrome.hidden)
+                .animation(.spring(response: 0.6, dampingFraction: 0.85), value: chrome.hidden)
             }
             .overlay(alignment: .top) { categoryBar }
             .navigationBarHidden(true)
@@ -134,7 +134,7 @@ struct HomeView: View {
         .padding(.horizontal, 14).padding(.top, 6)
         .offset(y: chrome.hidden ? -90 : 0)
         .opacity(chrome.hidden ? 0 : 1)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: chrome.hidden)
+        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: chrome.hidden)
     }
 
 }

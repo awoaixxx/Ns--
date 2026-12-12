@@ -116,7 +116,7 @@ struct RootView: View {
                 .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: shrunk)
+        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: shrunk)
     }
 
     @ViewBuilder private func tabIcon(_ t: Tab, selected: Bool) -> some View {

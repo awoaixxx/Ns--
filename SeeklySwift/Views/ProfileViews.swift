@@ -1,7 +1,24 @@
 import SwiftUI
 import WebKit
 
-// MARK: - Login web view with multi-signal auto detection
+// MARK: - Login web view with strict auto detection
+//
+// 1.0.1 bug: tapping 邮箱登录 bounced straight back to 我的. The old check
+// needed only 2 of 3 signals, and "has session cookie" used the exclusion
+// classifier (any non-CF, non-preference cookie counts) — so switching to
+// the email form (URL leaves /signIn) plus any stray cookie was enough to
+// fake a success, with the DOM logged-in marker never actually required.
+//
+// Fix: ALL of these, twice in a row for the same uid, before auto-close:
+//   1. URL is on nodeseek.com and NOT an auth page (signIn/login/register/
+//      oauth/email-code etc. — switching login method stays in the sheet)
+//   2. an account-session cookie exists AND the session-cookie set changed
+//      vs the baseline captured before the login page loaded (a leftover
+//      cookie from before is not a fresh login)
+//   3. the DOM really shows a logged-in user (parseCurrentUser != nil)
+// If the page lands logged-in with the *unchanged* baseline cookies (add-
+// account while the old session is still in the web view), clear the web
+// view's session cookies once and reload the login page instead of closing.
 struct LoginWebView: UIViewRepresentable {
     var onSuccess: () -> Void
     func makeUIView(context: Context) -> WKWebView {
@@ -11,55 +28,105 @@ struct LoginWebView: UIViewRepresentable {
         wv.customUserAgent = NSConfig.userAgent
         wv.navigationDelegate = context.coordinator
         context.coordinator.webView = wv
-        wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
-        context.coordinator.startPolling(onSuccess: onSuccess)
+        context.coordinator.begin(onSuccess: onSuccess)
         return wv
     }
     func updateUIView(_ wv: WKWebView, context: Context) {}
+    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) { coordinator.stop() }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         weak var webView: WKWebView?
         private var timer: Timer?
         private var done = false
-        func startPolling(onSuccess: @escaping () -> Void) {
-            timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
-                guard let self, !self.done, let wv = self.webView else { return }
-                Task { @MainActor in await self.check(wv, onSuccess: onSuccess) }
+        private var baseline: Set<String>?      // session-cookie fingerprints pre-load
+        private var confirmUID: Int?
+        private var confirmCount = 0
+        private var didResetStaleSession = false
+
+        func begin(onSuccess: @escaping () -> Void) {
+            Task { @MainActor in
+                // Capture baseline BEFORE loading, so cookies that were
+                // already sitting in the web view can't fake a login.
+                let cookies = await WebCookieSync.pullFromWebView()
+                baseline = Self.fingerprints(cookies)
+                guard let wv = webView, !done else { return }
+                wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
+                timer?.invalidate()
+                timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+                    guard let self, !self.done, let wv = self.webView else { return }
+                    Task { @MainActor in await self.check(wv, onSuccess: onSuccess) }
+                }
             }
         }
+        func stop() { timer?.invalidate(); timer = nil }
+
+        private static func fingerprints(_ cookies: [HTTPCookie]) -> Set<String> {
+            Set(cookies.filter { NSCookieClass.isAccountSession($0) }
+                .map { "\($0.name)|\($0.domain)|\($0.path)|\($0.value)" })
+        }
+        private static func isAuthPage(_ url: URL) -> Bool {
+            let p = (url.path + "?" + (url.query ?? "")).lowercased()
+            return ["signin", "sign-in", "login", "log-in", "register", "signup",
+                    "sign-up", "oauth", "auth", "email", "verify", "captcha",
+                    "password", "forgot", "reset"].contains { p.contains($0) }
+        }
+
         @MainActor private func check(_ wv: WKWebView, onSuccess: @escaping () -> Void) async {
-            guard !done else { return }
-            let url = wv.url?.absoluteString ?? ""
-            let leftLoginPage = !url.contains("/signIn") && !url.contains("/signin") && !url.contains("/login") && url.contains("nodeseek.com")
+            guard !done, let baseline else { return }
+            guard let url = wv.url, let host = url.host,
+                  NSConfig.isNodeSeekDomain(host), !Self.isAuthPage(url) else {
+                confirmUID = nil; confirmCount = 0; return
+            }
             let cookies = await WebCookieSync.pullFromWebView()
-            let hasSession = cookies.contains { NSCookieClass.isAccountSession($0) }
-            var domLoggedIn = false
-            if let html = (try? await wv.evaluateJavaScript("document.documentElement.outerHTML")) as? String {
-                domLoggedIn = HTMLParse.isLoggedInPage(html) && !HTTPClient.isCloudflare(html, status: 403)
+            let now = Self.fingerprints(cookies)
+            guard !now.isEmpty else { confirmUID = nil; confirmCount = 0; return }
+            var domUser: NSUser?
+            if let html = (try? await wv.evaluateJavaScript("document.documentElement.outerHTML")) as? String,
+               !HTTPClient.isCloudflare(html, status: 403) {
+                domUser = HTMLParse.parseCurrentUser(html)
             }
-            // Require at least 2 of 3 signals to avoid CF intermediate false positive.
-            let signals = [leftLoginPage, hasSession, domLoggedIn].filter { $0 }.count
-            if signals >= 2 && hasSession {
-                done = true; timer?.invalidate()
-                SessionStore.shared.mergeCookies(cookies)
-                if let user = try? await PostRepository().currentUser() {
-                    SessionStore.shared.setCurrentUser(user)
-                    SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)", name: user.name, uid: user.uid)
+            guard let user = domUser else { confirmUID = nil; confirmCount = 0; return }
+            if now == baseline {
+                // Logged-in page but cookies untouched since before load:
+                // stale session (e.g. add-account). Don't close — clear the
+                // web view session once and show the real login form.
+                confirmUID = nil; confirmCount = 0
+                if !didResetStaleSession {
+                    didResetStaleSession = true
+                    await WebCookieSync.pushToWebView([])
+                    self.baseline = []
+                    wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
                 }
-                SessionStore.shared.sessionExpired = false
-                onSuccess()
+                return
             }
+            // Fresh session + real logged-in DOM + off the auth pages.
+            // Require the same uid on two consecutive polls.
+            if confirmUID == user.uid { confirmCount += 1 } else {
+                confirmUID = user.uid; confirmCount = 1
+            }
+            guard confirmCount >= 2 else { return }
+            done = true; stop()
+            SessionStore.shared.mergeCookies(cookies)
+            if let fresh = try? await PostRepository().currentUser() {
+                SessionStore.shared.setCurrentUser(fresh)
+                SessionStore.shared.mergeCookies(cookies, accountID: "\(fresh.uid)", name: fresh.name, uid: fresh.uid)
+            } else {
+                SessionStore.shared.setCurrentUser(user)
+                SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)", name: user.name, uid: user.uid)
+            }
+            SessionStore.shared.sessionExpired = false
+            onSuccess()
         }
     }
 }
 
 struct LoginSheet: View {
     @Environment(\.dismiss) var dismiss
+    @State private var succeeded = false
     var body: some View {
         NavigationStack {
-            LoginWebView { dismiss() }
+            LoginWebView { succeeded = true; dismiss() }
                 .navigationTitle("登录 NodeSeek").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() } } }
@@ -68,6 +135,14 @@ struct LoginSheet: View {
                         .font(.footnote).foregroundColor(.secondary)
                         .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
                 }
+        }
+        .onDisappear {
+            // Cancelled (or swiped away) without logging in: put the current
+            // account's cookies back into the web view in case the stale-
+            // session reset above cleared them. Keychain session untouched.
+            if !succeeded {
+                Task { await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies) }
+            }
         }
     }
 }
