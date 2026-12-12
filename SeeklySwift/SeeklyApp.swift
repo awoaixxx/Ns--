@@ -48,11 +48,10 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(SwipeBackEnabler())
 
-            tabBar
-                .padding(.horizontal, shrunk ? 0 : 18)
+            tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
+                .padding(.leading, 18 - 2 * chromeProgress)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, alignment: shrunk ? .leading : .center)
-                .padding(.leading, shrunk ? 16 : 0)
         }
         .background(SwipeBackEnabler())
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -71,52 +70,77 @@ struct RootView: View {
         }
     }
 
-    private var shrunk: Bool { chrome.hidden && !keyboardUp }
+    /// Shared collapse progress (0 expanded … 1 small capsule). Driven
+    /// directly by scroll deltas in ScrollChromeController, same value
+    /// the top category bar uses — top and bottom move together.
+    private var chromeProgress: CGFloat { keyboardUp ? 0 : chrome.progress }
 
-    private var tabBar: some View {
-        Group {
-            if shrunk {
-                // small capsule, current icon only (bottom-left), tap to expand
-                Button {
-                    chrome.expand(suppressShrink: true)
-                } label: {
-                    tabIcon(tab, selected: true)
-                        .frame(width: 58, height: 52)
-                }
-                .glassCapsule(radius: 26)
-                .transition(.scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(Tab.allCases, id: \.rawValue) { t in
-                        Button {
+    private func tabBar(fullWidth: CGFloat) -> some View {
+        let p = chromeProgress
+        let width = fullWidth + (58 - fullWidth) * p
+        let height: CGFloat = 64 + (52 - 64) * p
+        let labelOpacity = max(0, 1 - p * 2.2)
+        return ZStack {
+            HStack(spacing: 0) {
+                ForEach(Tab.allCases, id: \.rawValue) { t in
+                    Button {
+                        if p > 0.5 {
+                            chrome.expand(suppressShrink: true)
+                        } else {
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
-                        } label: {
-                            VStack(spacing: 2) {
-                                tabIcon(t, selected: tab == t)
-                                Text(label(t)).font(.system(size: 11, weight: tab == t ? .semibold : .regular))
-                            }
-                            .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .background(tab == t ? Color.primary.opacity(0.08) : Color.clear)
-                            .clipShape(Capsule())
-                            .overlay(alignment: .topTrailing) {
-                                if t == .messages && unread > 0 {
-                                    Text(unread > 99 ? "99+" : "\(unread)")
-                                        .font(.system(size: 10, weight: .bold)).foregroundColor(.white)
-                                        .padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(Color.red).clipShape(Capsule())
-                                        .offset(x: -14, y: 2)
-                                }
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            tabIcon(t, selected: tab == t)
+                            Text(label(t)).font(.system(size: 11, weight: tab == t ? .semibold : .regular))
+                                .opacity(labelOpacity)
+                                .frame(height: 14 * (1 - p))
+                                .clipped()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height - 8)
+                        .background(tab == t ? Color.primary.opacity(0.08 * (1 - p)) : Color.clear)
+                        .clipShape(Capsule())
+                        .overlay(alignment: .topTrailing) {
+                            if t == .messages && unread > 0 {
+                                Text(unread > 99 ? "99+" : "\(unread)")
+                                    .font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.red).clipShape(Capsule())
+                                    .offset(x: -14, y: 2)
+                                    .opacity(labelOpacity)
                             }
                         }
-                        .foregroundColor(tab == t ? settings.accent : .primary)
                     }
+                    .foregroundColor(tab == t ? settings.accent : .primary)
+                    // Non-selected tabs fade out as the bar shrinks; the
+                    // selected icon stays and ends up alone in the capsule.
+                    .opacity(tab == t ? 1 : max(0, 1 - p * 1.6))
                 }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .glassCapsule(radius: 34)
-                .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
+            }
+            .padding(.horizontal, 8 * (1 - p))
+            .opacity(1 - min(1, max(0, (p - 0.62) / 0.33)))
+            // Selected icon crossfades to the capsule centre at the end of
+            // the shrink (its squeezed cell position is only centred for
+            // the first tab).
+            tabIcon(tab, selected: true)
+                .foregroundColor(settings.accent)
+                .opacity(min(1, max(0, (p - 0.62) / 0.33)))
+            // Fully shrunk: whole capsule is one tap-to-expand target
+            // (scrolling up also expands — tap is not the only way back).
+            if p > 0.85 {
+                Button { chrome.expand(suppressShrink: true) } label: {
+                    Color.clear.frame(width: width, height: height)
+                        .contentShape(Capsule())
+                }
             }
         }
-        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: shrunk)
+        .frame(width: width, height: height)
+        .glassCapsule(radius: 34 - 8 * p)
+        .clipped()
+        // Soft follow: retargeting spring smooths per-frame progress
+        // updates without detaching from the finger.
+        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: p)
     }
 
     @ViewBuilder private func tabIcon(_ t: Tab, selected: Bool) -> some View {

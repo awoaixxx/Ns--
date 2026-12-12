@@ -15,54 +15,57 @@ import SwiftUI
 
 @MainActor
 final class ScrollChromeController: ObservableObject {
-    @Published var hidden = false
+    /// 0 = fully expanded, 1 = top bar hidden + bottom bar shrunk to the
+    /// small capsule. One shared progress drives BOTH bars so they move
+    /// together, frame by frame, following the scroll (the linked effect
+    /// in zhihu-minus-minus: the same scroll delta accumulates into the
+    /// top and bottom offsets, clamped, and reversing direction starts
+    /// bringing them back on the very first frame — no threshold to
+    /// re-cross, no extra accumulated distance while fully hidden).
+    /// Only the interaction idea is borrowed; no code (that project is
+    /// GPL-3.0, see NOTICE.md).
+    @Published var progress: CGFloat = 0
+    var hidden: Bool { progress > 0.98 }
     var keyboardUp = false
 
+    /// Scroll distance (pt) for a full collapse / expand cycle.
+    private let distance: CGFloat = 84
     private var lastOffset: [String: CGFloat] = [:]
-    private var accum: [String: CGFloat] = [:]
     private var suppressUntil = Date.distantPast
 
     /// offsetY: 0 at top, grows as the user scrolls down (content moves up).
     func handle(id: String, offsetY: CGFloat) {
         let last = lastOffset[id] ?? offsetY
         lastOffset[id] = offsetY
-        if keyboardUp { accum[id] = 0; return }
-        if offsetY < 40 {            // top / pull-refresh zone: stay expanded
-            accum[id] = 0
-            setHidden(false)
+        if keyboardUp { return }
+        if offsetY <= 0 {            // top / pull-refresh: fully expanded
+            if progress != 0 { progress = 0 }
             return
         }
-        if Date() < suppressUntil { accum[id] = 0; return }
+        if Date() < suppressUntil { return }
         let delta = offsetY - last
-        var acc = accum[id] ?? 0
-        if (delta > 0 && acc < 0) || (delta < 0 && acc > 0) { acc = 0 }
-        acc += delta
-        if acc > 24 && offsetY > 80 {          // scrolled down ~24pt
-            setHidden(true)
-            acc = 0
-        } else if acc < -12 {                   // scrolled up ~12pt
-            setHidden(false)
-            acc = 0
-        }
-        accum[id] = acc
+        guard delta != 0 else { return }
+        // Same delta for top and bottom via the shared progress; clamped
+        // so scrolling further while collapsed stores no extra distance —
+        // scrolling up expands immediately, tap is not required.
+        let next = min(1, max(0, progress + delta / distance))
+        if next != progress { progress = next }
     }
 
     func expand(suppressShrink: Bool = false) {
         if suppressShrink { suppressUntil = Date().addingTimeInterval(1.2) }
-        accum.removeAll()
-        setHidden(false)
+        guard progress != 0 else { return }
+        withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
+            progress = 0
+        }
     }
 
     func reset() {
         lastOffset.removeAll()
-        accum.removeAll()
-        setHidden(false)
-    }
-
-    private func setHidden(_ value: Bool) {
-        guard hidden != value else { return }
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
-            hidden = value
+        if progress != 0 {
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
+                progress = 0
+            }
         }
     }
 }

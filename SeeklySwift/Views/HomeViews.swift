@@ -39,6 +39,8 @@ struct HomeView: View {
     @ObservedObject var chrome: ScrollChromeController
     @State private var showEditor = false
     @State private var selected: PostSummary?
+    @State private var showSortLabel = false
+    @State private var sortLabelToken = 0
 
     var body: some View {
         NavigationStack {
@@ -72,20 +74,42 @@ struct HomeView: View {
                 }
                 .refreshable { chrome.expand(); await vm.load() }
 
-                // floating buttons: sort + new post
-                VStack(spacing: 12) {
-                    Button {
-                        vm.sort = vm.sort == .newPost ? .newComment : .newPost
-                        settings.sortRaw = vm.sort.rawValue
-                        Task { await vm.load() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
-                            Text(vm.sort.rawValue).font(.system(size: 13, weight: .medium))
+                // floating buttons: sort (icon only) + new post
+                VStack(alignment: .trailing, spacing: 12) {
+                    HStack(spacing: 8) {
+                        if showSortLabel {
+                            Text(vm.sort.rawValue)
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .glassCapsule(radius: 18)
+                                .transition(.opacity.combined(with: .move(edge: .trailing)))
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        Button {
+                            vm.sort = vm.sort == .newPost ? .newComment : .newPost
+                            settings.sortRaw = vm.sort.rawValue
+                            // Show which sort is active, hide after 2s.
+                            sortLabelToken += 1
+                            let token = sortLabelToken
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                                showSortLabel = true
+                            }
+                            Task {
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                if sortLabelToken == token {
+                                    withAnimation(.easeOut(duration: 0.3)) {
+                                        showSortLabel = false
+                                    }
+                                }
+                            }
+                            Task { await vm.load() }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 17, weight: .medium))
+                                .frame(width: 52, height: 52)
+                        }
+                        .glassCapsule(radius: 26)
+                        .accessibilityLabel("排序：\(vm.sort.rawValue)")
                     }
-                    .glassCapsule(radius: 22)
                     Button { showEditor = true } label: {
                         Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium))
                             .frame(width: 52, height: 52)
@@ -94,8 +118,8 @@ struct HomeView: View {
                 }
                 .foregroundColor(.primary)
                 .padding(.trailing, 16)
-                .padding(.bottom, chrome.hidden ? 84 : 104)
-                .animation(.spring(response: 0.6, dampingFraction: 0.85), value: chrome.hidden)
+                .padding(.bottom, 104 - 20 * chrome.progress)
+                .animation(.spring(response: 0.5, dampingFraction: 0.9), value: chrome.progress)
             }
             .overlay(alignment: .top) { categoryBar }
             .navigationBarHidden(true)
@@ -137,9 +161,13 @@ struct HomeView: View {
             .glassCapsule(radius: 26)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        .offset(y: chrome.hidden ? -90 : 0)
-        .opacity(chrome.hidden ? 0 : 1)
-        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: chrome.hidden)
+        // Same shared progress as the bottom bar: gradually slides up and
+        // fades as you scroll down, gradually returns scrolling up.
+        .offset(y: -90 * chrome.progress)
+        .opacity(max(0, 1 - chrome.progress * 1.15))
+        .scaleEffect(1 - 0.04 * chrome.progress, anchor: .top)
+        .allowsHitTesting(chrome.progress < 0.5)
+        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: chrome.progress)
     }
 
 }

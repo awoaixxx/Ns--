@@ -28,6 +28,12 @@ main 8ac7db7，MIT 许可证）的以下部分：
 本项目的 UI、整体架构与代码组织为自有实现，未引入 NS Connect 的
 UI 代码或资源。直接改编的代码段已在对应文件头注释中标注来源。
 
+顶栏/底栏随滚动联动收缩的交互效果参考了开源项目
+**zhihu-minus-minus**（https://github.com/huamurui/zhihu-minus-minus，
+GPL-3.0）的表现：同一滚动增量同步驱动顶部与底部栏、钳制范围、
+反向滚动立即开始恢复。仅参考效果与思路，未复制其代码；
+本项目实现为自有 SwiftUI 代码（`ScrollChromeController`）。
+
 NS Connect 采用 MIT 许可证，全文如下：
 
 ```
