@@ -1047,24 +1047,191 @@ func isPlaceholderName(_ name: String) -> Bool {
 }
 
 /// @用户名 → uid 缓存（纯文本提及解析用）。
-/// 开奖结果：原站 /lucky?post=…&mode=view 是 JS 渲染页，
-/// URLSession 只能拿到 Loading 空壳，必须走登录态隐藏
-/// WKWebView 等结果区（.rank-row）渲染出来再解析。
-/// NS Connect/Nodyssey 都没有现成的中奖名单接口（前者只有
-/// /lucky 入口、后者只生成开奖链接），不 invent 接口。
+/// 开奖名单失败分类（UI 只显示简短原因，代码层区分）。
+enum LotteryError: Error {
+    case notLoggedIn
+    case cloudflare
+    case timeout
+    case structure
+    case network(String)
+    var message: String {
+        switch self {
+        case .notLoggedIn: return "登录已过期，重新登录后重试"
+        case .cloudflare: return "被 Cloudflare 拦截，稍后重试"
+        case .timeout: return "加载超时，点重试"
+        case .structure: return "中奖名单加载失败"
+        case .network: return "网络异常，点重试"
+        }
+    }
+}
+
+/// 开奖结果。原站 /lucky 页本身不存名单：页面 JS 调
+/// GET /api/content/floor-data?postId={id}&time={毫秒} 拿
+/// 参与楼层，再用 drand 公开随机数（chain 固定、round 由
+/// 开奖时间算）经 cyrb128 + sfc32 给每层一个随机值排序，
+/// 按起始楼层/去重规则取前 count 名。算法与接口对照
+/// iNod（chentyke/iNod，MIT）LuckyDraw / SiteDataStore+
+/// LuckyDraw 及其 docs/API.md（官网抽奖脚本记录）改编，
+/// 与官网同一结果。1.1.12/1.1.13 隐藏 WKWebView 抓
+/// .rank-row 真机失败（页面渲染/选择器链不可靠），改走
+/// 这条真实数据链；网页解析只作兜底。
 struct LotteryRepository {
     private static var cache: [String: [LotteryWinner]] = [:]
+    private static let drandChain =
+        "8990e7a9aaed2ffed73dbd7092123d6f289930540d7651336225dc172e51b2ce"
 
     @MainActor
-    func winners(url: URL) async throws -> [LotteryWinner] {
-        if let hit = Self.cache[url.absoluteString] { return hit }
-        let html = try await WebFallback.shared.fetchHTML(
-            url: url, readySelector: ".rank-row")
-        guard let winners = HTMLParse.lotteryWinners(html) else {
-            throw NSErr.msg("中奖名单还没出来")
+    func winners(info: LotteryInfo) async throws -> [LotteryWinner] {
+        if let hit = Self.cache[info.url.absoluteString] { return hit }
+        var lastError: LotteryError = .structure
+        do {
+            let floors = try await fetchFloors(info)
+            let randomness = try await fetchRandomness(info)
+            let picked = Self.pick(floors: floors, randomness: randomness,
+                                   count: info.count,
+                                   startFloor: info.startFloor,
+                                   removeDuplicates: info.removeDuplicates)
+            guard !picked.isEmpty else { throw LotteryError.structure }
+            let winners = picked.enumerated().map { i, f in
+                LotteryWinner(rank: i + 1, uid: f.memberID, name: f.name,
+                              avatarURL: nil, floor: f.floor, note: nil)
+            }
+            Self.cache[info.url.absoluteString] = winners
+            return winners
+        } catch let e as LotteryError {
+            lastError = e
+        } catch {
+            lastError = Self.classify(error)
         }
-        Self.cache[url.absoluteString] = winners
-        return winners
+        // 兜底：登录态隐藏 WKWebView 打开开奖页解析 .rank-row
+        if let html = try? await WebFallback.shared.fetchHTML(
+                url: info.url, readySelector: ".rank-row"),
+           let winners = HTMLParse.lotteryWinners(html), !winners.isEmpty {
+            Self.cache[info.url.absoluteString] = winners
+            return winners
+        }
+        throw lastError
+    }
+
+    private struct Floor { var floor: Int; var memberID: Int; var name: String }
+
+    private func fetchFloors(_ info: LotteryInfo) async throws -> [Floor] {
+        let obj: Any
+        do {
+            obj = try await HTTPClient.shared.requestJSON(
+                "/api/content/floor-data?postId=\(info.postID)&time=\(info.timeMs)")
+        } catch { throw Self.classify(error) }
+        guard let dict = obj as? [String: Any],
+              let rows = dict["data"] as? [[String: Any]], !rows.isEmpty
+        else { throw LotteryError.structure }
+        let floors: [Floor] = rows.compactMap { r in
+            func int(_ keys: [String]) -> Int? {
+                for k in keys {
+                    if let v = r[k] as? Int { return v }
+                    if let v = r[k] as? NSNumber { return v.intValue }
+                    if let v = r[k] as? String, let n = Int(v) { return n }
+                }
+                return nil
+            }
+            guard let floor = int(["floor_id", "floorId", "floor"]),
+                  let mid = int(["member_id", "memberId", "uid"]),
+                  let name = (r["member_name"] as? String)
+                      ?? (r["memberName"] as? String)
+                      ?? (r["name"] as? String), !name.isEmpty
+            else { return nil }
+            return Floor(floor: floor, memberID: mid, name: name)
+        }
+        guard !floors.isEmpty else { throw LotteryError.structure }
+        return floors
+    }
+
+    private func fetchRandomness(_ info: LotteryInfo) async throws -> String {
+        // drand round：与官网/iNod 同一公式（毫秒整除 30 秒轮次）
+        let round = Int(floor((Double(info.timeMs) - 1_595_431_050_000) / 30_000))
+        guard round > 0,
+              let url = URL(string: "https://api.drand.sh/\(Self.drandChain)/public/\(round)")
+        else { throw LotteryError.structure }
+        // 公开接口不带 NodeSeek Cookie/UA，走裸 URLSession
+        let data: Data
+        do {
+            var req = URLRequest(url: url, timeoutInterval: 15)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (d, resp) = try await URLSession.shared.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                throw LotteryError.network("drand")
+            }
+            data = d
+        } catch let e as LotteryError { throw e }
+        catch { throw Self.classify(error) }
+        guard let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any],
+              (dict["round"] as? NSNumber)?.intValue == round,
+              let randomness = dict["randomness"] as? String,
+              randomness.count == 64,
+              randomness.allSatisfy({ $0.isHexDigit })
+        else { throw LotteryError.structure }
+        return randomness
+    }
+
+    /// cyrb128 + sfc32 排序后按规则取中奖楼层（对照 iNod
+    /// LuckyDraw.order/winners，与官网抽奖脚本同一算法）：
+    /// 起始楼层之前不参与、去重时同一用户后续楼层剔除，
+    /// 结果按楼层号升序展示。
+    private static func pick(floors: [Floor], randomness: String,
+                             count: Int, startFloor: Int,
+                             removeDuplicates: Bool) -> [Floor] {
+        var seen = Set<Int>(), duplicates = Set<Int>()
+        for (index, item) in floors.enumerated() where index >= startFloor {
+            if !seen.insert(item.memberID).inserted { duplicates.insert(index) }
+        }
+        return order(seed: randomness, count: floors.count)
+            .filter { floors[$0].floor >= startFloor
+                && (!removeDuplicates || !duplicates.contains($0)) }
+            .prefix(count)
+            .map { floors[$0] }
+            .sorted { $0.floor < $1.floor }
+    }
+
+    private static func order(seed: String, count: Int) -> [Int] {
+        var a: UInt32 = 1779033703, b: UInt32 = 3144134277
+        var c: UInt32 = 1013904242, d: UInt32 = 2773480762
+        for character in seed.utf16 {
+            let t = UInt32(character)
+            a = b ^ ((a ^ t) &* 597399067); b = c ^ ((b ^ t) &* 2869860233)
+            c = d ^ ((c ^ t) &* 951274213); d = a ^ ((d ^ t) &* 2716044179)
+        }
+        a = (c ^ (a >> 18)) &* 597399067; b = (d ^ (b >> 22)) &* 2869860233
+        c = (a ^ (c >> 17)) &* 951274213; d = (b ^ (d >> 19)) &* 2716044179
+        let first = a ^ b ^ c ^ d; b ^= a; c ^= a; d ^= a; a = first
+        var values: [(UInt32, Int)] = []
+        values.reserveCapacity(max(0, count))
+        for index in 0..<max(0, count) {
+            var value = a &+ b; a = b ^ (b >> 9); b = c &+ (c << 3)
+            c = (c << 21) | (c >> 11)
+            d &+= 1; value &+= d; c &+= value
+            values.append((value, index))
+        }
+        values.sort { left, right in
+            left.0 == right.0 ? left.1 < right.1 : left.0 < right.0
+        }
+        return values.map { $0.1 }
+    }
+
+    private static func classify(_ error: Error) -> LotteryError {
+        if let e = error as? NSErr {
+            switch e {
+            case .notLoggedIn: return .notLoggedIn
+            case .cloudflare: return .cloudflare
+            case .http(let code, _):
+                return code == 401 || code == 403 ? .notLoggedIn
+                    : .network("HTTP \(code)")
+            case .parse, .msg: return .structure
+            }
+        }
+        if let u = error as? URLError {
+            return u.code == .timedOut ? .timeout : .network(u.code.rawValue.description)
+        }
+        return .network(error.localizedDescription)
     }
 }
 

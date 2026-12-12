@@ -49,7 +49,7 @@ struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
     @ObservedObject var chrome: ScrollChromeController
     @State private var showEditor = false
-    @State private var selected: PostSummary?
+    @State private var target: PostListTarget?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
     /// 横幅当前停在第几格（格子是置顶帖的多份重复，用来首尾无缝循环）。
@@ -92,10 +92,9 @@ struct HomeView: View {
                             }.padding(30)
                         }
                         ForEach(vm.posts, id: \.listID) { post in
-                            Button { selected = post; local.recordView(post) } label: {
-                                PostRow(post: post, card: true)
-                            }
-                            .buttonStyle(.plain)
+                            PostRow(post: post, card: true,
+                                    onOpen: { target = .post(post); local.recordView(post) },
+                                    onAuthorTap: { target = .user(uid: $0, name: $1) })
                             .task { await vm.loadMoreIfNeeded(current: post) }
                         }
                         if vm.loading { ProgressView().padding(20) }
@@ -182,9 +181,7 @@ struct HomeView: View {
             }
             .overlay(alignment: .top) { categoryBar }
             .navigationBarHidden(true)
-            .navigationDestination(item: $selected) { post in
-                PostDetailView(summary: post)
-            }
+            .postListDestination($target)
             .sheet(isPresented: $showEditor) {
                 EditorSheet(mode: .newPost) { Task { await vm.load() } }
             }
@@ -284,7 +281,7 @@ struct HomeView: View {
     }
 
     private func pinnedBanner(_ post: PostSummary) -> some View {
-        Button { selected = post; local.recordView(post) } label: {
+        Button { target = .post(post); local.recordView(post) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 (Text("置顶  ").font(settings.font(11, weight: .bold))
                     .foregroundColor(settings.accent)

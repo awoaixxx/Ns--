@@ -166,41 +166,63 @@ struct AvatarView: View {
     }
 }
 
-/// 点头像/用户名进用户主页。用 Button + navigationDestination 而不是
-/// NavigationLink，这样嵌在列表行/卡片的外层 Button 里也能独立响应，
-/// 不会被外层进详情的点击吞掉。uid 为空时原样显示不可点。
+/// 帖子列表统一导航目标：列表根视图只注册这一个
+/// navigationDestination(item:)，点行进详情、点头像/用户名
+/// 进主页都走它（照 NS Connect 单一 push 路线）。
+/// 旧版每行头像/用户名各自注册 isPresented 目的地、再叠
+/// 根部 PostSummary item 目的地，同栈几十份注册真机推送
+/// 不可靠，且内层 Button 嵌在整行外层 Button 里被吞，
+/// 列表点头像/名字不进主页（1.1.13 真机报告）。
+enum PostListTarget: Identifiable, Hashable {
+    case post(PostSummary)
+    case user(uid: Int, name: String)
+    var id: String {
+        switch self {
+        case .post(let p): return "p-\(p.listID)"
+        case .user(let uid, let name): return "u-\(uid)-\(name)"
+        }
+    }
+}
+
+extension View {
+    /// 列表根视图挂这一个目的地即可，行内不再各自注册。
+    func postListDestination(_ target: Binding<PostListTarget?>) -> some View {
+        navigationDestination(item: target) { t in
+            switch t {
+            case .post(let post):
+                PostDetailView(summary: post)
+            case .user(let uid, let name):
+                UserProfileView(uid: uid, name: name)
+            }
+        }
+    }
+}
+
+/// 点头像/用户名进用户主页。导航一律回调给所在页面根视图的
+/// 单一目的地（onTap），本视图不注册 navigationDestination。
+/// uid 缺失但有用户名时按名直推（主页内解析 uid），不让
+/// 头像/用户名变成不可点、更不落网页；两者都缺才原样显示。
 struct UserProfileTap<Content: View>: View {
     var uid: Int?
     var name: String = ""
-    /// 详情页传入：头像/用户名与正文 @ 共用详情根的单一
-    /// navigationDestination(item:) 推送（照 NS Connect
-    /// showDetailDestination 单一 push 路线），不在 LazyVStack
-    /// 每行各自注册 isPresented 目的地——多份注册与根部 item
-    /// 目的地同栈时真机推送不可靠，@ 点击落到网页/无反应。
-    /// 不传时保持原行为（列表页各自推送）。
     var onTap: ((Int, String) -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var go = false
+    private var tappable: Bool { (uid ?? 0) > 0 || !name.isEmpty }
     var body: some View {
-        if let uid, uid > 0 {
-            if let onTap {
-                Button { onTap(uid, name) } label: { content() }
-                    .buttonStyle(.plain)
-                    .contentShape(Rectangle())
-            } else {
-                Button { go = true } label: { content() }
-                    .buttonStyle(.plain)
-                    .contentShape(Rectangle())
-                    .navigationDestination(isPresented: $go) {
-                        UserProfileView(uid: uid, name: name)
-                    }
-            }
-        } else if let onTap, !name.isEmpty {
-            // uid 未解析出时按名直推内部主页（主页内解析 uid），
-            // 不让头像/用户名变成不可点、更不落网页。
-            Button { onTap(0, name) } label: { content() }
+        if tappable, let onTap {
+            Button { onTap(uid ?? 0, name) } label: { content() }
                 .buttonStyle(.plain)
                 .contentShape(Rectangle())
+        } else if tappable {
+            // 无回调的散落场景（消息列表等）自带目的地兜底，
+            // uid 为 0 时按名进主页解析。
+            Button { go = true } label: { content() }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .navigationDestination(isPresented: $go) {
+                    UserProfileView(uid: uid ?? 0, name: name)
+                }
         } else {
             content()
         }
@@ -272,11 +294,25 @@ struct PostRow: View {
     var card: Bool = false
     /// 主页主题帖等紧凑场景：框内上下留白和框间隙再收一档。
     var dense: Bool = false
+    /// 点行进详情。行点击用 onTapGesture 而不是外层 Button：
+    /// Button 套 Button 时内层头像/用户名按钮真机被外层吞掉；
+    /// 手势 + 内层 Button 时按钮优先响应，两者不误触。
+    var onOpen: (() -> Void)? = nil
+    /// 点头像/用户名进主页，回调给列表根单一目的地。
+    var onAuthorTap: ((Int, String) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
+    /// 作者 uid：数据缺失时从头像 URL /avatar/{uid}.png 提取，
+    /// 再缺就按用户名进主页解析，不点不动。
+    private var authorUID: Int? {
+        if let uid = post.authorUID, uid > 0 { return uid }
+        guard let url = post.avatarURL,
+              let r = url.range(of: "/avatar/") else { return nil }
+        return Int(url[r.upperBound...].prefix { $0.isNumber })
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            UserProfileTap(uid: post.authorUID, name: post.author) {
+            UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
                 AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
                            size: (settings.compact || dense) ? 38 : 44, name: post.author)
             }
@@ -305,7 +341,7 @@ struct PostRow: View {
                 }
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
-                        UserProfileTap(uid: post.authorUID, name: post.author) {
+                        UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
                             Text(post.author).font(settings.font(13))
                                 .foregroundColor(.secondary).lineLimit(1)
                                 .padding(.vertical, 2).contentShape(Rectangle())
@@ -335,6 +371,7 @@ struct PostRow: View {
         .padding(.horizontal, card ? 12 : 0)
         .padding(.vertical, card ? (dense ? 4 : 5) : 0)
         .contentShape(Rectangle())
+        .onTapGesture { onOpen?() }
         .onAppear {
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
         }

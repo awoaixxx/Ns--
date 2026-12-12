@@ -307,3 +307,34 @@ SOFTWARE.
   补齐中间页合并新回复，翻页模式刷新当前页更新
   总页数；不跳回顶部、不清已加载评论，楼中楼展开
   状态保留。刷新中显示转圈并禁用。
+
+## 1.1.14 记录
+
+- 帖子列表点头像/名字不进主页修复（sry 真机报告）。
+  根因：整行外层 Button 套内层头像/用户名 Button，真机
+  内层点击被外层吞；且每行各自注册 isPresented 目的地
+  再叠根部 item 目的地，同栈几十份注册推送不可靠；uid
+  缺失时头像/名字直接不可点。改：行点击改 onTapGesture
+  （内层按钮优先），导航收归列表根单一
+  navigationDestination(item:)（PostListTarget：帖子/
+  用户二选一），首页/搜索（含热榜）/历史/收藏/我的
+  主题帖与评论/别人主页主题帖/消息列表统一回调；
+  uid 缺失从头像 URL 提取、再缺按用户名进主页解析。
+- 开奖名单加载失败修复（sry 真机报告，1.1.12/1.1.13
+  隐藏 WKWebView 抓 .rank-row 链真机不通）。查证原站
+  真实数据链：/lucky 页 JS 调
+  GET /api/content/floor-data?postId={id}&time={毫秒}
+  拿参与楼层，drand 公开随机数（chain
+  8990e7a9…b2ce、round=(time-1595431050000)/30000）
+  经 cyrb128 + sfc32 排序，按 start 起始楼层与
+  duplicate 去重规则取前 count 名。接口与算法对照
+  iNod（chentyke/iNod，MIT）LuckyDraw 与
+  SiteDataStore+LuckyDraw 及其 docs/API.md 改编
+  （保留 MIT 出处），与官网同一结果；drand 请求不带
+  NodeSeek Cookie。网页 .rank-row 解析保留为兜底并
+  放宽（无链接退回 .member-name 文本、标注/楼层多
+  形态）。失败分类（未登录/Cloudflare/超时/结构/
+  网络）UI 显示简短原因+重试，重试真重抓；不显示
+  假名单。沙箱被 Cloudflare 挡，floor-data 真实响应
+  未能在沙箱验证，算法已与 JS 原版 cyrb128/sfc32
+  双实现对照一致，真机复测为准。

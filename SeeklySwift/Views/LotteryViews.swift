@@ -12,6 +12,14 @@ struct LotteryInfo {
     var prizes: [Prize]
     var drawDate: Date?
     var url: URL
+    /// 开奖链接参数，中奖名单按原站同一算法算（见
+    /// LotteryRepository）：post/time/count/start/duplicate。
+    var postID: Int
+    var timeMs: Int64
+    var count: Int
+    var startFloor: Int
+    /// duplicate=false 表示去重（原站参数语义反着写）。
+    var removeDuplicates: Bool
 
     init?(detail d: PostDetail, fallbackTitle: String) {
         // 链接可能在 Markdown 原文、渲染文本或整段链接里
@@ -36,8 +44,14 @@ struct LotteryInfo {
         }
         guard let found else { return nil }
         url = found.url
-        drawDate = found.query["time"].flatMap { Double($0) }
-            .map { Date(timeIntervalSince1970: $0 / 1000) }
+        postID = d.id
+        timeMs = found.query["time"].flatMap { Double($0) }
+            .map { Int64($0.rounded()) } ?? 0
+        drawDate = timeMs > 0
+            ? Date(timeIntervalSince1970: Double(timeMs) / 1000) : nil
+        count = max(1, found.query["count"].flatMap { Int($0) } ?? 1)
+        startFloor = max(1, found.query["start"].flatMap { Int($0) } ?? 1)
+        removeDuplicates = found.query["duplicate"] == "false"
 
         let lines = d.blocks.flatMap { $0.text.components(separatedBy: "\n") }
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \t•*")) }
@@ -65,7 +79,7 @@ struct LotteryInfo {
             .compactMap { value(after: #"^数量\s*[:：]"#, in: $0) }
             .compactMap { Int($0.prefix { $0.isNumber }) }
             .first
-        let count = found.query["count"].flatMap { Int($0) } ?? 1
+        let linkCount = count
         let single = items.count <= 1
 
         if items.isEmpty {
@@ -78,7 +92,7 @@ struct LotteryInfo {
         }
         prizes = items.enumerated().map { i, item in
             Prize(id: i, name: item.name,
-                  quantity: item.quantity ?? (single ? (declared ?? count) : 1))
+                  quantity: item.quantity ?? (single ? (declared ?? linkCount) : 1))
         }
     }
 }
@@ -96,6 +110,7 @@ struct LotteryCard: View {
     @State private var winners: [LotteryWinner]?
     @State private var loadingWinners = false
     @State private var winnersFailed = false
+    @State private var winnersFailReason: String?
     @State private var retryTick = 0
     @State private var now = Date()
 
@@ -178,10 +193,14 @@ struct LotteryCard: View {
             guard winners == nil, !loadingWinners else { return }
             loadingWinners = true
             winnersFailed = false
+            winnersFailReason = nil
             do {
-                winners = try await LotteryRepository().winners(url: info.url)
+                winners = try await LotteryRepository().winners(info: info)
             } catch {
-                if !Task.isCancelled { winnersFailed = true }
+                if !Task.isCancelled {
+                    winnersFailed = true
+                    winnersFailReason = (error as? LotteryError)?.message
+                }
             }
             loadingWinners = false
         }
@@ -236,7 +255,7 @@ struct LotteryCard: View {
                 }
             } else if winnersFailed {
                 HStack(spacing: 8) {
-                    Text("中奖名单加载失败")
+                    Text(winnersFailReason ?? "中奖名单加载失败")
                         .font(settings.font(13))
                         .foregroundColor(.secondary)
                     Button("重试") { retryTick += 1 }

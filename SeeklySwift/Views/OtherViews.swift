@@ -4,7 +4,7 @@ import WebKit
 struct HistoryView: View {
     @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
-    @State private var selected: PostSummary?
+    @State private var target: PostListTarget?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -13,8 +13,9 @@ struct HistoryView: View {
                         Text("暂无浏览历史").foregroundColor(.secondary).padding(40)
                     }
                     ForEach(local.history, id: \.listID) { post in
-                        Button { selected = post } label: { PostRow(post: post, card: true) }
-                            .buttonStyle(.plain)
+                        PostRow(post: post, card: true,
+                                onOpen: { target = .post(post) },
+                                onAuthorTap: { target = .user(uid: $0, name: $1) })
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -29,8 +30,8 @@ struct HistoryView: View {
                     }
                 }
             }
-            .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
-            .onChange(of: selected?.id) { _, id in if id != nil { chrome.expand() } }
+            .postListDestination($target)
+            .onChange(of: target?.id) { _, id in if id != nil { chrome.expand() } }
         }
     }
 }
@@ -43,7 +44,7 @@ struct SearchView: View {
     @State private var results: [PostSummary] = []
     @State private var loading = false
     @State private var error: String?
-    @State private var selected: PostSummary?
+    @State private var target: PostListTarget?
     @State private var hot: [PostSummary] = []
     @FocusState private var focused: Bool
     var body: some View {
@@ -70,13 +71,15 @@ struct SearchView: View {
                             Spacer()
                         }.padding(.horizontal, 16).padding(.top, 4)
                         ForEach(Array(hot.prefix(10).enumerated()), id: \.element.id) { i, post in
-                            Button { selected = post; local.recordView(post) } label: {
-                                HStack(spacing: 4) {
-                                    Text(verbatim: String(i + 1)).font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(i < 3 ? .red : .secondary).frame(width: 28)
-                                    PostRow(post: post)
-                                }
-                            }.buttonStyle(.plain)
+                            HStack(spacing: 4) {
+                                Text(verbatim: String(i + 1)).font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(i < 3 ? .red : .secondary).frame(width: 28)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { target = .post(post); local.recordView(post) }
+                                PostRow(post: post,
+                                        onOpen: { target = .post(post); local.recordView(post) },
+                                        onAuthorTap: { target = .user(uid: $0, name: $1) })
+                            }
                             Divider().padding(.leading, 16)
                         }
                     }
@@ -100,10 +103,9 @@ struct SearchView: View {
                     if loading { ProgressView().padding(20) }
                     if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                     ForEach(results, id: \.listID) { post in
-                        Button { selected = post; local.recordView(post) } label: {
-                            PostRow(post: post, card: true)
-                        }
-                        .buttonStyle(.plain)
+                        PostRow(post: post, card: true,
+                                onOpen: { target = .post(post); local.recordView(post) },
+                                onAuthorTap: { target = .user(uid: $0, name: $1) })
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -111,8 +113,8 @@ struct SearchView: View {
             }
             .scrollChrome(chrome, id: "search")
             .navigationTitle(settings.t("搜索"))
-            .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
-            .onChange(of: selected?.id) { _, id in if id != nil { chrome.expand() } }
+            .postListDestination($target)
+            .onChange(of: target?.id) { _, id in if id != nil { chrome.expand() } }
             .task { hot = (try? await PostRepository().hot()) ?? [] }
         }
     }
@@ -136,6 +138,17 @@ struct MessagesView: View {
     @State private var notices: [NoticeItem] = []
     @State private var loading = false
     @State private var error: String?
+    @State private var msgTarget: MsgTarget?
+    enum MsgTarget: Identifiable, Hashable {
+        case chat(MessageThread)
+        case user(uid: Int, name: String)
+        var id: String {
+            switch self {
+            case .chat(let t): return "c-\(t.uid)"
+            case .user(let uid, let name): return "u-\(uid)-\(name)"
+            }
+        }
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -149,14 +162,15 @@ struct MessagesView: View {
                         if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                         if tab == 0 {
                             ForEach(threads) { t in
-                                NavigationLink { ChatView(thread: t) } label: {
-                                    HStack(spacing: 12) {
-                                        UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid)) {
+                                HStack(spacing: 12) {
+                                        UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                                                       onTap: { msgTarget = .user(uid: $0, name: $1) }) {
                                             AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: sanitizedDisplayName(t.name, uid: t.uid))
                                         }
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack {
-                                                UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid)) {
+                                                UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                                                               onTap: { msgTarget = .user(uid: $0, name: $1) }) {
                                                     Text(sanitizedDisplayName(t.name, uid: t.uid))
                                                         .font(settings.font(15, weight: .semibold))
                                                         .foregroundColor(.primary)
@@ -175,8 +189,10 @@ struct MessagesView: View {
                                                 }
                                             }
                                         }
-                                    }.padding(.horizontal, 16).padding(.vertical, 10)
-                                }.buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                                .onTapGesture { msgTarget = .chat(t) }
                                 Divider().padding(.leading, 74)
                             }
                             if threads.isEmpty && !loading && error == nil {
@@ -211,6 +227,12 @@ struct MessagesView: View {
                 .scrollBounceBehavior(.always)
             }
             .navigationTitle(settings.t("消息"))
+            .navigationDestination(item: $msgTarget) { t in
+                switch t {
+                case .chat(let thread): ChatView(thread: thread)
+                case .user(let uid, let name): UserProfileView(uid: uid, name: name)
+                }
+            }
             .task(id: tab) { await load() }
         }
     }
@@ -346,10 +368,9 @@ struct UserProfileView: View {
                     // 间隙收紧：小框上下各 4pt 内距、行间不再叠加 VStack 间距
                     VStack(spacing: 0) {
                         ForEach(posts, id: \.listID) { post in
-                            Button { selected = post } label: {
-                                PostRow(post: withAuthor(post), card: true, dense: true)
-                            }
-                            .buttonStyle(.plain)
+                            PostRow(post: withAuthor(post), card: true, dense: true,
+                                    onOpen: { selected = post },
+                                    onAuthorTap: { target = .mention(uid: $0, name: $1) })
                         }
                     }
                 case 2:

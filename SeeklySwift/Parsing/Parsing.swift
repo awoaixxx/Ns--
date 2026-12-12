@@ -73,17 +73,33 @@ enum HTMLParse {
         for (i, row) in rows.enumerated() {
             let link = sel(row, ".member-name a").first
                 ?? sel(row, "a[href*=/space/]").first
-            let name = text(link)
+                ?? sel(row, "a").first
+            // 无链接时退回 .member-name 文本（去掉标注括号部分）
+            var name = text(link)
+            if name.isEmpty {
+                name = text(sel(row, ".member-name").first)
+                    .components(separatedBy: CharacterSet(charactersIn: "（("))
+                    .first?.trimmingCharacters(in: .whitespaces) ?? ""
+            }
             guard !name.isEmpty else { continue }
             let href = (try? link?.attr("href")) ?? ""
-            let noteRaw = text(sel(row, ".member-name span").first)
+            var noteRaw = text(sel(row, ".member-name span").first)
+            if noteRaw.isEmpty {
+                noteRaw = sel(row, "span").map { text($0) }
+                    .first { $0.contains("重复") || $0.contains("不符合") } ?? ""
+            }
+            noteRaw = noteRaw
                 .trimmingCharacters(in: CharacterSet(charactersIn: "（）() "))
+            let rowText = (try? row.text()) ?? ""
+            let floor = firstInt(in: text(sel(row, ".coins").first))
+                ?? rowText.range(of: #"(\d+)\s*楼"#, options: .regularExpression)
+                    .flatMap { firstInt(in: String(rowText[$0])) }
             out.append(LotteryWinner(
                 rank: firstInt(in: text(sel(row, ".draw-number").first)) ?? (i + 1),
                 uid: uid(from: href),
                 name: name,
                 avatarURL: imgSrc(sel(row, "img.avatar").first ?? sel(row, "img").first),
-                floor: firstInt(in: text(sel(row, ".coins").first)),
+                floor: floor,
                 note: noteRaw.isEmpty ? nil : noteRaw))
         }
         return out.isEmpty ? nil : out

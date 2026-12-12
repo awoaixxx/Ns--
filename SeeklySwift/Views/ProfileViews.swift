@@ -776,15 +776,16 @@ struct FavoritesView: View {
     @State private var page = 1
     @State private var loading = false
     @State private var error: String?
-    @State private var selected: PostSummary?
+    @State private var target: PostListTarget?
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
-                    Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
-                        .buttonStyle(.plain)
+                    PostRow(post: post,
+                            onOpen: { target = .post(post); local.recordView(post) },
+                            onAuthorTap: { target = .user(uid: $0, name: $1) })
                     Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {
@@ -798,7 +799,7 @@ struct FavoritesView: View {
         }
         .navigationTitle("收藏").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
-        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .postListDestination($target)
         .task { await loadMore() }
         .refreshable { page = 1; posts = []; await loadMore() }
         .scrollBounceBehavior(.always)
@@ -1317,15 +1318,16 @@ struct MyContentListView: View {
     @State private var page = 1
     @State private var loading = false
     @State private var error: String?
-    @State private var selected: PostSummary?
+    @State private var target: PostListTarget?
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
-                    Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
-                        .buttonStyle(.plain)
+                    PostRow(post: post,
+                            onOpen: { target = .post(post); local.recordView(post) },
+                            onAuthorTap: { target = .user(uid: $0, name: $1) })
                     Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {
@@ -1340,7 +1342,7 @@ struct MyContentListView: View {
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
-        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .postListDestination($target)
         .task { if posts.isEmpty { await loadMore() } }
         .refreshable { page = 1; posts = []; await loadMore() }
         .scrollBounceBehavior(.always)
