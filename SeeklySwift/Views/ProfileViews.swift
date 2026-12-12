@@ -144,6 +144,7 @@ struct ProfileView: View {
     @State private var showNodeImageAuth = false
     @State private var nodeImageAuthorized = NodeImageKey.isAuthorized
     @State private var checkingIn = false
+    @State private var checkedToday = false
 
     private var user: NSUser? { session.currentUser }
     private var loggedIn: Bool { user != nil && session.isLoggedIn }
@@ -187,7 +188,7 @@ struct ProfileView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: toast)
-            .task { await refreshUser() }
+            .task { await refreshUser(); await refreshCheckInState() }
             .refreshable { await refreshUser() }
         }
     }
@@ -308,7 +309,7 @@ struct ProfileView: View {
         section {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
                 Button { requireLogin { Task { await checkIn() } } } label: {
-                    gridCell("calendar.badge.checkmark", "签到", .orange)
+                    gridCell("calendar.badge.checkmark", checkedToday ? "已签到" : "签到", .orange)
                 }.buttonStyle(.plain).disabled(checkingIn)
                 gridLink("hand.raised", "屏蔽", .orange) { BlockedListView() }
                 gridLink("star", "收藏", .yellow) { FavoritesView() }
@@ -404,6 +405,9 @@ struct ProfileView: View {
                           options: [("system", "跟随系统"), ("zh-Hans", "简体中文"),
                                     ("zh-Hant", "繁體中文"), ("en", "English")],
                           subtitle: "覆盖主要界面文案，帖子内容不变")
+            rowDivider
+            settingToggle("自动签到", icon: "calendar.badge.checkmark", color: .orange,
+                          isOn: $settings.autoCheckIn, subtitle: "每天打开 app 自动签到领鸡腿")
             rowDivider
             settingToggle("夜间免打扰", icon: "moon.zzz.fill", color: .indigo,
                           isOn: $settings.dnd, subtitle: "23:00–07:00 不推送本地通知")
@@ -519,11 +523,24 @@ struct ProfileView: View {
         }
     }
     private func checkIn() async {
+        if checkedToday { showToast("今日已签到"); return }
         checkingIn = true; defer { checkingIn = false }
         do {
             showToast(try await ActionRepository().checkIn())
+            checkedToday = true
+            if let uid = user?.uid { AutoCheckIn.markDone(uid: uid) }
             await refreshUser()
         } catch { showToast("签到失败：\(error.localizedDescription)") }
+    }
+    private func refreshCheckInState() async {
+        guard loggedIn else { return }
+        if let uid = user?.uid, AutoCheckIn.isDoneToday(uid: uid) {
+            checkedToday = true; return
+        }
+        if let status = try? await ActionRepository().checkInStatus() {
+            checkedToday = status.checked
+            if status.checked, let uid = user?.uid { AutoCheckIn.markDone(uid: uid) }
+        }
     }
     private func refreshUser() async {
         guard session.isLoggedIn || session.currentUser != nil else { return }

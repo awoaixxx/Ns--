@@ -563,15 +563,32 @@ struct ActionRepository {
                            ["followed_member_id": uid], referer: NSConfig.base + "/")
     }
 
-    func checkIn() async throws -> String {
-        // POST /api/attendance?random=false（固定鸡腿）/ true（试试手气），无请求体
+    /// 今日签到状态：GET /api/attendance/board?page=1，record 为空=未签，
+    /// record 对象=已签（gain 为今日鸡腿）。对照 NS Connect
+    /// NodeSeekAttendanceParser.parseBoard。
+    func checkInStatus() async throws -> (checked: Bool, gain: Int?) {
         let obj = try await HTTPClient.shared.requestJSON(
-            "/api/attendance?random=false", method: "POST",
+            "/api/attendance/board?page=1",
+            extra: ["Referer": "\(NSConfig.base)/board", "Accept": "application/json"])
+        guard let d = obj as? [String: Any], d.keys.contains("record") else {
+            throw NSErr.parse
+        }
+        if let record = d["record"] as? [String: Any] {
+            return (true, jsonInt(record, ["gain"]))
+        }
+        return (false, nil)
+    }
+
+    func checkIn() async throws -> String {
+        // POST /api/attendance?random=1 固定鸡腿 x5 / random=0 试试手气
+        // （对照 NS Connect 自动签到设计文档确认的站点脚本行为），无请求体。
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/attendance?random=1", method: "POST",
             extra: ["Referer": "\(NSConfig.base)/board", "Accept": "application/json"])
         try checkSuccess(obj)
         if let d = obj as? [String: Any] {
-            if let m = jsonStr(d, ["message", "msg"]) { return m }
             if let gain = jsonInt(d, ["current", "gain"]) { return "签到成功，鸡腿 +\(gain)" }
+            if let m = jsonStr(d, ["message", "msg"]) { return m }
         }
         return "签到成功"
     }
@@ -917,5 +934,46 @@ actor LevelCache {
             saveDisk()
         }
         return out
+    }
+}
+
+
+/// 自动签到：每天首次打开/切回前台时，若开启且当前账号今日未签则自动签。
+/// 已签判定走 board 接口 record（对照 NS Connect NodeSeekAttendanceParser），
+/// 本地按 uid+日期记完成标记避免重复请求；失败静默，下次前台再试。
+@MainActor
+enum AutoCheckIn {
+    private static var running = false
+    private static func dayKey(uid: Int) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        return "autoCheckIn.\(uid).\(f.string(from: Date()))"
+    }
+    static func isDoneToday(uid: Int) -> Bool {
+        UserDefaults.standard.bool(forKey: dayKey(uid: uid))
+    }
+    static func markDone(uid: Int) {
+        UserDefaults.standard.set(true, forKey: dayKey(uid: uid))
+    }
+    /// 返回轻提示文案（签到成功时），已签/失败/关闭返回 nil。
+    static func runIfNeeded(uid: Int?) async -> String? {
+        guard AppSettings.shared.autoCheckIn, let uid, uid > 0, !running,
+              !isDoneToday(uid: uid) else { return nil }
+        running = true; defer { running = false }
+        let repo = ActionRepository()
+        // 先查已签状态：已签只记标记不重复提交
+        if let status = try? await repo.checkInStatus(), status.checked {
+            markDone(uid: uid)
+            return nil
+        }
+        do {
+            let msg = try await repo.checkIn()
+            markDone(uid: uid)
+            return msg
+        } catch {
+            // 可能已签（board 查询失败但提交被拒）：文案含已签也记标记
+            if error.localizedDescription.contains("已签") { markDone(uid: uid) }
+            return nil
+        }
     }
 }

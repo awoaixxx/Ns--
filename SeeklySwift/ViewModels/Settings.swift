@@ -16,6 +16,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.translate") var translateEnabled = false
     @AppStorage("set.language") var language = "system"         // system/zh-Hans/zh-Hant/en
     @AppStorage("set.dnd") var dnd = false
+    @AppStorage("set.autoCheckIn") var autoCheckIn = true
     @AppStorage("set.notifyKeyword") var notifyKeyword = false
     @AppStorage("set.notifyInbox") var notifyInbox = false
     @AppStorage("set.keywords") var keywordsText = ""

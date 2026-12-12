@@ -34,6 +34,8 @@ struct RootView: View {
     // drives the same controller this root view renders from.
     @StateObject private var chrome = ScrollChromeController.shared
     @State private var unread = 0
+    @State private var checkInToast: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -73,12 +75,38 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             chrome.keyboardUp = false
         }
+        .overlay(alignment: .bottom) {
+            if let checkInToast {
+                Text(checkInToast).font(.footnote)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.ultraThinMaterial).cornerRadius(20)
+                    .padding(.bottom, 96)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: checkInToast)
         .task {
             unread = await MessageRepository().unreadCount()
+            await autoCheckIn()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await autoCheckIn() } }
+        }
+        .onChange(of: session.currentUser?.uid) { _, _ in
+            Task { await autoCheckIn() }
         }
         .onChange(of: tab) { _, _ in
             chrome.reset()
             Task { unread = await MessageRepository().unreadCount() }
+        }
+    }
+
+    private func autoCheckIn() async {
+        guard session.isLoggedIn || session.currentUser != nil else { return }
+        if let msg = await AutoCheckIn.runIfNeeded(uid: session.currentUser?.uid) {
+            checkInToast = msg
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if checkInToast == msg { checkInToast = nil }
         }
     }
 
