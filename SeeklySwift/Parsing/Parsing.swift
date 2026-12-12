@@ -357,7 +357,11 @@ enum HTMLParse {
         }
         func add(_ kind: ContentBlock.Kind, _ text: String, from el: Element? = nil,
                  imageURL: String? = nil, linkURL: String? = nil) {
-            let ms = (el != nil && kind != .code && kind != .table) ? mentions(in: el!) : []
+            let ms: [Mention]
+            switch kind {
+            case .code, .ansiCode, .table, .tabs: ms = []
+            default: ms = el.map { mentions(in: $0) } ?? []
+            }
             out.append(ContentBlock(kind: kind, text: text, imageURL: imageURL,
                                     linkURL: linkURL, mentions: ms))
         }
@@ -390,16 +394,71 @@ enum HTMLParse {
             if !full.isEmpty { add(.paragraph, full, from: child) }
             for img in sel(child, "img") { addImage(img) }
         }
+        /// 代码块原始文本：文本节点原样拼接（保留空格/换行对齐），
+        /// span[data-ansicode="27"] 还原为 ESC，其余 data-ansicode
+        /// 空 span 丢弃。文档原方案 clone 后改 span 文本，SwiftSoup
+        /// 的 copy/wholeText 不确定，改节点遍历且不改原 DOM。
+        func rawCodeText(_ node: Node) -> String {
+            if let t = node as? TextNode { return t.getWholeText() }
+            guard let e = node as? Element else { return "" }
+            let tag = e.tagName().lowercased()
+            if tag == "br" { return "\n" }
+            if tag == "span", let code = try? e.attr("data-ansicode"), !code.isEmpty {
+                return code == "27" ? "\u{1B}" : ""
+            }
+            return e.getChildNodes().map(rawCodeText).joined()
+        }
         func walk(_ node: Element) {
             for child in node.children() {
                 let tag = child.tagName().lowercased()
                 switch tag {
-                case "p", "div", "section", "article":
+                case "div":
+                    // NodeSeek 魔法标签页（NodeQuality 等帖子）：一组
+                    // 标题/正文 div 成对出现，原逻辑当普通 div 递归
+                    // 展开会把全部标签页平铺堆叠。认出容器后逐页解析，
+                    // 页内块走同一套 blocks(from:)（图片/@/链接同正文）。
+                    let cls = (try? child.className()) ?? ""
+                    if cls.split(separator: " ").contains("nsk-magic-tabs") {
+                        var tabs: [ContentTab] = []
+                        var pendingTitle: String?
+                        for item in child.children() {
+                            let icls = (try? item.className()) ?? ""
+                            let classes = icls.split(separator: " ")
+                            if classes.contains("nsk-magic-tab-title") {
+                                pendingTitle = text(item)
+                            } else if classes.contains("nsk-magic-tab-body") {
+                                let title = pendingTitle?.isEmpty == false ? pendingTitle! : "标签 \(tabs.count + 1)"
+                                tabs.append(ContentTab(title: title, blocks: blocks(from: item)))
+                                pendingTitle = nil
+                            }
+                        }
+                        if !tabs.isEmpty {
+                            out.append(ContentBlock(kind: .tabs(tabs), text: ""))
+                        } else {
+                            emitMixed(child)
+                        }
+                    } else {
+                        emitMixed(child)
+                    }
+                case "p", "section", "article":
                     emitMixed(child)
                 case "h1", "h2", "h3", "h4", "h5", "h6":
                     add(.heading(Int(tag.dropFirst()) ?? 2), inlineText(child), from: child)
                 case "pre":
-                    add(.code, (try? child.text()) ?? "")
+                    // ANSI 终端输出：ESC 以空 span data-ansicode="27"
+                    // 存在，text() 会丢掉它、留下 [36m/[0m 裸文本。
+                    // 逐节点还原原始文本（保留空白对齐），27 还原为
+                    // ESC、其余 data-ansicode 空 span 丢弃，不改原 DOM。
+                    let codeEl = (try? child.select("code").first()) ?? child
+                    let codeCls = ((try? codeEl.className()) ?? "").lowercased()
+                    let ansiSpans = sel(codeEl, "span[data-ansicode]")
+                    var raw = rawCodeText(codeEl)
+                    while raw.hasSuffix("\n") { raw.removeLast() }
+                    if codeCls.contains("language-ansi") || !ansiSpans.isEmpty || raw.contains("\u{1B}[") {
+                        add(.ansiCode, raw)
+                    } else {
+                        add(.code, raw)
+                    }
                 case "blockquote":
                     let q = inlineText(child)
                     if !q.isEmpty { add(.quote, q, from: child) }
@@ -442,7 +501,19 @@ enum HTMLParse {
             let t = inlineText(el)
             if !t.isEmpty { add(.paragraph, t, from: el) }
         }
-        let existing = Set(out.compactMap { $0.imageURL })
+        // 图片兜底去重递归进标签页：标签内的测速图已在页内发出，
+        // 不能再被兜底追加到正文底部重复一遍。
+        func collectImageURLs(_ list: [ContentBlock]) -> Set<String> {
+            var urls = Set<String>()
+            for b in list {
+                if let u = b.imageURL { urls.insert(u) }
+                if case .tabs(let tabs) = b.kind {
+                    for t in tabs { urls.formUnion(collectImageURLs(t.blocks)) }
+                }
+            }
+            return urls
+        }
+        let existing = collectImageURLs(out)
         for img in sel(el, "img") {
             if let s = imgSrc(img), !existing.contains(s), !s.contains("/avatar/") {
                 addImage(img)

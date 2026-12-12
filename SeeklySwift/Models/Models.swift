@@ -32,8 +32,15 @@ struct Mention: Hashable {
     var uid: Int? = nil
 }
 
+/// NodeSeek 魔法标签页（nsk-magic-tabs）的一页：胶囊标题 + 页内块。
+struct ContentTab: Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    var blocks: [ContentBlock]
+}
+
 struct ContentBlock: Identifiable, Hashable {
-    enum Kind: Hashable { case paragraph, heading(Int), code, quote, image, table, listItem, divider, taskItem(Bool), details(String), callout(String) }
+    enum Kind: Hashable { case paragraph, heading(Int), code, ansiCode, quote, image, table, listItem, divider, taskItem(Bool), details(String), callout(String), tabs([ContentTab]) }
     var id = UUID()
     var kind: Kind
     var text: String

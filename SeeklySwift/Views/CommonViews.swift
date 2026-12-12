@@ -425,6 +425,10 @@ struct BlocksView: View {
                             .padding(10)
                     }
                     .background(Color.secondary.opacity(0.1)).cornerRadius(8)
+                case .ansiCode:
+                    ANSITerminalView(raw: b.text)
+                case .tabs(let tabs):
+                    MagicTabsView(tabs: tabs, onMention: onMention, onPost: onPost)
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
                         Rectangle().fill(Color.orange.opacity(0.6)).frame(width: 3)
@@ -511,6 +515,241 @@ struct BlocksView: View {
     /// 邮箱（@ 前是字母数字/./%）、行内代码、已有链接里的 @ 不误伤。
     private func richText(_ b: ContentBlock) -> AttributedString {
         RichTextStyle.attributed(b.text, mentions: b.mentions)
+    }
+}
+
+// MARK: - NodeSeek 魔法标签页（nsk-magic-tabs）
+// sry 2026-12-12 发的修改说明文档第一部分：胶囊标签切换，页内块
+// 走同一 BlocksView（图片/@/内链行为与正文一致，settings 环境
+// 对象由外层继承）。
+private struct MagicTabsView: View {
+    let tabs: [ContentTab]
+    var onMention: ((Int, String) -> Void)?
+    var onPost: ((Int) -> Void)?
+    @State private var selected = 0
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(tabs.indices, id: \.self) { i in
+                        let active = i == selected
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { selected = i }
+                        } label: {
+                            Text(tabs[i].title)
+                                .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                                .foregroundColor(active ? (scheme == .dark ? .black : .white) : .primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(active ? Color.primary : Color.secondary.opacity(0.10))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if tabs.indices.contains(selected) {
+                BlocksView(blocks: tabs[selected].blocks, onMention: onMention, onPost: onPost)
+            }
+        }
+    }
+}
+
+// MARK: - ANSI 彩色终端渲染（language-ansi）
+// 暗色终端框：默认「适应」整宽缩放字号看全行，右上角切「放大」
+// 固定字号横向滚动。ESC 序列由 ANSIParser 转 AttributedString，
+// 不再残留 [36m/[0m 裸文本。
+private struct ANSITerminalView: View {
+    let raw: String
+    @State private var fitWidth = true
+    @State private var boxWidth: CGFloat = UIScreen.main.bounds.width - 32
+
+    private var maxColumns: CGFloat {
+        let plain = ANSIParser.strip(raw)
+        var maxCols = 40
+        for line in plain.split(separator: "\n", omittingEmptySubsequences: false) {
+            var cols = 0
+            for scalar in line.unicodeScalars {
+                cols += scalar.value > 0x2E7F ? 2 : 1
+            }
+            if cols > maxCols { maxCols = cols }
+        }
+        return CGFloat(maxCols)
+    }
+
+    private var computedFontSize: CGFloat {
+        guard fitWidth else { return 11.5 }
+        let usable = max(boxWidth - 20, 200)
+        return max(6.2, min(11.0, usable / (maxColumns * 0.61)))
+    }
+
+    var body: some View {
+        let attributed = ANSIParser.attributed(raw, fontSize: computedFontSize)
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if fitWidth {
+                    Text(attributed)
+                        .lineSpacing(1.5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Text(attributed)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(10)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(red: 0.09, green: 0.10, blue: 0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(
+                GeometryReader { g in
+                    Color.clear
+                        .onAppear { if g.size.width > 0 { boxWidth = g.size.width } }
+                        .onChange(of: g.size.width) { _, w in if w > 0 { boxWidth = w } }
+                }
+            )
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { fitWidth.toggle() }
+            } label: {
+                Text(fitWidth ? "放大" : "适应")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+        }
+    }
+}
+
+private enum ANSIParser {
+    private static let defaultFG = Color(red: 0.88, green: 0.90, blue: 0.93)
+
+    static func strip(_ input: String) -> String {
+        input.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+    }
+
+    static func attributed(_ input: String, fontSize: CGFloat) -> AttributedString {
+        let cleaned = input.replacingOccurrences(of: "\r", with: "")
+        var result = AttributedString()
+        var fg: Color = defaultFG
+        var bg: Color? = nil
+        var bold = false
+        var italic = false
+        var underline = false
+
+        func appendSegment(_ s: String) {
+            guard !s.isEmpty else { return }
+            var seg = AttributedString(s)
+            var font = Font.system(size: fontSize, weight: bold ? .bold : .regular, design: .monospaced)
+            if italic { font = font.italic() }
+            seg.font = font
+            seg.foregroundColor = fg
+            if let bg { seg.backgroundColor = bg }
+            if underline { seg.underlineStyle = .single }
+            result.append(seg)
+        }
+
+        let ns = cleaned as NSString
+        guard let regex = try? NSRegularExpression(pattern: "\u{1B}\\[([0-9;]*)m") else {
+            appendSegment(cleaned)
+            return result
+        }
+        let matches = regex.matches(in: cleaned, range: NSRange(location: 0, length: ns.length))
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                appendSegment(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)))
+            }
+            let rawCodes = ns.substring(with: m.range(at: 1))
+            let codes = rawCodes.isEmpty ? [0] : rawCodes.split(separator: ";").compactMap { Int($0) }
+            var idx = 0
+            while idx < codes.count {
+                let c = codes[idx]
+                switch c {
+                case 0:
+                    fg = defaultFG; bg = nil; bold = false; italic = false; underline = false
+                case 1: bold = true
+                case 3: italic = true
+                case 4: underline = true
+                case 22: bold = false
+                case 23: italic = false
+                case 24: underline = false
+                case 30...37: fg = ansiColor(c - 30, bright: false)
+                case 39: fg = defaultFG
+                case 40...47: bg = ansiBGColor(c - 40, bright: false)
+                case 49: bg = nil
+                case 90...97: fg = ansiColor(c - 90, bright: true)
+                case 100...107: bg = ansiBGColor(c - 100, bright: true)
+                case 38 where idx + 2 < codes.count && codes[idx + 1] == 5:
+                    fg = color256(codes[idx + 2]); idx += 2
+                case 48 where idx + 2 < codes.count && codes[idx + 1] == 5:
+                    bg = color256(codes[idx + 2]); idx += 2
+                case 38 where idx + 4 < codes.count && codes[idx + 1] == 2:
+                    fg = Color(red: Double(codes[idx + 2]) / 255, green: Double(codes[idx + 3]) / 255, blue: Double(codes[idx + 4]) / 255)
+                    idx += 4
+                case 48 where idx + 4 < codes.count && codes[idx + 1] == 2:
+                    bg = Color(red: Double(codes[idx + 2]) / 255, green: Double(codes[idx + 3]) / 255, blue: Double(codes[idx + 4]) / 255)
+                    idx += 4
+                default: break
+                }
+                idx += 1
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            appendSegment(ns.substring(from: cursor))
+        }
+        return result
+    }
+
+    private static func ansiColor(_ code: Int, bright: Bool) -> Color {
+        switch (code, bright) {
+        case (0, false): return Color(red: 0.12, green: 0.14, blue: 0.16)
+        case (0, true):  return Color(red: 0.50, green: 0.54, blue: 0.60)
+        case (1, _):     return Color(red: 0.94, green: 0.42, blue: 0.42)
+        case (2, _):     return Color(red: 0.46, green: 0.82, blue: 0.46)
+        case (3, _):     return Color(red: 0.94, green: 0.80, blue: 0.36)
+        case (4, _):     return Color(red: 0.42, green: 0.68, blue: 0.96)
+        case (5, _):     return Color(red: 0.82, green: 0.52, blue: 0.92)
+        case (6, _):     return Color(red: 0.36, green: 0.80, blue: 0.88)
+        default:         return Color(red: 0.94, green: 0.96, blue: 0.98)
+        }
+    }
+
+    private static func ansiBGColor(_ code: Int, bright: Bool) -> Color {
+        switch (code, bright) {
+        case (0, _): return Color(red: 0.16, green: 0.18, blue: 0.21)
+        case (1, _): return Color(red: 0.72, green: 0.28, blue: 0.28)
+        case (2, _): return Color(red: 0.36, green: 0.62, blue: 0.28)
+        case (3, _): return Color(red: 0.68, green: 0.56, blue: 0.22)
+        case (4, _): return Color(red: 0.22, green: 0.44, blue: 0.72)
+        case (5, _): return Color(red: 0.56, green: 0.32, blue: 0.66)
+        case (6, _): return Color(red: 0.22, green: 0.58, blue: 0.66)
+        default:     return Color(red: 0.85, green: 0.87, blue: 0.90)
+        }
+    }
+
+    private static func color256(_ n: Int) -> Color {
+        if n < 8 { return ansiColor(n, bright: false) }
+        if n < 16 { return ansiColor(n - 8, bright: true) }
+        if n < 232 {
+            let v = n - 16
+            return Color(red: Double(v / 36) / 5.0, green: Double((v % 36) / 6) / 5.0, blue: Double(v % 6) / 5.0)
+        }
+        let gray = Double((n - 232) * 10 + 8) / 255.0
+        return Color(red: gray, green: gray, blue: gray)
     }
 }
 

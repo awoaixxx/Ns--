@@ -418,3 +418,33 @@ SOFTWARE.
   未登录先打开登录页。回复/楼中楼点赞/鸡腿/点踩同弹窗、
   数量常显（含 0），评论无收藏。沙箱被 Cloudflare 挡，
   真实请求未在沙箱验证，以真机为准。
+
+## 1.1.19 记录
+
+- 按 sry 2026-12-12 发的修改说明文档（Nodeseek_Swiftui.md，
+  基于较早主干、无第三方来源/许可证标注）改两部分。
+  第一部分新增：帖子详情魔法标签页 nsk-magic-tabs
+  （Models 新增 ContentTab 与 ContentBlock.Kind 的
+  .ansiCode/.tabs，Parsing 认容器逐页解析、页内块走同一
+  blocks(from:)，CommonViews 新增 MagicTabsView 胶囊标签
+  切换、页内图片/@/内链同正文）+ ANSI 彩色终端渲染
+  （pre 认 language-ansi/data-ansicode，span
+  data-ansicode="27" 还原为 ESC，ANSITerminalView 暗色
+  终端框 + 适应/放大切换，ANSIParser 转
+  AttributedString）；图片兜底去重递归进标签页，标签内
+  测速图不在正文底部重复。适配差异：文档的 parseBlocks
+  在当前版是 blocks(from:)；文档 clone span 改文本的
+  copy()/wholeText() SwiftSoup 不确定，改逐节点遍历还原
+  原始文本（保留空白对齐、不改原 DOM），普通 code 块
+  同样保留原始空白。
+- 第二部分（首页置顶轮播 + 扁平帖子列表）逐项对照：
+  当前版 1.1.16 信息流轮播（TabView 分页/3 份槽位/
+  4 秒自动/圆点可点可拖/无缝回中）与 1.1.17 白底平铺
+  + 左缩进 16 分割线已与文档等价，未整文件覆盖、无
+  新增改动。文档 settings.compact 处当前版已是布局
+  大小滑杆联动（行高/头像/间距），不加回紧凑开关；
+  文档轮播/列表 onAuthorTap 进主页不套，保留 1.1.16
+  更正（列表点头像/名字只进帖子，主页只从帖子内部进）。
+- 沙箱被 Cloudflare 挡，post-1125135-1 真实页面未在
+  沙箱验证；解析逻辑用构造 HTML 片段等价自测（标签
+  配对/ESC 还原/strip 无裸码/图片去重），以真机为准。
