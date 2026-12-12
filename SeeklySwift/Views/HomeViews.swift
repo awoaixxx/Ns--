@@ -68,9 +68,6 @@ struct HomeView: View {
                                 onOpen: { post in
                                     target = .post(post)
                                     local.recordView(post)
-                                },
-                                onAuthorTap: { uid, name in
-                                    target = .user(uid: uid, name: name)
                                 }
                             )
                         }
@@ -83,8 +80,7 @@ struct HomeView: View {
                         }
                         ForEach(vm.posts, id: \.listID) { post in
                             PostRow(post: post, card: true,
-                                    onOpen: { target = .post(post); local.recordView(post) },
-                                    onAuthorTap: { target = .user(uid: $0, name: $1) })
+                                    onOpen: { target = .post(post); local.recordView(post) })
                             .task { await vm.loadMoreIfNeeded(current: post) }
                         }
                         if vm.loading { ProgressView().padding(20) }
@@ -233,7 +229,6 @@ private struct PinnedPostCarousel: View {
     let posts: [PostSummary]
     let autoPlayAllowed: Bool
     var onOpen: (PostSummary) -> Void
-    var onAuthorTap: (Int, String) -> Void
 
     @EnvironmentObject var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -271,8 +266,7 @@ private struct PinnedPostCarousel: View {
             if count == 1, let first = posts.first {
                 PinnedPostRow(
                     post: first,
-                    onOpen: { onOpen(first) },
-                    onAuthorTap: onAuthorTap
+                    onOpen: { onOpen(first) }
                 )
             } else if count > 1 {
                 TabView(selection: $currentSlot) {
@@ -280,8 +274,7 @@ private struct PinnedPostCarousel: View {
                         let post = posts[slot % count]
                         PinnedPostRow(
                             post: post,
-                            onOpen: { onOpen(post) },
-                            onAuthorTap: onAuthorTap
+                            onOpen: { onOpen(post) }
                         )
                         .tag(slot)
                     }
@@ -447,17 +440,9 @@ private struct PinnedPostCarousel: View {
 private struct PinnedPostRow: View {
     let post: PostSummary
     var onOpen: () -> Void
-    var onAuthorTap: (Int, String) -> Void
 
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
-
-    private var authorUID: Int? {
-        if let uid = post.authorUID, uid > 0 { return uid }
-        guard let url = post.avatarURL,
-              let r = url.range(of: "/avatar/") else { return nil }
-        return Int(url[r.upperBound...].prefix { $0.isNumber })
-    }
 
     private var metaRest: String {
         let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -467,14 +452,12 @@ private struct PinnedPostRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
-                AvatarView(
-                    uid: post.authorUID,
-                    pageURL: post.avatarURL,
-                    size: settings.compact ? 38 : 44,
-                    name: post.author
-                )
-            }
+            AvatarView(
+                uid: post.authorUID,
+                pageURL: post.avatarURL,
+                size: settings.compact ? 38 : 44,
+                name: post.author
+            )
             VStack(alignment: .leading, spacing: settings.compact ? 4 : 6) {
                 HStack(alignment: .top, spacing: 6) {
                     if post.locked {
@@ -503,14 +486,11 @@ private struct PinnedPostRow: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
-                        UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
-                            Text(post.author)
-                                .font(settings.font(13))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .padding(.vertical, 2)
-                                .contentShape(Rectangle())
-                        }
+                        Text(post.author)
+                            .font(settings.font(13))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .padding(.vertical, 2)
                     }
                     if !metaRest.isEmpty {
                         Text(metaRest)

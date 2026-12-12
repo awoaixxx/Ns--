@@ -294,28 +294,15 @@ struct PostRow: View {
     var card: Bool = false
     /// 主页主题帖等紧凑场景：框内上下留白和框间隙再收一档。
     var dense: Bool = false
-    /// 点行进详情。行点击用 onTapGesture 而不是外层 Button：
-    /// Button 套 Button 时内层头像/用户名按钮真机被外层吞掉；
-    /// 手势 + 内层 Button 时按钮优先响应，两者不误触。
+    /// 点行进详情，头像/用户名区域也一样只进帖子（sry 2026-12-12
+    /// 更正：不要从帖子外面进入个人主页，主页入口只在帖子内部）。
     var onOpen: (() -> Void)? = nil
-    /// 点头像/用户名进主页，回调给列表根单一目的地。
-    var onAuthorTap: ((Int, String) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
-    /// 作者 uid：数据缺失时从头像 URL /avatar/{uid}.png 提取，
-    /// 再缺就按用户名进主页解析，不点不动。
-    private var authorUID: Int? {
-        if let uid = post.authorUID, uid > 0 { return uid }
-        guard let url = post.avatarURL,
-              let r = url.range(of: "/avatar/") else { return nil }
-        return Int(url[r.upperBound...].prefix { $0.isNumber })
-    }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
-                AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                           size: (settings.compact || dense) ? 38 : 44, name: post.author)
-            }
+            AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                       size: (settings.compact || dense) ? 38 : 44, name: post.author)
             VStack(alignment: .leading, spacing: settings.compact ? 2 : 4) {
                 HStack(spacing: 6) {
                     if post.locked {
@@ -341,11 +328,9 @@ struct PostRow: View {
                 }
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
-                        UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
-                            Text(post.author).font(settings.font(13))
-                                .foregroundColor(.secondary).lineLimit(1)
-                                .padding(.vertical, 2).contentShape(Rectangle())
-                        }
+                        Text(post.author).font(settings.font(13))
+                            .foregroundColor(.secondary).lineLimit(1)
+                            .padding(.vertical, 2)
                     }
                     Text(metaRest).font(settings.font(13)).foregroundColor(.secondary).lineLimit(1)
                     Spacer(minLength: 4)

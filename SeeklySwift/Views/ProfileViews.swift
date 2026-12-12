@@ -784,8 +784,7 @@ struct FavoritesView: View {
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
                     PostRow(post: post,
-                            onOpen: { target = .post(post); local.recordView(post) },
-                            onAuthorTap: { target = .user(uid: $0, name: $1) })
+                            onOpen: { target = .post(post); local.recordView(post) })
                     Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {
@@ -1326,8 +1325,7 @@ struct MyContentListView: View {
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
                     PostRow(post: post,
-                            onOpen: { target = .post(post); local.recordView(post) },
-                            onAuthorTap: { target = .user(uid: $0, name: $1) })
+                            onOpen: { target = .post(post); local.recordView(post) })
                     Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {

@@ -14,8 +14,7 @@ struct HistoryView: View {
                     }
                     ForEach(local.history, id: \.listID) { post in
                         PostRow(post: post, card: true,
-                                onOpen: { target = .post(post) },
-                                onAuthorTap: { target = .user(uid: $0, name: $1) })
+                                onOpen: { target = .post(post) })
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -77,8 +76,7 @@ struct SearchView: View {
                                     .contentShape(Rectangle())
                                     .onTapGesture { target = .post(post); local.recordView(post) }
                                 PostRow(post: post,
-                                        onOpen: { target = .post(post); local.recordView(post) },
-                                        onAuthorTap: { target = .user(uid: $0, name: $1) })
+                                        onOpen: { target = .post(post); local.recordView(post) })
                             }
                             Divider().padding(.leading, 16)
                         }
@@ -104,8 +102,7 @@ struct SearchView: View {
                     if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                     ForEach(results, id: \.listID) { post in
                         PostRow(post: post, card: true,
-                                onOpen: { target = .post(post); local.recordView(post) },
-                                onAuthorTap: { target = .user(uid: $0, name: $1) })
+                                onOpen: { target = .post(post); local.recordView(post) })
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -369,8 +366,7 @@ struct UserProfileView: View {
                     VStack(spacing: 0) {
                         ForEach(posts, id: \.listID) { post in
                             PostRow(post: withAuthor(post), card: true, dense: true,
-                                    onOpen: { selected = post },
-                                    onAuthorTap: { target = .mention(uid: $0, name: $1) })
+                                    onOpen: { selected = post })
                         }
                     }
                 case 2:
