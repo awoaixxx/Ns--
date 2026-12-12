@@ -23,6 +23,15 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build > build.log 2>&1; code=$?; grep -E "error:|warning:.*deprecated" build.log | head -n 80 | while IFS= read -r l; do echo "::error::$l"; done; tail -n 40 build.log; exit $code
+      - name: Publish build log
+        if: always()
+        run: |
+          git config user.name "ci"; git config user.email "ci@users.noreply.github.com"
+          git checkout --orphan log-tmp; git rm -rf --cached . >/dev/null 2>&1 || true
+          mkdir -p out; tail -c 400000 build.log > out/build.log || true
+          git add -f out; git commit -m "log $GITHUB_SHA" || true
+          git push -f origin HEAD:buildlog || true
+          git checkout -f "$GITHUB_SHA" || true
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products -name '*.app' -maxdepth 3 | head -1)
