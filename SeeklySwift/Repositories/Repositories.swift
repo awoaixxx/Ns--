@@ -214,7 +214,7 @@ struct PostRepository {
 
     func currentUser() async throws -> NSUser? {
         let html = try await HTTPClient.shared.getHTML("/")
-        guard let parsed = await Task.detached({ HTMLParse.parseCurrentUser(html) }).value
+        guard let parsed = await Task.detached { HTMLParse.parseCurrentUser(html) }.value
         else { return nil }
         // 首页解析只有用户名/头像（__config__ 偶带 coin），「我的」头部数据
         // （鸡腿/星辰/主题帖/评论/等级/介绍/加入天数）用 getInfo 补齐；
