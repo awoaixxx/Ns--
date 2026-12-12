@@ -394,7 +394,7 @@ struct UserProfileView: View {
                     Button("屏蔽该用户", role: .destructive) {
                         Task {
                             do {
-                                try await ActionRepository().blockMember(name: displayName)
+                                try await PostRepository().blockMember(name: displayName)
                                 showToast("已屏蔽")
                             } catch { showToast("屏蔽失败") }
                         }
