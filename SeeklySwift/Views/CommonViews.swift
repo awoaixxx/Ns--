@@ -354,10 +354,8 @@ struct BlocksView: View {
                     if let link = b.linkURL,
                        let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
                         // 整段链接同样走委托拦截：站内进 app，外链才出浏览器
-                        var a = AttributedString(b.text)
-                        a.link = u
-                        a.foregroundColor = .orange
-                        richView(a, size: 16, color: .orange, lineSpacing: 4)
+                        richView(Self.linkAttr(b.text, u), size: 16,
+                                 color: .orange, lineSpacing: 4)
                     } else {
                         richView(richText(b), size: 16, lineSpacing: 4)
                     }
@@ -438,6 +436,12 @@ struct BlocksView: View {
             return
         }
         UIApplication.shared.open(url)
+    }
+    private static func linkAttr(_ text: String, _ url: URL) -> AttributedString {
+        var a = AttributedString(text)
+        a.link = url
+        a.foregroundColor = .orange
+        return a
     }
     /// 正文富文本：Markdown 渲染后把 @用户名 标橙色并挂主页链接。
     /// uid 优先用解析层从 HTML @链接（/space/{uid}）提取的映射；
