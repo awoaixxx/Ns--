@@ -643,7 +643,7 @@ struct FavoritesView: View {
                 ForEach(posts) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
-                    Divider().padding(.leading, 72)
+                    Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {
                     Text("暂无收藏").foregroundColor(.secondary).padding(30)
@@ -1181,7 +1181,7 @@ struct MyContentListView: View {
                 ForEach(posts) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
-                    Divider().padding(.leading, 72)
+                    Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && !loading && error == nil {
                     Text(tab == "comments" ? "暂无评论" : "暂无主题帖")

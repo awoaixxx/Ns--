@@ -14,7 +14,7 @@ struct HistoryView: View {
                     }
                     ForEach(local.history) { post in
                         Button { selected = post } label: { PostRow(post: post) }.buttonStyle(.plain)
-                        Divider().padding(.leading, 72)
+                        Divider().padding(.leading, 16)
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -77,7 +77,7 @@ struct SearchView: View {
                                     PostRow(post: post)
                                 }
                             }.buttonStyle(.plain)
-                            Divider().padding(.leading, 72)
+                            Divider().padding(.leading, 16)
                         }
                     }
                     if results.isEmpty && !loading {
@@ -102,7 +102,7 @@ struct SearchView: View {
                     ForEach(results) { post in
                         Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                             .buttonStyle(.plain)
-                        Divider().padding(.leading, 72)
+                        Divider().padding(.leading, 16)
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -341,7 +341,7 @@ struct UserProfileView: View {
                 ForEach(posts) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
-                    Divider().padding(.leading, 72)
+                    Divider().padding(.leading, 16)
                 }
                 if posts.isEmpty && error == nil { Text("暂无内容").foregroundColor(.secondary).padding(24) }
             }

@@ -187,16 +187,16 @@ struct RemoteImageView: View {
 // MARK: - Post row (screenshot style)
 struct PostRow: View {
     var post: PostSummary
-    var titleLines: Int = 1
+    var titleLines: Int = 3
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             UserProfileTap(uid: post.authorUID, name: post.author) {
                 AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                           size: settings.compact ? 34 : 40, name: post.author)
+                           size: settings.compact ? 38 : 44, name: post.author)
             }
-            VStack(alignment: .leading, spacing: settings.compact ? 1 : 3) {
+            VStack(alignment: .leading, spacing: settings.compact ? 2 : 4) {
                 HStack(spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -239,7 +239,7 @@ struct PostRow: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, settings.compact ? 5 : 8)
+        .padding(.vertical, settings.compact ? 7 : 10)
         .contentShape(Rectangle())
         .onAppear {
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }

@@ -67,7 +67,7 @@ struct HomeView: View {
                             Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                                 .buttonStyle(.plain)
                                 .task { await vm.loadMoreIfNeeded(current: post) }
-                            Divider().padding(.leading, 72)
+                            Divider().padding(.leading, 16)
                         }
                         if vm.loading { ProgressView().padding(20) }
                         Color.clear.frame(height: 130) // bottom padding, last row not covered
@@ -162,7 +162,7 @@ struct HomeView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 88)
+            .frame(height: 96)
             if vm.pinned.count > 1 {
                 HStack(spacing: 7) {
                     ForEach(vm.pinned.indices, id: \.self) { i in
