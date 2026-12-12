@@ -289,6 +289,14 @@ struct PostDetailView: View {
                     Button { showReply = true } label: {
                         Image(systemName: "photo").foregroundColor(.secondary)
                     }
+                    if replyFocused {
+                        Button { replyFocused = false } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .accessibilityLabel("收起键盘")
+                    }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Color.secondary.opacity(0.1)).cornerRadius(22)

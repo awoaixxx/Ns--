@@ -284,6 +284,16 @@ struct EditorSheet: View {
                             .frame(width: 44, height: 44)
                     }
                     .foregroundColor(.primary)
+                    Button {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil, from: nil, for: nil)
+                    } label: {
+                        Image(systemName: "chevron.down").font(.system(size: 17, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .foregroundColor(.primary)
+                    .accessibilityLabel("收起键盘")
                 }
             }
             .navigationBarHidden(isPostMode)
@@ -368,8 +378,8 @@ struct EditorSheet: View {
     }
     private func chip(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label).font(settings.font(15))
-                .padding(.horizontal, 20).padding(.vertical, 9)
+            Text(label).font(settings.font(13))
+                .padding(.horizontal, 14).padding(.vertical, 5)
                 .background(selected ? Color.primary : Color.secondary.opacity(0.12))
                 .foregroundColor(selected ? Color(.systemBackground) : .secondary)
                 .clipShape(Capsule())
@@ -380,12 +390,12 @@ struct EditorSheet: View {
         VStack(spacing: 0) {
             Divider()
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ForEach(Category.allCases.filter { $0.slug != nil }) { c in
                         chip(c.rawValue, selected: category == c) { category = c }
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+                .padding(.horizontal, 16).padding(.vertical, 6)
             }
         }
     }
@@ -393,15 +403,15 @@ struct EditorSheet: View {
         VStack(spacing: 0) {
             Divider()
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    Text("可见").font(settings.font(15)).foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Text("可见").font(settings.font(13)).foregroundColor(.secondary)
                     chip("公开", selected: rank == 0) { rank = 0 }
                     ForEach(1...6, id: \.self) { lv in
                         chip("Lv\(lv)", selected: rank == lv) { rank = lv }
                     }
                     chip("私密", selected: rank == 255) { rank = 255 }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+                .padding(.horizontal, 16).padding(.vertical, 6)
             }
             Divider()
         }
