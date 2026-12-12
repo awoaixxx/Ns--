@@ -3,33 +3,28 @@ import WebKit
 
 // MARK: - Login web view with auto detection
 //
-// History: 1.0.1 bounced back to 我的 when tapping 邮箱登录 (detection too
-// loose: URL leaving /signIn + any stray cookie faked success). 1.0.2
-// overcorrected: email + verification-code login succeeded on the site
-// but the sheet never closed, because success required leaving every
-// auth-looking URL AND a changed session-cookie set AND a parsed DOM
-// user, twice — code login can finish while the URL still looks like an
-// auth page, or with a session cookie whose value did not change, or on
-// a page whose user card the parser does not recognise.
-//
-// 1.0.3 detection, based on page state instead of URL alone:
-//   - While a login form (visible password / verification-code input) is
-//     on screen, NEVER close. Switching to 邮箱登录 keeps the form
-//     visible, so it cannot bounce back.
-//   - Remember that the form was seen. After it disappears, success is:
-//     a real logged-in user in the DOM (JS probe of the user card /
-//     /space/<uid> link, HTML parser as backup), confirmed on two polls;
-//     OR a changed account-session cookie set verified server-side by
-//     fetching the home page with the new cookies and finding a
-//     logged-in page (covers pages the parser cannot read).
-//   - Landing already logged-in before any form was seen, with unchanged
-//     cookies, is a stale session (add-account): clear it once and show
-//     the real login form instead of closing.
+// Ported from NS Connect (tyrad/nodeseek, MIT)
+// Features/Accounts/AddAccountWebViewController.swift:
+//   - Isolated nonPersistent() data store; only Cloudflare cookies are
+//     injected, never the current account's session, so a stale login
+//     can neither fake success nor be polluted by cancelling.
+//   - Poll every 1s (and on didFinish): when the page is not loading and
+//     is on the NodeSeek host, read the page HTML WITH the captured
+//     window.__config__ appended (NodeSeekPageScripts.
+//     outerHTMLWithCapturedConfig) and parse the account from it
+//     (user card / temp-script / captured config). Logged-in user found
+//     -> extract account-session cookies -> close and sync.
+// Our previous probe read plain outerHTML: after email-code login the
+// site lands on the home list whose mobile header has no user card and
+// no /space/ link, and __config__.user was never captured, so success
+// was never recognised and the sheet stayed open on the logged-in page.
+// Switching to 邮箱登录 cannot bounce back: no logged-in user parses
+// out of a login form page.
 struct LoginWebView: UIViewRepresentable {
     var onSuccess: () -> Void
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = .nonPersistent()
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.customUserAgent = NSConfig.userAgent
         wv.navigationDelegate = context.coordinator
@@ -45,174 +40,86 @@ struct LoginWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var timer: Timer?
         private var done = false
-        private var baseline: Set<String>?      // session-cookie fingerprints pre-load
-        private var confirmUID: Int?
-        private var confirmCount = 0
-        private var didResetStaleSession = false
-        private var sawAuthForm = false
-        private var lastNativeVerify = Date.distantPast
-        private var verifying = false
+        private var checking = false
+
+        // NodeSeekPageScripts.outerHTMLWithCapturedConfig (NS Connect):
+        // plain outerHTML misses window.__config__.user, which is where
+        // the logged-in account lives on the mobile home page.
+        private static let capturedConfigScript = """
+        (() => {
+          const html = document.documentElement.outerHTML;
+          try {
+            if (!window.__config__) { return html; }
+            const json = JSON.stringify(window.__config__).replace(/</g, '\\u003c');
+            return html + '\\n<script id="nodeseek-captured-config" type="application/json">' + json + '</' + 'script>';
+          } catch (error) { return html; }
+        })()
+        """
 
         func begin(onSuccess: @escaping () -> Void) {
             Task { @MainActor in
-                // Capture baseline BEFORE loading, so cookies that were
-                // already sitting in the web view can't fake a login.
-                let cookies = await WebCookieSync.pullFromWebView()
-                baseline = Self.fingerprints(cookies)
                 guard let wv = webView, !done else { return }
+                // Inject only Cloudflare cookies from the shared store.
+                let store = wv.configuration.websiteDataStore.httpCookieStore
+                for c in await WebCookieSync.pullFromWebView()
+                where NSCookieClass.isCloudflare(name: c.name) {
+                    await store.setCookie(c)
+                }
+                guard !done else { return }
                 wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
                 timer?.invalidate()
-                timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+                timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                     guard let self, !self.done, let wv = self.webView else { return }
-                    Task { @MainActor in await self.check(wv, onSuccess: onSuccess) }
+                    Task { @MainActor in await self.checkLoginStatus(wv, onSuccess: onSuccess) }
                 }
             }
         }
         func stop() { timer?.invalidate(); timer = nil }
 
-        private static func fingerprints(_ cookies: [HTTPCookie]) -> Set<String> {
-            Set(cookies.filter { NSCookieClass.isAccountSession($0) }
-                .map { "\($0.name)|\($0.domain)|\($0.path)|\($0.value)" })
-        }
-        private static func isAuthPage(_ url: URL) -> Bool {
-            let p = (url.path + "?" + (url.query ?? "")).lowercased()
-            return ["signin", "sign-in", "login", "log-in", "register", "signup",
-                    "sign-up", "oauth", "verify", "captcha",
-                    "password", "forgot", "reset"].contains { p.contains($0) }
-        }
-
-        /// Lightweight page probe: is a login form visible, and does the
-        /// page header/user card show a logged-in user?
-        private struct Probe { var formVisible = false; var user: NSUser? }
-        @MainActor private func probe(_ wv: WKWebView) async -> Probe {
-            let js = """
-            (() => {
-              const vis = el => !!el && el.offsetParent !== null &&
-                getComputedStyle(el).visibility !== 'hidden';
-              const inputs = [...document.querySelectorAll('input')].filter(vis);
-              const form = inputs.some(i => {
-                const t = (i.type || '').toLowerCase();
-                const hint = ((i.placeholder || '') + ' ' + (i.name || '') + ' ' +
-                              (i.id || '') + ' ' + (i.autocomplete || '')).toLowerCase();
-                return t === 'password' || hint.includes('验证码') ||
-                       hint.includes('code') || hint.includes('otp');
-              });
-              let uid = 0, name = '';
-              const scope = document.querySelector(
-                '#nsk-right-panel-container, .usercard-me, .user-card, header, nav') || document;
-              for (const a of scope.querySelectorAll('a[href*="/space/"]')) {
-                const m = (a.getAttribute('href') || '').match(/\\/space\\/(\\d+)/);
-                if (m) { uid = parseInt(m[1]); name = (a.textContent || '').trim(); break; }
-              }
-              return { form: form, uid: uid, name: name };
-            })()
-            """
-            var out = Probe()
-            if let dict = (try? await wv.evaluateJavaScript(js)) as? [String: Any] {
-                out.formVisible = (dict["form"] as? Bool) ?? false
-                let uid = (dict["uid"] as? NSNumber)?.intValue ?? 0
-                let name = (dict["name"] as? String) ?? ""
-                if uid > 0 {
-                    out.user = NSUser(uid: uid, name: name.isEmpty ? "用户\(uid)" : name,
-                                      avatarURL: "/avatar/\(uid).png")
-                }
-            }
-            return out
+        @MainActor private func checkLoginStatus(_ wv: WKWebView,
+                                                 onSuccess: @escaping () -> Void) async {
+            guard !done, !checking, !wv.isLoading,
+                  let url = wv.url, url.scheme == "https",
+                  let host = url.host, NSConfig.isNodeSeekDomain(host) else { return }
+            checking = true
+            defer { checking = false }
+            guard let html = (try? await wv.evaluateJavaScript(Self.capturedConfigScript)) as? String,
+                  !html.isEmpty,
+                  let user = HTMLParse.parseCurrentUser(html) else { return }
+            let cookies = await wv.configuration.websiteDataStore.httpCookieStore.allCookies()
+                .filter { NSConfig.isNodeSeekDomain($0.domain) }
+            guard cookies.contains(where: { NSCookieClass.isAccountSession($0) }) else { return }
+            await finish(cookies: cookies, user: user, onSuccess: onSuccess)
         }
 
-        @MainActor private func check(_ wv: WKWebView, onSuccess: @escaping () -> Void) async {
-            guard !done, !verifying, let baseline else { return }
-            guard let url = wv.url, let host = url.host,
-                  NSConfig.isNodeSeekDomain(host) else {
-                confirmUID = nil; confirmCount = 0; return
-            }
-            let page = await probe(wv)
-            if page.formVisible {
-                // Login form on screen (password or code): never close.
-                // Switching login method lands here, so no bounce-back.
-                sawAuthForm = true
-                confirmUID = nil; confirmCount = 0
-                return
-            }
-            let cookies = await WebCookieSync.pullFromWebView()
-            let now = Self.fingerprints(cookies)
-            let sessionChanged = !now.isEmpty && now != baseline
-
-            var domUser = page.user
-            if domUser == nil, !Self.isAuthPage(url),
-               let html = (try? await wv.evaluateJavaScript("document.documentElement.outerHTML")) as? String,
-               !HTTPClient.isCloudflare(html, status: 403) {
-                domUser = HTMLParse.parseCurrentUser(html)
-            }
-
-            if let user = domUser {
-                if !sawAuthForm && !sessionChanged {
-                    // Already logged in before any form appeared, cookies
-                    // untouched: stale session (add-account). Clear once
-                    // and show the real login form instead of closing.
-                    confirmUID = nil; confirmCount = 0
-                    if !didResetStaleSession {
-                        didResetStaleSession = true
-                        await WebCookieSync.pushToWebView([])
-                        self.baseline = []
-                        wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
-                    }
-                    return
-                }
-                // Form was seen and is gone, or the session cookie really
-                // changed, and the page shows a logged-in user. This also
-                // fires when code login finishes on an auth-looking URL.
-                if confirmUID == user.uid { confirmCount += 1 } else {
-                    confirmUID = user.uid; confirmCount = 1
-                }
-                if confirmCount >= 2 {
-                    await finish(cookies: cookies, user: user, onSuccess: onSuccess)
-                }
-                return
-            }
-
-            confirmUID = nil; confirmCount = 0
-            // No readable user card, but the form disappeared and the
-            // session cookie changed: verify server-side with the new
-            // cookies (throttled), close only on a logged-in home page.
-            guard sawAuthForm, sessionChanged,
-                  Date().timeIntervalSince(lastNativeVerify) > 3 else { return }
-            lastNativeVerify = Date()
-            verifying = true
-            defer { verifying = false }
-            SessionStore.shared.mergeCookies(cookies)
-            if let html = try? await HTTPClient.shared.getHTML("/"),
-               HTMLParse.isLoggedInPage(html) {
-                await finish(cookies: cookies,
-                             user: HTMLParse.parseCurrentUser(html),
-                             onSuccess: onSuccess)
-            }
-        }
-
-        @MainActor private func finish(cookies: [HTTPCookie], user: NSUser?,
+        @MainActor private func finish(cookies: [HTTPCookie], user: NSUser,
                                        onSuccess: @escaping () -> Void) async {
             guard !done else { return }
             done = true; stop()
-            SessionStore.shared.mergeCookies(cookies)
+            SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)",
+                                             name: user.name, uid: user.uid)
             if let fresh = try? await PostRepository().currentUser() {
                 SessionStore.shared.setCurrentUser(fresh)
-                SessionStore.shared.mergeCookies(cookies, accountID: "\(fresh.uid)", name: fresh.name, uid: fresh.uid)
-            } else if let user {
+            } else {
                 SessionStore.shared.setCurrentUser(user)
-                SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)", name: user.name, uid: user.uid)
             }
             SessionStore.shared.sessionExpired = false
+            // Keep the shared web view in sync for hidden-page fallback.
+            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
             onSuccess()
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // Poll timer covers this too; didFinish just makes it snappier.
         }
     }
 }
 
 struct LoginSheet: View {
     @Environment(\.dismiss) var dismiss
-    @State private var succeeded = false
     var body: some View {
         NavigationStack {
-            LoginWebView { succeeded = true; dismiss() }
+            LoginWebView { dismiss() }
                 .navigationTitle("登录 NodeSeek").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() } } }
@@ -221,14 +128,6 @@ struct LoginSheet: View {
                         .font(.footnote).foregroundColor(.secondary)
                         .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
                 }
-        }
-        .onDisappear {
-            // Cancelled (or swiped away) without logging in: put the current
-            // account's cookies back into the web view in case the stale-
-            // session reset above cleared them. Keychain session untouched.
-            if !succeeded {
-                Task { await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies) }
-            }
         }
     }
 }

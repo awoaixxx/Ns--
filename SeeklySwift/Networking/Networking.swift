@@ -399,7 +399,7 @@ actor ImageLoader {
         let file = diskDir.appendingPathComponent(
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file) {
-            if Self.isImageData(data), let img = Self.downsample(data, maxPixel: maxPixel),
+            if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel),
                img.size.width >= 8 {
                 memory[key] = img; return img
             }
@@ -407,9 +407,12 @@ actor ImageLoader {
         }
         for url in candidates {
             if let data = await fetchImageData(url),
-               let img = Self.downsample(data, maxPixel: maxPixel), img.size.width >= 8 {
+               let img = await Self.decode(data, maxPixel: maxPixel), img.size.width >= 8 {
                 try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
-                try? data.write(to: file, options: .atomic)
+                // SVG default avatars are cached as rendered PNG so a
+                // relaunch shows them instantly without re-rendering.
+                let toCache = Self.isSVG(data) ? (img.pngData() ?? data) : data
+                try? toCache.write(to: file, options: .atomic)
                 memory[key] = img
                 return img
             }
@@ -454,7 +457,24 @@ actor ImageLoader {
         if b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46,
            b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 { return true }      // WebP
         if b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 { return true }        // AVIF/HEIF (ftyp)
-        return false
+        return isSVG(data)
+    }
+
+    /// NodeSeek default avatars are SVG served as /avatar/{uid}.png
+    /// (extension lies). The old magic-bytes check rejected them, so
+    /// default-avatar users (e.g. the 公测 pinned posts) showed blank.
+    /// Detection per NS Connect SVGContentInspector: <svg in the prefix.
+    static func isSVG(_ data: Data) -> Bool {
+        guard let prefix = String(data: data.prefix(512), encoding: .utf8) else { return false }
+        let low = prefix.lowercased()
+        return low.contains("<svg") || (low.contains("<?xml") && low.contains("svg"))
+    }
+
+    static func decode(_ data: Data, maxPixel: CGFloat) async -> UIImage? {
+        if isSVG(data) {
+            return await SVGAvatarRenderer.render(data, side: max(256, maxPixel))
+        }
+        return downsample(data, maxPixel: maxPixel)
     }
 
     func image(url: String, maxPixel: CGFloat = 160) async -> UIImage? {
@@ -471,7 +491,7 @@ actor ImageLoader {
     private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
         let file = diskDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file) {
-            if Self.isImageData(data), let img = Self.downsample(data, maxPixel: maxPixel) {
+            if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel) {
                 memory[key] = img; return img
             }
             try? FileManager.default.removeItem(at: file)
@@ -493,7 +513,7 @@ actor ImageLoader {
             }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                (resp as? HTTPURLResponse)?.statusCode == 200, Self.isImageData(data),
-               let img = Self.downsample(data, maxPixel: maxPixel) {
+               let img = await Self.decode(data, maxPixel: maxPixel) {
                 try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
                 try? data.write(to: file, options: .atomic)
                 memory[key] = img
@@ -538,4 +558,72 @@ func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
         }
     }
     return out
+}
+
+
+// MARK: - SVG avatar rendering (default avatars are SVG-as-.png)
+// NS Connect renders these with SVGKit; we render with an offscreen
+// WKWebView snapshot instead (no extra dependency) and cache the PNG.
+@MainActor
+final class SVGAvatarRenderer: NSObject, WKNavigationDelegate {
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<UIImage?, Never>?
+    private var finished = false
+
+    static func render(_ data: Data, side: CGFloat) async -> UIImage? {
+        let renderer = SVGAvatarRenderer()
+        return await renderer.render(data, side: side)
+    }
+
+    private func render(_ data: Data, side: CGFloat) async -> UIImage? {
+        let px = min(512, max(128, side))
+        let b64 = data.base64EncodedString()
+        let html = """
+        <html><head><meta name="viewport" content="width=\(Int(px)),initial-scale=1"></head>
+        <body style="margin:0;padding:0;background:transparent">
+        <img src="data:image/svg+xml;base64,\(b64)" width="\(Int(px))" height="\(Int(px))" style="display:block">
+        </body></html>
+        """
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: px, height: px))
+            wv.isOpaque = false
+            wv.backgroundColor = .clear
+            wv.scrollView.isScrollEnabled = false
+            wv.navigationDelegate = self
+            webView = wv
+            wv.loadHTMLString(html, baseURL: nil)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                self.finish(nil)
+            }
+        }
+    }
+
+    private func finish(_ image: UIImage?) {
+        guard !finished else { return }
+        finished = true
+        continuation?.resume(returning: image)
+        continuation = nil
+        webView?.navigationDelegate = nil
+        webView = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // One beat for the SVG img to paint before snapshotting.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, let wv = self.webView else { return }
+            let config = WKSnapshotConfiguration()
+            config.rect = wv.bounds
+            wv.takeSnapshot(with: config) { [weak self] image, _ in
+                Task { @MainActor in self?.finish(image) }
+            }
+        }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(nil)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(nil)
+    }
 }

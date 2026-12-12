@@ -13,60 +13,71 @@ import SwiftUI
 // preference probe overlaid on the whole content stack (never lazy-
 // destroyed) as the iOS 17 fallback.
 
+// Ported from zhihu-minus-minus (huamurui/zhihu-minus-minus, GPL-3.0)
+// src/hooks/useCollapsibleChromeScroll.ts + its use in src/app/(tabs)/index.tsx:
+// top and bottom bars have SEPARATE offsets (topOffset / bottomOffset),
+// each accumulated from the same scroll delta and clamped to its own hide
+// distance (top: safe-area top + TOP_NAV_HEIGHT 50; bottom: safe-area
+// bottom + BOTTOM_NAV_HEIGHT 64). lastScrollY is always updated to the
+// newest position, so scrolling further while fully hidden stores no
+// extra distance and reversing direction brings the bars back on the
+// first frame. At the very top both offsets reset to 0. The top bar is
+// translated up by topOffset with opacity = 1 - topOffset/hideDistance;
+// the bottom bar in the original slides down by bottomOffset — here the
+// same bottomOffset drives our shrink-to-small-capsule instead.
+// No shared-progress value drives both bars anymore. See NOTICE.md.
 @MainActor
 final class ScrollChromeController: ObservableObject {
-    /// 0 = fully expanded, 1 = top bar hidden + bottom bar shrunk to the
-    /// small capsule. One shared progress drives BOTH bars so they move
-    /// together, frame by frame, following the scroll (the linked effect
-    /// in zhihu-minus-minus: the same scroll delta accumulates into the
-    /// top and bottom offsets, clamped, and reversing direction starts
-    /// bringing them back on the very first frame — no threshold to
-    /// re-cross, no extra accumulated distance while fully hidden).
-    /// Only the interaction idea is borrowed; no code (that project is
-    /// GPL-3.0, see NOTICE.md).
-    @Published var progress: CGFloat = 0
-    var hidden: Bool { progress > 0.98 }
+    @Published var topOffset: CGFloat = 0
+    @Published var bottomOffset: CGFloat = 0
     var keyboardUp = false
 
-    /// Scroll distance (pt) for a full collapse / expand cycle.
-    private let distance: CGFloat = 84
-    private var lastOffset: [String: CGFloat] = [:]
+    // insets.top (~59) + TOP_NAV_HEIGHT (50); insets.bottom (~34) + BOTTOM_NAV_HEIGHT (64)
+    let topHideDistance: CGFloat = 109
+    let bottomHideDistance: CGFloat = 98
+    var bottomProgress: CGFloat { min(1, max(0, bottomOffset / bottomHideDistance)) }
+    var topVisibility: CGFloat { min(1, max(0, 1 - topOffset / topHideDistance)) }
+
+    private var lastScrollY: [String: CGFloat] = [:]
     private var suppressUntil = Date.distantPast
 
     /// offsetY: 0 at top, grows as the user scrolls down (content moves up).
     func handle(id: String, offsetY: CGFloat) {
-        let last = lastOffset[id] ?? offsetY
-        lastOffset[id] = offsetY
-        if keyboardUp { return }
-        if offsetY <= 0 {            // top / pull-refresh: fully expanded
-            if progress != 0 { progress = 0 }
+        let currentY = offsetY
+        if keyboardUp {
+            lastScrollY[id] = currentY
             return
         }
-        if Date() < suppressUntil { return }
-        let delta = offsetY - last
-        guard delta != 0 else { return }
-        // Same delta for top and bottom via the shared progress; clamped
-        // so scrolling further while collapsed stores no extra distance —
-        // scrolling up expands immediately, tap is not required.
-        let next = min(1, max(0, progress + delta / distance))
-        if next != progress { progress = next }
+        if currentY <= 0 {
+            topOffset = 0
+            bottomOffset = 0
+            lastScrollY[id] = currentY
+            return
+        }
+        if Date() >= suppressUntil, let last = lastScrollY[id] {
+            let delta = currentY - last
+            topOffset = min(topHideDistance, max(0, topOffset + delta))
+            bottomOffset = min(bottomHideDistance, max(0, bottomOffset + delta))
+        }
+        // Always take the newest position as the next frame's baseline:
+        // fully hidden + more scrolling accumulates nothing extra, and
+        // scrolling back up starts restoring on the first frame.
+        lastScrollY[id] = currentY
     }
 
+    /// showChrome() in the original: both offsets back to 0.
     func expand(suppressShrink: Bool = false) {
         if suppressShrink { suppressUntil = Date().addingTimeInterval(1.2) }
-        guard progress != 0 else { return }
+        guard topOffset != 0 || bottomOffset != 0 else { return }
         withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
-            progress = 0
+            topOffset = 0
+            bottomOffset = 0
         }
     }
 
     func reset() {
-        lastOffset.removeAll()
-        if progress != 0 {
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
-                progress = 0
-            }
-        }
+        lastScrollY.removeAll()
+        expand()
     }
 }
 

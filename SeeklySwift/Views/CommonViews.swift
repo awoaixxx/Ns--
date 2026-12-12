@@ -42,15 +42,27 @@ struct AvatarView: View {
     @State private var loadedKey = ""
     @State private var retryTick = 0
     private var identity: String { "\(uid ?? 0)|\(pageURL ?? "")" }
+    private var defaultColor: Color {
+        let palette: [Color] = [.orange, .blue, .green, .purple, .pink, .teal, .indigo, .brown]
+        let seed = uid ?? name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return palette[abs(seed) % palette.count]
+    }
     var body: some View {
         Group {
             if let image, loadedKey == identity {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
+                // Locally generated default avatar (deterministic colour
+                // from uid/name + silhouette) while loading / on failure —
+                // never a blank circle.
                 ZStack {
-                    Circle().fill(Color.orange.opacity(0.18))
-                    Text(String(name.prefix(1)).uppercased())
-                        .font(.system(size: size * 0.42, weight: .semibold)).foregroundColor(.orange)
+                    Circle().fill(LinearGradient(
+                        colors: [defaultColor, defaultColor.opacity(0.65)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Image(systemName: "person.fill")
+                        .font(.system(size: size * 0.52))
+                        .foregroundColor(.white.opacity(0.92))
+                        .offset(y: size * 0.06)
                 }
             }
         }

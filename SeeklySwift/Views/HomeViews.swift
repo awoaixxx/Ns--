@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 final class HomeViewModel: ObservableObject {
     @Published var posts: [PostSummary] = []
+    @Published var pinned: [PostSummary] = []
     @Published var loading = false
     @Published var error: String?
     @Published var category: Category = .all
@@ -16,8 +17,9 @@ final class HomeViewModel: ObservableObject {
         if reset { page = 1; ended = false }
         loading = true; defer { loading = false }
         do {
-            let list = try await repo.list(category: category, sort: sort, page: page)
-            if reset { posts = list } else {
+            let result = try await repo.homeList(category: category, sort: sort, page: page)
+            let list = result.posts
+            if reset { posts = list; pinned = result.pinned } else {
                 let ids = Set(posts.map { $0.id })
                 posts += list.filter { !ids.contains($0.id) }
             }
@@ -41,6 +43,7 @@ struct HomeView: View {
     @State private var selected: PostSummary?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
+    @State private var pinnedIndex = 0
 
     var body: some View {
         NavigationStack {
@@ -48,6 +51,7 @@ struct HomeView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         Color.clear.frame(height: 64)
+                        if !vm.pinned.isEmpty { pinnedCarousel }
                         if let e = vm.error, vm.posts.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundColor(.secondary)
@@ -118,8 +122,7 @@ struct HomeView: View {
                 }
                 .foregroundColor(.primary)
                 .padding(.trailing, 16)
-                .padding(.bottom, 104 - 20 * chrome.progress)
-                .animation(.spring(response: 0.5, dampingFraction: 0.9), value: chrome.progress)
+                .padding(.bottom, 104 - 20 * chrome.bottomProgress)
             }
             .overlay(alignment: .top) { categoryBar }
             .navigationBarHidden(true)
@@ -135,6 +138,62 @@ struct HomeView: View {
                 if vm.posts.isEmpty { await vm.load() }
             }
         }
+    }
+
+    /// 置顶帖横滑卡片区（分页圆点），点卡片进详情。
+    private var pinnedCarousel: some View {
+        TabView(selection: $pinnedIndex) {
+            ForEach(Array(vm.pinned.enumerated()), id: \.element.id) { idx, post in
+                Button { selected = post; local.recordView(post) } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                                   size: 44, name: post.author)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 11)).foregroundColor(settings.accent)
+                                Text("置顶").font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(settings.accent)
+                                if !post.category.isEmpty {
+                                    Text(post.category).font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            Text(post.title)
+                                .font(settings.font(16, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(2).multilineTextAlignment(.leading)
+                            HStack(spacing: 10) {
+                                if !post.author.isEmpty {
+                                    Text(post.author).font(settings.font(12.5))
+                                        .foregroundColor(.secondary).lineLimit(1)
+                                }
+                                if post.views > 0 {
+                                    Label(formatCount(post.views), systemImage: "eye")
+                                        .font(settings.font(12.5)).foregroundColor(.secondary)
+                                }
+                                if post.comments > 0 {
+                                    Label("\(post.comments)", systemImage: "bubble.right")
+                                        .font(settings.font(12.5)).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.07))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 22)
+                }
+                .buttonStyle(.plain)
+                .tag(idx)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .always))
+        .frame(height: 138)
+        .onChange(of: vm.pinned.count) { _, _ in pinnedIndex = 0 }
     }
 
     private var categoryBar: some View {
@@ -161,13 +220,12 @@ struct HomeView: View {
             .glassCapsule(radius: 26)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        // Same shared progress as the bottom bar: gradually slides up and
-        // fades as you scroll down, gradually returns scrolling up.
-        .offset(y: -90 * chrome.progress)
-        .opacity(max(0, 1 - chrome.progress * 1.15))
-        .scaleEffect(1 - 0.04 * chrome.progress, anchor: .top)
-        .allowsHitTesting(chrome.progress < 0.5)
-        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: chrome.progress)
+        // zhihu-minus-minus topNavAnimStyle: translateY = -topOffset,
+        // opacity = 1 - topOffset/hideDistance, no touch once hidden.
+        // Direct follow, no spring: the offset itself is scroll-driven.
+        .offset(y: -chrome.topOffset)
+        .opacity(chrome.topVisibility)
+        .allowsHitTesting(chrome.topVisibility > 0)
     }
 
 }

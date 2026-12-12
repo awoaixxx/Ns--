@@ -459,10 +459,13 @@ enum HTMLParse {
                               avatarURL: avatarSrc(in: card))
             }
         }
-        // 2) temp-script 配置 user{member_id,member_name,rank,avatar}
-        if let root = configRoot(doc), let user = root["user"] as? [String: Any],
-           let uid = cfgInt(user, ["member_id", "uid", "id"]),
-           let name = cfgStr(user, ["member_name", "name", "username"]) {
+        // 2) temp-script / captured __config__ user{member_id,member_name,rank,avatar}
+        //    (keys widened per NS Connect parseAccountFromConfiguration)
+        if let root = configRoot(doc),
+           let user = (["user", "currentUser", "current_user", "member"]
+               .compactMap { root[$0] as? [String: Any] }.first ?? root) as [String: Any]?,
+           let uid = cfgInt(user, ["member_id", "memberID", "uid", "id"]), uid > 0,
+           let name = cfgStr(user, ["member_name", "memberName", "name", "username"]) {
             return NSUser(uid: uid, name: name,
                           avatarURL: cfgStr(user, ["avatar"]) ?? "/avatar/\(uid).png",
                           level: cfgInt(user, ["rank"]),
@@ -479,6 +482,33 @@ enum HTMLParse {
             && !html.contains("usercard-me") && !html.contains("user-card")
         if guest { return false }
         return html.contains("usercard-me")
+    }
+
+    /// 首页轮播/置顶：__config__.rotateTopics（官网轮播帖）+ 列表置顶帖合并，
+    /// 轮播在前、去重。rotateTopics 字段形态按站点配置推定并做多键兜底。
+    static func parseRotateTopics(_ html: String) -> [PostSummary] {
+        guard let doc = try? SwiftSoup.parse(html), let root = configRoot(doc) else { return [] }
+        let raw = (root["rotateTopics"] as? [[String: Any]])
+            ?? (root["rotate_topics"] as? [[String: Any]]) ?? []
+        var seen = Set<Int>(); var out: [PostSummary] = []
+        for item in raw {
+            let post = (item["post"] as? [String: Any]) ?? item
+            guard let pid = cfgInt(post, ["post_id", "postId", "id", "topic_id", "topicId"]),
+                  pid > 0, !seen.contains(pid),
+                  let title = cfgStr(post, ["title", "post_title", "subject"]) else { continue }
+            seen.insert(pid)
+            let uid = cfgInt(post, ["author_id", "authorId", "member_id", "uid", "poster_id"])
+            out.append(PostSummary(
+                id: pid, title: title,
+                author: cfgStr(post, ["author", "author_name", "member_name", "username", "poster"]) ?? "",
+                authorUID: uid,
+                avatarURL: cfgStr(post, ["avatar", "author_avatar"]) ?? uid.map { "/avatar/\($0).png" },
+                level: nil, timeText: "", category: cfgStr(post, ["category", "category_name", "node"]) ?? "",
+                views: cfgInt(post, ["views", "view_count", "nView"]) ?? 0,
+                comments: cfgInt(post, ["comments", "comment_count", "nComment", "reply_count"]) ?? 0,
+                pinned: true))
+        }
+        return out
     }
 
     static func parseUserPage(_ html: String, uid: Int) -> NSUser {

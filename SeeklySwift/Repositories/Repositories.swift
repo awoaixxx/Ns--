@@ -60,6 +60,31 @@ struct PostRepository {
         return await Task.detached(priority: .userInitiated) { HTMLParse.parsePostList(html) }.value
     }
 
+    /// Home first page: pinned carousel (rotateTopics + pinned rows,
+    /// carousel first, deduped) split out from the normal list.
+    func homeList(category: Category, sort: SortMode, page: Int) async throws
+        -> (pinned: [PostSummary], posts: [PostSummary]) {
+        let p = max(1, page)
+        let path: String
+        switch category {
+        case .all: path = "/page-\(p)"
+        case .recommend: path = "/award/page-\(p)"
+        default:
+            let slug = category.slug ?? "daily"
+            path = p > 1 ? "/categories/\(slug)/page-\(p)" : "/categories/\(slug)"
+        }
+        let html = try await HTTPClient.shared.getHTML("\(path)?sortBy=\(sort.query)")
+        return await Task.detached(priority: .userInitiated) {
+            let posts = HTMLParse.parsePostList(html)
+            guard p == 1 else { return ([], posts) }
+            var pinned = HTMLParse.parseRotateTopics(html)
+            let seen = Set(pinned.map { $0.id })
+            pinned += posts.filter { $0.pinned && !seen.contains($0.id) }
+            let pinnedIDs = Set(pinned.map { $0.id })
+            return (pinned, posts.filter { !pinnedIDs.contains($0.id) })
+        }.value
+    }
+
     func detail(id: Int, page: Int) async throws -> PostDetail {
         let html = try await HTTPClient.shared.getHTML("/post-\(id)-\(max(1, page))")
         guard let d = await Task.detached(priority: .userInitiated, operation: {

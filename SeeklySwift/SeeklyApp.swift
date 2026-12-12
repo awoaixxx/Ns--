@@ -70,10 +70,10 @@ struct RootView: View {
         }
     }
 
-    /// Shared collapse progress (0 expanded … 1 small capsule). Driven
-    /// directly by scroll deltas in ScrollChromeController, same value
-    /// the top category bar uses — top and bottom move together.
-    private var chromeProgress: CGFloat { keyboardUp ? 0 : chrome.progress }
+    /// Bottom shrink amount from the bottom bar's own offset
+    /// (zhihu-minus-minus bottomOffset / bottomHideDistance), separate
+    /// from the top bar's offset — no shared progress.
+    private var chromeProgress: CGFloat { keyboardUp ? 0 : chrome.bottomProgress }
 
     private func tabBar(fullWidth: CGFloat) -> some View {
         let p: CGFloat = chromeProgress
@@ -96,7 +96,6 @@ struct RootView: View {
         .frame(width: width, height: height)
         .glassCapsule(radius: 34 - 8 * p)
         .clipped()
-        .animation(.spring(response: 0.5, dampingFraction: 0.9), value: p)
     }
 
     private func tabRow(p: CGFloat, height: CGFloat) -> some View {
