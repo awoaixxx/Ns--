@@ -12,9 +12,9 @@ struct HistoryView: View {
                     if local.history.isEmpty {
                         Text("暂无浏览历史").foregroundColor(.secondary).padding(40)
                     }
-                    ForEach(local.history) { post in
-                        Button { selected = post } label: { PostRow(post: post) }.buttonStyle(.plain)
-                        Divider().padding(.leading, 16)
+                    ForEach(local.history, id: \.listID) { post in
+                        Button { selected = post } label: { PostRow(post: post, card: true) }
+                            .buttonStyle(.plain)
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -99,10 +99,11 @@ struct SearchView: View {
                     }
                     if loading { ProgressView().padding(20) }
                     if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                    ForEach(results) { post in
-                        Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
-                            .buttonStyle(.plain)
-                        Divider().padding(.leading, 16)
+                    ForEach(results, id: \.listID) { post in
+                        Button { selected = post; local.recordView(post) } label: {
+                            PostRow(post: post, card: true)
+                        }
+                        .buttonStyle(.plain)
                     }
                     Color.clear.frame(height: 110)
                 }

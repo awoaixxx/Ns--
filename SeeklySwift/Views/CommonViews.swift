@@ -188,6 +188,8 @@ struct RemoteImageView: View {
 struct PostRow: View {
     var post: PostSummary
     var titleLines: Int = 3
+    /// 分块式：每条帖子一个圆角小框（浅灰底+灰色框线），页面白底。
+    var card: Bool = false
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     var body: some View {
@@ -238,8 +240,18 @@ struct PostRow: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, card ? 14 : 16)
         .padding(.vertical, settings.compact ? 7 : 10)
+        .background(card ? Color.secondary.opacity(0.06) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: card ? 16 : 0))
+        .overlay {
+            if card {
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+            }
+        }
+        .padding(.horizontal, card ? 12 : 0)
+        .padding(.vertical, card ? 5 : 0)
         .contentShape(Rectangle())
         .onAppear {
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }

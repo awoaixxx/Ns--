@@ -67,10 +67,11 @@ struct HomeView: View {
                             }.padding(30)
                         }
                         ForEach(vm.posts, id: \.listID) { post in
-                            Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
-                                .buttonStyle(.plain)
-                                .task { await vm.loadMoreIfNeeded(current: post) }
-                            Divider().padding(.leading, 16)
+                            Button { selected = post; local.recordView(post) } label: {
+                                PostRow(post: post, card: true)
+                            }
+                            .buttonStyle(.plain)
+                            .task { await vm.loadMoreIfNeeded(current: post) }
                         }
                         if vm.loading { ProgressView().padding(20) }
                         Color.clear.frame(height: 130) // bottom padding, last row not covered
