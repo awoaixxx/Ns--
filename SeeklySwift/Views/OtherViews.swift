@@ -215,13 +215,6 @@ struct MessagesView: View {
     }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
-        if uid <= 0 {
-            if let resolved = await PostRepository().resolveUID(name: name) {
-                uid = resolved
-            } else {
-                error = "用户主页加载失败"; return
-            }
-        }
         do {
             if tab == 0 { threads = try await MessageRepository().threads() }
             else {
@@ -603,6 +596,13 @@ struct UserProfileView: View {
     }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
+        if uid <= 0 {
+            if let resolved = await PostRepository().resolveUID(name: name) {
+                uid = resolved
+            } else {
+                error = "用户主页加载失败"; return
+            }
+        }
         do {
             let u = try await PostRepository().user(uid: uid)
             user = u; following = u.following
