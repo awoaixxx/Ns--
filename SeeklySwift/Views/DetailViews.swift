@@ -1,0 +1,394 @@
+import SwiftUI
+
+@MainActor
+final class DetailViewModel: ObservableObject {
+    @Published var detail: PostDetail?
+    @Published var loading = false
+    @Published var error: String?
+    @Published var loadedPages = 1
+    let postID: Int
+    init(postID: Int) { self.postID = postID }
+    func load() async {
+        loading = true; defer { loading = false }
+        do {
+            detail = try await PostRepository().detail(id: postID, page: 1)
+            loadedPages = 1; error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+    func loadNextPage() async {
+        guard let d = detail, loadedPages < d.totalPages, !loading else { return }
+        loading = true; defer { loading = false }
+        do {
+            let next = try await PostRepository().detail(id: postID, page: loadedPages + 1)
+            var merged = d
+            let ids = Set(d.comments.map { $0.id })
+            merged.comments += next.comments.filter { !ids.contains($0.id) }
+            merged.totalPages = next.totalPages
+            detail = merged; loadedPages += 1
+        } catch { self.error = error.localizedDescription }
+    }
+    func goPage(_ p: Int) async {
+        loading = true; defer { loading = false }
+        do {
+            detail = try await PostRepository().detail(id: postID, page: p)
+            loadedPages = p
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct PostDetailView: View {
+    var summary: PostSummary
+    @Environment(\.dismiss) var dismiss
+    @EnvironmentObject var settings: AppSettings
+    @StateObject private var vm: DetailViewModel
+    @State private var showShare = false
+    @State private var showReply = false
+    @State private var replyText = ""
+    @State private var sending = false
+    @State private var toast: String?
+    @State private var translated: String?
+    @State private var translating = false
+    @State private var showStickers = false
+    @FocusState private var replyFocused: Bool
+    @EnvironmentObject var local: LocalStore
+
+    init(summary: PostSummary) {
+        self.summary = summary
+        _vm = StateObject(wrappedValue: DetailViewModel(postID: summary.id))
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let d = vm.detail {
+                        content(d)
+                    } else if vm.loading {
+                        ProgressView().frame(maxWidth: .infinity).padding(40)
+                    } else if let e = vm.error {
+                        VStack(spacing: 10) {
+                            Text(e).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
+                            Button("重试") { Task { await vm.load() } }
+                        }.frame(maxWidth: .infinity).padding(30)
+                    }
+                }
+            }
+            .refreshable { await vm.load() }
+            replyBar
+        }
+        .navigationBarHidden(true)
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
+        }
+        .sheet(isPresented: $showReply) {
+            EditorSheet(mode: .reply(postID: summary.id)) { Task { await vm.load() } }
+        }
+        .alert("提示", isPresented: .constant(toast != nil)) {
+            Button("好") { toast = nil }
+        } message: { Text(toast ?? "") }
+        .task { if vm.detail == nil { await vm.load() } }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold))
+                    .frame(width: 44, height: 44)
+            }.glassCapsule(radius: 22)
+            Spacer()
+            if settings.translateEnabled {
+                Button { Task { await translate() } } label: {
+                    if translating { ProgressView() }
+                    else { Image(systemName: "character.bubble").font(.system(size: 16)) }
+                }
+                .frame(width: 44, height: 44).glassCapsule(radius: 22)
+            }
+            HStack(spacing: 18) {
+                Button { showShare = true } label: { Image(systemName: "square.and.arrow.up") }
+                Menu {
+                    Button { showShare = true } label: { Label("分享", systemImage: "square.and.arrow.up") }
+                    Button {
+                        UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
+                        toast = "链接已复制"
+                    } label: { Label("复制链接", systemImage: "link") }
+                    Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
+                } label: { Image(systemName: "ellipsis") }
+            }
+            .font(.system(size: 16, weight: .medium))
+            .padding(.horizontal, 18).frame(height: 44)
+            .glassCapsule(radius: 22)
+        }
+        .foregroundColor(.primary)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.07))
+    }
+
+    @ViewBuilder private func content(_ d: PostDetail) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(d.title.isEmpty ? summary.title : d.title)
+                .font(settings.font(23, weight: .bold)).lineSpacing(3)
+            HStack(spacing: 10) {
+                AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
+                           size: 42, name: d.author)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(d.author.isEmpty ? summary.author : d.author)
+                            .font(settings.font(15, weight: .semibold))
+                        Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(settings.accent.opacity(0.15)).cornerRadius(5)
+                        if let lv = d.level ?? summary.level {
+                            Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                        }
+                    }
+                    Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
+                }
+                Spacer()
+                if let uid = d.authorUID ?? summary.authorUID {
+                    NavigationLink { UserProfileView(uid: uid, name: d.author) } label: {
+                        Text("主页").font(.system(size: 13)).foregroundColor(settings.accent)
+                    }
+                }
+            }
+            if let translated {
+                Text(translated).font(settings.font(16)).lineSpacing(4)
+                    .padding(12).background(settings.accent.opacity(0.07)).cornerRadius(10)
+            } else {
+                BlocksView(blocks: d.blocks)
+            }
+            actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true)
+        }
+        .padding(16)
+
+        Rectangle().fill(Color.secondary.opacity(0.1)).frame(height: 10)
+        HStack {
+            Text("\(d.totalComments) 条回复").font(settings.font(15, weight: .medium)).foregroundColor(.secondary)
+            Spacer()
+            Text("已加载 \(vm.loadedPages)/\(max(d.totalPages, 1)) 页")
+                .font(settings.font(13)).foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        Divider()
+
+        ForEach(d.comments) { c in
+            CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } })
+            Divider().padding(.leading, 16)
+        }
+        if settings.commentMode == "scroll" {
+            if vm.loadedPages < d.totalPages {
+                ProgressView().frame(maxWidth: .infinity).padding(16)
+                    .task { await vm.loadNextPage() }
+            }
+        } else {
+            HStack(spacing: 16) {
+                Button("上一页") { Task { await vm.goPage(max(1, vm.loadedPages - 1)) } }
+                    .disabled(vm.loadedPages <= 1)
+                Text("\(vm.loadedPages)/\(max(d.totalPages, 1))").foregroundColor(.secondary)
+                Button("下一页") { Task { await vm.goPage(min(d.totalPages, vm.loadedPages + 1)) } }
+                    .disabled(vm.loadedPages >= d.totalPages)
+            }
+            .frame(maxWidth: .infinity).padding(16)
+        }
+        Color.clear.frame(height: 20)
+    }
+
+    private func actionRow(postID: Int, likes: Int, chicken: Int, dislikes: Int, showFavorite: Bool) -> some View {
+        HStack {
+            reactButton("hand.thumbsup", likes, kind: "like", postID: postID)
+            Spacer()
+            Button { Task { await react("chicken", postID) } } label: {
+                HStack(spacing: 4) { Text("🍗"); if chicken > 0 { Text("\(chicken)") } }
+            }
+            Spacer()
+            reactButton("hand.thumbsdown", dislikes, kind: "dislike", postID: postID)
+            if showFavorite {
+                Spacer()
+                Button { Task { await react("favorite", postID) } } label: { Image(systemName: "star") }
+            }
+        }
+        .font(settings.font(15)).foregroundColor(.secondary)
+        .padding(.vertical, 4)
+    }
+    private func reactButton(_ icon: String, _ count: Int, kind: String, postID: Int) -> some View {
+        Button { Task { await react(kind, postID) } } label: {
+            HStack(spacing: 4) { Image(systemName: icon); if count > 0 { Text("\(count)") } }
+        }
+    }
+    private func react(_ kind: String, _ postID: Int) async {
+        do { try await ActionRepository().react(postID: postID, kind: kind); toast = "操作成功" }
+        catch { toast = "操作失败：\(error.localizedDescription)" }
+    }
+    private func translate() async {
+        guard let d = vm.detail else { return }
+        translating = true; defer { translating = false }
+        let text = d.blocks.map { $0.text }.filter { !$0.isEmpty }.joined(separator: "\n")
+        do { translated = try await TranslateService().translate(text) }
+        catch { toast = error.localizedDescription }
+    }
+
+    private var replyBar: some View {
+        VStack(spacing: 0) {
+            if showStickers {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
+                    ForEach(local.stickers, id: \.self) { s in
+                        Button(s) { replyText += s }.font(.system(size: 26))
+                    }
+                }.padding(10)
+            }
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField(settings.t("写下你的回复"), text: $replyText, axis: .vertical)
+                        .lineLimit(1...4).focused($replyFocused)
+                        .font(settings.font(15))
+                    Button { showStickers.toggle() } label: {
+                        Image(systemName: "face.smiling").foregroundColor(.secondary)
+                    }
+                    Button { showReply = true } label: {
+                        Image(systemName: "photo").foregroundColor(.secondary)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.secondary.opacity(0.1)).cornerRadius(22)
+                if !replyText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Button(sending ? "…" : settings.t("发送")) { Task { await sendQuick() } }
+                        .font(settings.font(15, weight: .semibold)).foregroundColor(settings.accent)
+                        .disabled(sending)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .background(.ultraThinMaterial)
+    }
+    private func sendQuick() async {
+        sending = true; defer { sending = false }
+        do {
+            try await ActionRepository().reply(postID: summary.id, content: replyText)
+            replyText = ""; replyFocused = false
+            await vm.load()
+        } catch {
+            toast = "发送失败：\(error.localizedDescription)\n内容已保留，可点图片图标用完整编辑器重试"
+        }
+    }
+}
+
+struct CommentRow: View {
+    var comment: CommentItem
+    var postID: Int
+    var onChanged: () -> Void
+    @EnvironmentObject var settings: AppSettings
+    @State private var expanded: Bool
+    @State private var showEdit = false
+    @State private var showReply = false
+    @State private var showShare = false
+    @State private var toast: String?
+    init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void) {
+        self.comment = comment; self.postID = postID; self.onChanged = onChanged
+        _expanded = State(initialValue: AppSettings.shared.autoExpand)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL, size: 40, name: comment.author)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(comment.author).font(settings.font(15, weight: .semibold))
+                        if comment.isOP {
+                            Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(settings.accent.opacity(0.15)).cornerRadius(5)
+                        }
+                        if let lv = comment.level {
+                            Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                        }
+                    }
+                    Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button { showShare = true } label: { Image(systemName: "arrowshape.turn.up.right") }
+                Menu {
+                    Button { showReply = true } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
+                    Button { showEdit = true } label: { Label("重新编辑", systemImage: "pencil") }
+                    Button {
+                        UIPasteboard.general.string = comment.rawText; toast = "已复制"
+                    } label: { Label("复制内容", systemImage: "doc.on.doc") }
+                    if let uid = comment.authorUID {
+                        NavigationLink { UserProfileView(uid: uid, name: comment.author) } label: {
+                            Label("查看主页", systemImage: "person")
+                        }
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
+            }
+            .font(.system(size: 14)).foregroundColor(.secondary)
+            BlocksView(blocks: comment.blocks)
+            if settings.showSignature, let sig = comment.signature, !sig.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Divider().frame(width: 60)
+                    Text(sig).font(settings.font(14)).foregroundColor(settings.accent)
+                }
+            }
+            HStack {
+                Button { Task { await react("like") } } label: {
+                    HStack(spacing: 4) { Image(systemName: "hand.thumbsup")
+                        if comment.likes > 0 { Text("\(comment.likes)") } }
+                }
+                Spacer()
+                Button { Task { await react("chicken") } } label: {
+                    HStack(spacing: 4) { Text("🍗"); if comment.chicken > 0 { Text("\(comment.chicken)") } }
+                }
+                Spacer()
+                Button { Task { await react("dislike") } } label: {
+                    HStack(spacing: 4) { Image(systemName: "hand.thumbsdown")
+                        if comment.dislikes > 0 { Text("\(comment.dislikes)") } }
+                }
+                Spacer()
+                Button(settings.t("回复")) { showReply = true }
+            }
+            .font(settings.font(14)).foregroundColor(.secondary)
+            if !comment.children.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 1.5)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("— \(expanded ? "收起" : "展开") \(comment.children.count) 条回复")
+                                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 11))
+                            }
+                            .font(settings.font(13)).foregroundColor(.secondary)
+                        }
+                        if expanded {
+                            ForEach(comment.children) { child in
+                                CommentRow(comment: child, postID: postID, onChanged: onChanged)
+                            }
+                        }
+                    }
+                }
+                .padding(.leading, 8)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .sheet(isPresented: $showEdit) {
+            EditorSheet(mode: .edit(commentID: comment.id, initial: comment.rawText)) { onChanged() }
+        }
+        .sheet(isPresented: $showReply) {
+            EditorSheet(mode: .reply(postID: postID)) { onChanged() }
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
+        }
+        .alert("提示", isPresented: .constant(toast != nil)) {
+            Button("好") { toast = nil }
+        } message: { Text(toast ?? "") }
+    }
+    private func react(_ kind: String) async {
+        do { try await ActionRepository().react(postID: postID, kind: kind); toast = "操作成功" }
+        catch { toast = "操作失败：\(error.localizedDescription)" }
+    }
+}

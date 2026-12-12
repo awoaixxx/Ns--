@@ -1,0 +1,45 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned
+        run: |
+          set -o pipefail
+          xcodebuild -project SeeklySwift.xcodeproj -scheme SeeklySwift \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log | tail -n 60
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products -name '*.app' -maxdepth 3 | head -1)
+          echo "APP=$APP"
+          /usr/libexec/PlistBuddy -c 'Print' "$APP/Info.plist"
+          mkdir -p Payload dist
+          cp -R "$APP" Payload/
+          zip -qry dist/SeeklySwift-1.0.ipa Payload
+          shasum -a 256 dist/SeeklySwift-1.0.ipa | tee dist/sha256.txt
+          ls -la dist
+      - name: Publish to builds branch
+        run: |
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git checkout --orphan builds-tmp
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          mkdir -p out && cp dist/SeeklySwift-1.0.ipa dist/sha256.txt out/
+          git add -f out
+          git commit -m "build $GITHUB_SHA"
+          git push -f origin HEAD:builds

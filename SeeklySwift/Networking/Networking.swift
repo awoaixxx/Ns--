@@ -1,0 +1,376 @@
+import Foundation
+import WebKit
+import UIKit
+import ImageIO
+import Security
+
+enum NSConfig {
+    static let base = "https://www.nodeseek.com"
+    /// The one and only UA for the whole app (URLSession + WKWebView + images).
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+}
+
+// MARK: - Keychain
+enum Keychain {
+    static func save(_ data: Data, key: String) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrAccount as String: key,
+                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+        SecItemDelete(q as CFDictionary)
+        var add = q; add[kSecValueData as String] = data
+        SecItemAdd(add as CFDictionary, nil)
+    }
+    static func load(key: String) -> Data? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrAccount as String: key,
+                                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+    }
+    static func delete(key: String) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: key]
+        SecItemDelete(q as CFDictionary)
+    }
+}
+
+// MARK: - Cookies (multi-account snapshots in Keychain)
+struct CookieRecord: Codable, Hashable {
+    var name: String; var value: String; var domain: String; var path: String
+    var expires: Date?
+    init(_ c: HTTPCookie) { name = c.name; value = c.value; domain = c.domain; path = c.path; expires = c.expiresDate }
+    var cookie: HTTPCookie? {
+        var p: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: path]
+        if let e = expires { p[.expires] = e }
+        return HTTPCookie(properties: p)
+    }
+}
+
+struct AccountSnapshot: Codable, Identifiable, Hashable {
+    var id: String          // uid string or "main"
+    var name: String
+    var uid: Int?
+    var cookies: [CookieRecord]
+}
+
+@MainActor
+final class SessionStore: ObservableObject {
+    static let shared = SessionStore()
+    @Published var accounts: [AccountSnapshot] = []
+    @Published var currentID: String = "main"
+    @Published var currentUser: NSUser?
+    @Published var sessionExpired = false
+
+    var isLoggedIn: Bool {
+        currentCookies.contains { ["session", "token", "auth", "uid"].contains(where: { $0.name.lowercased().contains($0) }) }
+            || currentCookies.contains { $0.name.lowercased().contains("session") }
+    }
+    var currentCookies: [CookieRecord] { accounts.first { $0.id == currentID }?.cookies ?? [] }
+    var cookieHeader: String { currentCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ") }
+
+    init() {
+        if let d = Keychain.load(key: "ns.accounts"), let a = try? JSONDecoder().decode([AccountSnapshot].self, from: d) { accounts = a }
+        currentID = UserDefaults.standard.string(forKey: "ns.currentAccount") ?? (accounts.first?.id ?? "main")
+        if let d = UserDefaults.standard.data(forKey: "ns.currentUser"),
+           let u = try? JSONDecoder().decode(NSUser.self, from: d) { currentUser = u }
+        applyToHTTPCookieStorage()
+    }
+
+    private func persist() {
+        if let d = try? JSONEncoder().encode(accounts) { Keychain.save(d, key: "ns.accounts") }
+        UserDefaults.standard.set(currentID, forKey: "ns.currentAccount")
+    }
+
+    func applyToHTTPCookieStorage() {
+        let store = HTTPCookieStorage.shared
+        for c in store.cookies ?? [] where c.domain.contains("nodeseek") { store.deleteCookie(c) }
+        for r in currentCookies { if let c = r.cookie { store.setCookie(c) } }
+    }
+
+    /// Merge-save: new cookies replace same name+domain, others kept (never wipe session).
+    func mergeCookies(_ incoming: [HTTPCookie], accountID: String? = nil, name: String? = nil, uid: Int? = nil) {
+        let id = accountID ?? currentID
+        var merged = accounts.first { $0.id == id }?.cookies ?? []
+        for c in incoming where c.domain.contains("nodeseek") {
+            merged.removeAll { $0.name == c.name && $0.domain == c.domain }
+            merged.append(CookieRecord(c))
+        }
+        if let i = accounts.firstIndex(where: { $0.id == id }) {
+            accounts[i].cookies = merged
+            if let name { accounts[i].name = name }
+            if let uid { accounts[i].uid = uid }
+        } else {
+            accounts.append(AccountSnapshot(id: id, name: name ?? "账号", uid: uid, cookies: merged))
+        }
+        currentID = id
+        persist(); applyToHTTPCookieStorage()
+    }
+
+    func switchAccount(_ id: String) {
+        currentID = id; currentUser = nil; sessionExpired = false
+        persist(); applyToHTTPCookieStorage()
+        Task { await WebCookieSync.pushToWebView(currentCookies) }
+    }
+
+    func removeAccount(_ id: String) {
+        accounts.removeAll { $0.id == id }
+        if currentID == id { currentID = accounts.first?.id ?? "main"; currentUser = nil }
+        persist(); applyToHTTPCookieStorage()
+    }
+
+    func setCurrentUser(_ u: NSUser?) {
+        currentUser = u
+        if let u, let d = try? JSONEncoder().encode(u) { UserDefaults.standard.set(d, forKey: "ns.currentUser") }
+        if let u, let i = accounts.firstIndex(where: { $0.id == currentID }) {
+            accounts[i].name = u.name; accounts[i].uid = u.uid; persist()
+        }
+    }
+}
+
+enum WebCookieSync {
+    @MainActor static func pushToWebView(_ records: [CookieRecord]) async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for c in await store.allCookies() where c.domain.contains("nodeseek") { await store.deleteCookie(c) }
+        for r in records { if let c = r.cookie { await store.setCookie(c) } }
+    }
+    @MainActor static func pullFromWebView() async -> [HTTPCookie] {
+        await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter { $0.domain.contains("nodeseek") }
+    }
+}
+
+// MARK: - HTTP
+enum NSErr: LocalizedError {
+    case http(Int, String), cloudflare, notLoggedIn, parse, msg(String)
+    var errorDescription: String? {
+        switch self {
+        case .http(let c, let b): return "HTTP \(c)\(b.isEmpty ? "" : "：\(String(b.prefix(160)))")"
+        case .cloudflare: return "被 Cloudflare 拦截，请在登录页完成验证后重试"
+        case .notLoggedIn: return "登录已过期，请重新登录"
+        case .parse: return "页面解析失败（站点结构可能变化）"
+        case .msg(let m): return m
+        }
+    }
+}
+
+final class HTTPClient {
+    static let shared = HTTPClient()
+    private let session: URLSession
+    private init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpCookieStorage = HTTPCookieStorage.shared
+        cfg.httpShouldSetCookies = true
+        cfg.timeoutIntervalForRequest = 25
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: cfg)
+    }
+
+    static func isCloudflare(_ html: String, status: Int) -> Bool {
+        let h = html.lowercased()
+        return h.contains("just a moment") || h.contains("cf-challenge") || h.contains("challenges.cloudflare.com")
+            || (status == 403 && h.contains("cloudflare"))
+    }
+
+    @MainActor private func makeRequest(_ url: URL, method: String, body: Data?, json: Bool, extra: [String: String]) -> URLRequest {
+        var r = URLRequest(url: url)
+        r.httpMethod = method; r.httpBody = body
+        r.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+        r.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        let cookie = SessionStore.shared.cookieHeader
+        if !cookie.isEmpty { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if json { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        r.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
+        for (k, v) in extra { r.setValue(v, forHTTPHeaderField: k) }
+        return r
+    }
+
+    /// GET page HTML; on CF block, fall back to hidden WKWebView outerHTML.
+    func getHTML(_ path: String) async throws -> String {
+        let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path)!
+        let req = await makeRequest(url, method: "GET", body: nil, json: false, extra: [:])
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let html = String(decoding: data, as: UTF8.self)
+            await syncResponseCookies(resp)
+            if Self.isCloudflare(html, status: status) || status == 403 || status == 503 {
+                return try await WebFallback.shared.fetchHTML(url: url)
+            }
+            if status >= 400 { throw NSErr.http(status, html) }
+            return html
+        } catch let e as NSErr { throw e }
+        catch { return try await WebFallback.shared.fetchHTML(url: url) }
+    }
+
+    func requestJSON(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                     extra: [String: String] = [:]) async throws -> Any {
+        let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path)!
+        let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        let req = await makeRequest(url, method: method, body: data, json: body != nil,
+                                    extra: extra.merging(["Accept": "application/json"]) { a, _ in a })
+        let (respData, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        await syncResponseCookies(resp)
+        let text = String(decoding: respData, as: UTF8.self)
+        if Self.isCloudflare(text, status: status) { throw NSErr.cloudflare }
+        if status == 401 { throw NSErr.notLoggedIn }
+        guard let obj = try? JSONSerialization.jsonObject(with: respData) else {
+            if status >= 400 { throw NSErr.http(status, text) }
+            throw NSErr.msg("接口返回非 JSON：\(String(text.prefix(160)))")
+        }
+        if status >= 400 {
+            let m = (obj as? [String: Any]).flatMap { ($0["message"] as? String) ?? ($0["msg"] as? String) } ?? text
+            throw NSErr.http(status, m)
+        }
+        return obj
+    }
+
+    @MainActor private func syncResponseCookies(_ resp: URLResponse) {
+        guard let http = resp as? HTTPURLResponse, let url = http.url,
+              let fields = http.allHeaderFields as? [String: String] else { return }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+        if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }
+    }
+}
+
+// MARK: - Hidden WKWebView fallback
+@MainActor
+final class WebFallback: NSObject, WKNavigationDelegate {
+    static let shared = WebFallback()
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<String, Error>?
+    private var targetURL: URL?
+
+    func fetchHTML(url: URL) async throws -> String {
+        if continuation != nil { try await Task.sleep(nanoseconds: 800_000_000) }
+        return try await withCheckedThrowingContinuation { cont in
+            continuation = cont; targetURL = url
+            let cfg = WKWebViewConfiguration()
+            cfg.websiteDataStore = .default()
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+            wv.customUserAgent = NSConfig.userAgent
+            wv.navigationDelegate = self
+            webView = wv
+            Task {
+                await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
+                wv.load(URLRequest(url: url))
+            }
+            Task { // timeout
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if let c = continuation { continuation = nil; c.resume(throwing: NSErr.cloudflare) }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // Give CF JS a moment, then extract; retry once if still challenge page.
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let html = (try? await webView.evaluateJavaScript("document.documentElement.outerHTML")) as? String ?? ""
+            if HTTPClient.isCloudflare(html, status: 403) {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                let html2 = (try? await webView.evaluateJavaScript("document.documentElement.outerHTML")) as? String ?? ""
+                await finish(html2)
+            } else { await finish(html) }
+        }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if let c = continuation { continuation = nil; c.resume(throwing: error) }
+    }
+    private func finish(_ html: String) async {
+        let cookies = await WebCookieSync.pullFromWebView()
+        if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }  // merge, never wipe
+        guard let c = continuation else { return }
+        continuation = nil
+        if html.isEmpty || HTTPClient.isCloudflare(html, status: 403) { c.resume(throwing: NSErr.cloudflare) }
+        else { c.resume(returning: html) }
+    }
+}
+
+// MARK: - Image loading: memory+disk cache, downsample, dedup, concurrency limit, retry, no cache on failure
+actor ImageLoader {
+    static let shared = ImageLoader()
+    private var memory: [String: UIImage] = [:]
+    private var inflight: [String: Task<UIImage?, Never>] = [:]
+    private var running = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let diskDir: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ns-images")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private func acquire() async {
+        if running < 6 { running += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+        running += 1
+    }
+    private func release() {
+        running -= 1
+        if !waiters.isEmpty { waiters.removeFirst().resume() }
+    }
+
+    func image(urls: [String], maxPixel: CGFloat = 160) async -> UIImage? {
+        for u in urls {
+            if let img = await image(url: u, maxPixel: maxPixel) { return img }
+        }
+        return nil
+    }
+
+    func image(url: String, maxPixel: CGFloat = 160) async -> UIImage? {
+        let key = "\(url)|\(Int(maxPixel))"
+        if let m = memory[key] { return m }
+        if let t = inflight[key] { return await t.value }
+        let task = Task<UIImage?, Never> { await self.load(key: key, url: url, maxPixel: maxPixel) }
+        inflight[key] = task
+        let result = await task.value
+        inflight[key] = nil
+        return result
+    }
+
+    private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
+        let file = diskDir.appendingPathComponent(String(abs(key.hashValue)) + ".img")
+        if let data = try? Data(contentsOf: file), let img = Self.downsample(data, maxPixel: maxPixel) {
+            memory[key] = img; return img
+        }
+        guard let u = URL(string: url) else { return nil }
+        await acquire()
+        defer { release() }
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000) }
+            var req = URLRequest(url: u)
+            req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
+            let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let img = Self.downsample(data, maxPixel: maxPixel) {
+                try? data.write(to: file)
+                memory[key] = img
+                return img
+            }
+        }
+        return nil // failure not cached
+    }
+
+    static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data) }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return UIImage(data: data) }
+        return UIImage(cgImage: cg)
+    }
+
+    func clearDisk() { try? FileManager.default.removeItem(at: diskDir); memory.removeAll() }
+}
+
+/// Avatar candidate URLs: page src first is unreliable for some, so UID URL first, then page srcs.
+func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
+    var out: [String] = []
+    if let uid { out.append("\(NSConfig.base)/avatar/\(uid).png") }
+    if let p = pageURL, !p.isEmpty {
+        let abs = p.hasPrefix("http") ? p : (p.hasPrefix("//") ? "https:" + p : NSConfig.base + (p.hasPrefix("/") ? p : "/" + p))
+        if !out.contains(abs) { out.append(abs) }
+    }
+    return out
+}
