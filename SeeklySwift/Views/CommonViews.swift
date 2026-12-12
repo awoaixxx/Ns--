@@ -6,8 +6,11 @@ struct GlassBackground: UIViewRepresentable {
     var cornerRadius: CGFloat = 28
     func makeUIView(context: Context) -> UIVisualEffectView {
         let v: UIVisualEffectView
-        if #available(iOS 26.0, *) {
-            v = UIVisualEffectView(effect: UIGlassEffect())
+        if #available(iOS 26.0, *),
+           let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
+            // Runtime lookup: UIGlassEffect exists on iOS 26+ devices even when
+            // built with an older SDK that doesn't declare it.
+            v = UIVisualEffectView(effect: glassClass.init())
         } else {
             v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         }

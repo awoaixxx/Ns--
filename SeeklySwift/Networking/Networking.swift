@@ -61,8 +61,9 @@ final class SessionStore: ObservableObject {
     @Published var sessionExpired = false
 
     var isLoggedIn: Bool {
-        currentCookies.contains { ["session", "token", "auth", "uid"].contains(where: { $0.name.lowercased().contains($0) }) }
-            || currentCookies.contains { $0.name.lowercased().contains("session") }
+        currentCookies.contains { cookie in
+            ["session", "token", "auth"].contains { cookie.name.lowercased().contains($0) }
+        }
     }
     var currentCookies: [CookieRecord] { accounts.first { $0.id == currentID }?.cookies ?? [] }
     var cookieHeader: String { currentCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ") }
