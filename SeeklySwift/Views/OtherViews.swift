@@ -378,16 +378,15 @@ struct UserProfileView: View {
         .navigationBarHidden(true)
         .safeAreaInset(edge: .top) { topBar }
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
-        .fullScreenCover(item: $mentionTarget) { t in
-            NavigationStack { UserProfileView(uid: t.uid, name: t.name) }
+        // @/签名链接照视频正常推入，不用 fullScreenCover
+        .navigationDestination(item: $mentionTarget) { t in
+            UserProfileView(uid: t.uid, name: t.name)
         }
-        .fullScreenCover(item: $postTarget) { t in
-            NavigationStack {
-                PostDetailView(summary: PostSummary(
-                    id: t.pid, title: "", author: "", authorUID: nil,
-                    avatarURL: nil, level: nil, timeText: "", category: "",
-                    views: 0, comments: 0, countsKnown: false))
-            }
+        .navigationDestination(item: $postTarget) { t in
+            PostDetailView(summary: PostSummary(
+                id: t.pid, title: "", author: "", authorUID: nil,
+                avatarURL: nil, level: nil, timeText: "", category: "",
+                views: 0, comments: 0, countsKnown: false))
         }
         .task { await load() }
         .task(id: tab) { await loadTab() }

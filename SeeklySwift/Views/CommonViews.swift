@@ -70,17 +70,46 @@ struct GlassBackground: UIViewRepresentable {
     }
 }
 
-extension View {
-    /// Transparent liquid-glass capsule: glass background masked to the
-    /// capsule shape plus a hairline border stroke following the same
-    /// shape. No shadow and no solid backing, so content underneath
-    /// stays visible through the glass and nothing rectangular can
-    /// show at the corners.
-    func glassCapsule(radius: CGFloat = 28) -> some View {
+/// Liquid-glass capsule modifier (顶栏分类胶囊/底栏五 tab 胶囊/
+/// 缩小小胶囊共用）：iOS 26+ 系统 UIGlassEffect（GlassBackground
+/// 运行时取类），低版本 ultraThinMaterial 模糊回退；叠一层顶部
+/// 高光渐变和渐变描边（上亮下暗的镜面边），柔和阴影在裁剪之后
+/// 加、形状跟随胶囊 alpha，不会出现矩形灰衬底。无实底，
+/// 滚动时栏下内容透过玻璃可见。
+struct GlassCapsuleModifier: ViewModifier {
+    var radius: CGFloat = 28
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(GlassBackground(cornerRadius: radius))
+        let sheenTop = scheme == .dark ? 0.16 : 0.28
+        content
+            .background(GlassBackground(cornerRadius: radius))
+            .background(
+                LinearGradient(
+                    colors: [Color.white.opacity(sheenTop),
+                             Color.white.opacity(0.03),
+                             Color.white.opacity(scheme == .dark ? 0.02 : 0.10)],
+                    startPoint: .top, endPoint: .bottom)
+                    .clipShape(shape)
+                    .allowsHitTesting(false))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false))
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(scheme == .dark ? 0.45 : 0.75),
+                                 Color.primary.opacity(0.10),
+                                 Color.white.opacity(scheme == .dark ? 0.12 : 0.30)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 0.8)
+                    .allowsHitTesting(false))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14),
+                    radius: 14, x: 0, y: 5)
+    }
+}
+
+extension View {
+    func glassCapsule(radius: CGFloat = 28) -> some View {
+        modifier(GlassCapsuleModifier(radius: radius))
     }
 }
 
@@ -412,8 +441,10 @@ struct BlocksView: View {
 // 正文/签名里的原生站内链接（/space/{uid}、/post-{id}）没被拦截、
 // 落到系统打开相对 URL 静默失败；且详情栈里每行头像/用户名各自注册
 // navigationDestination(isPresented:)，与 item 目的地同栈冲突不可靠。
-// 现在：所有站内链接形态统一在 openURL 拦截进回调，目的地由根视图
-// fullScreenCover 呈现（独立 NavigationStack），不再与行内注册打架。
+// 现在：所有站内链接形态统一在 openURL 拦截进回调，目的地由详情/
+// 主页根视图 navigationDestination(item:) 正常推入（照 Seekly 视频
+// 右滑进主页、左滑返回）；目标类型与行内 isPresented 目的地不同，
+// 同栈注册不冲突。
 enum RichLink {
     /// 返回非 nil 表示已处理；nil 表示外链，交系统浏览器。
     @MainActor

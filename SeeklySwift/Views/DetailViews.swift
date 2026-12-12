@@ -7,12 +7,23 @@ final class DetailViewModel: ObservableObject {
     @Published var loading = false
     @Published var error: String?
     @Published var loadedPages = 1
+    /// 已加载各页的平铺评论（按楼层索引）：楼中楼建树的数据源。
+    /// 子楼常在父楼的下一页，跨页合并后嵌套关系才不断。
+    @Published private(set) var allByFloor: [Int: CommentItem] = [:]
+    /// 当前页评论楼层（翻页模式的根楼范围）。
+    @Published private(set) var currentPageFloors: [Int] = []
     let postID: Int
     init(postID: Int) { self.postID = postID }
+    private func ingest(_ d: PostDetail, reset: Bool) {
+        if reset { allByFloor = [:] }
+        for c in d.comments { allByFloor[c.floor] = c }
+        currentPageFloors = d.comments.map { $0.floor }
+    }
     func load() async {
         loading = true; defer { loading = false }
         do {
-            detail = try await PostRepository().detail(id: postID, page: 1)
+            let d = try await PostRepository().detail(id: postID, page: 1)
+            detail = d; ingest(d, reset: true)
             loadedPages = 1; error = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -25,15 +36,55 @@ final class DetailViewModel: ObservableObject {
             let ids = Set(d.comments.map { $0.id })
             merged.comments += next.comments.filter { !ids.contains($0.id) }
             merged.totalPages = next.totalPages
-            detail = merged; loadedPages += 1
+            detail = merged; ingest(next, reset: false); loadedPages += 1
         } catch { self.error = error.localizedDescription }
     }
     func goPage(_ p: Int) async {
         loading = true; defer { loading = false }
         do {
-            detail = try await PostRepository().detail(id: postID, page: p)
+            let d = try await PostRepository().detail(id: postID, page: p)
+            detail = d; ingest(d, reset: false)
             loadedPages = p
         } catch { self.error = error.localizedDescription }
+    }
+
+    /// 楼中楼树：子楼嵌到父楼 children 并从主列表移除（照 Seekly
+    /// 视频，#6 只出现在 #1 下，不在主序列里重复）。
+    /// 连续滚动：全部已加载评论建树，父楼未加载的子楼暂作根楼。
+    /// 翻页：根楼只取当前页（父楼不在本页的子楼在本页作根楼显示，
+    /// 带「回复 @对方」），children 从全部已加载页里挂。
+    func commentTree(pageMode: Bool) -> [CommentItem] {
+        let all = allByFloor
+        var childrenOf: [Int: [CommentItem]] = [:]
+        for c in all.values {
+            if let p = c.parentFloor, p != c.floor, all[p] != nil {
+                childrenOf[p, default: []].append(c)
+            }
+        }
+        func build(_ c: CommentItem, depth: Int, seen: Set<Int>) -> CommentItem {
+            var out = c
+            guard depth < 8 else { out.children = []; return out }
+            out.children = (childrenOf[c.floor] ?? [])
+                .filter { !seen.contains($0.floor) }
+                .sorted { $0.floor < $1.floor }
+                .map { build($0, depth: depth + 1, seen: seen.union([$0.floor])) }
+            return out
+        }
+        let rootFloors: [Int]
+        if pageMode {
+            let pageSet = Set(currentPageFloors)
+            rootFloors = currentPageFloors.filter { f in
+                guard let c = all[f] else { return false }
+                guard let p = c.parentFloor else { return true }
+                return !pageSet.contains(p)
+            }
+        } else {
+            rootFloors = all.values
+                .filter { $0.parentFloor == nil || all[$0.parentFloor!] == nil }
+                .map { $0.floor }
+        }
+        return rootFloors.sorted().compactMap { all[$0] }
+            .map { build($0, depth: 0, seen: [$0.floor]) }
     }
 }
 
@@ -51,10 +102,12 @@ struct PostDetailView: View {
     @State private var translated: String?
     @State private var translating = false
     @State private var showStickers = false
-    /// @提及/签名链接导航目标：fullScreenCover 独立呈现（自带
-    /// NavigationStack）。上一版 navigationDestination(item:) 与详情里
-    /// 每行头像/用户名的 navigationDestination(isPresented:) 同栈注册
-    /// 冲突，真机点 @ 不推送；cover 不与行内注册打架，必达。
+    /// @提及/签名链接导航目标：照 Seekly 视频正常推入对方主页
+    /// （右滑推入、左滑返回），不用 fullScreenCover。
+    /// 之前点不动的根因是站内链接没被 openURL 拦截（1.1.1 已修），
+    /// 不是目的地注册冲突；本目标类型与行内头像/用户名的
+    /// isPresented 目的地、列表的 PostSummary 目的地类型各不相同，
+    /// 同栈多份注册互不干扰。
     @State private var mentionTarget: MentionTarget?
     struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
     @State private var postTarget: PostTarget?
@@ -93,16 +146,14 @@ struct PostDetailView: View {
         }
         .hidesBottomBar()
         .navigationBarHidden(true)
-        .fullScreenCover(item: $mentionTarget) { t in
-            NavigationStack { UserProfileView(uid: t.uid, name: t.name) }
+        .navigationDestination(item: $mentionTarget) { t in
+            UserProfileView(uid: t.uid, name: t.name)
         }
-        .fullScreenCover(item: $postTarget) { t in
-            NavigationStack {
-                PostDetailView(summary: PostSummary(
-                    id: t.pid, title: "", author: "", authorUID: nil,
-                    avatarURL: nil, level: nil, timeText: "", category: "",
-                    views: 0, comments: 0, countsKnown: false))
-            }
+        .navigationDestination(item: $postTarget) { t in
+            PostDetailView(summary: PostSummary(
+                id: t.pid, title: "", author: "", authorUID: nil,
+                avatarURL: nil, level: nil, timeText: "", category: "",
+                views: 0, comments: 0, countsKnown: false))
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
@@ -200,7 +251,6 @@ struct PostDetailView: View {
         }
         .foregroundColor(.primary)
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(Color.secondary.opacity(0.07))
     }
 
     @ViewBuilder private func content(_ d: PostDetail) -> some View {
@@ -263,7 +313,7 @@ struct PostDetailView: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         Divider()
 
-        ForEach(d.comments) { c in
+        ForEach(vm.commentTree(pageMode: settings.commentMode != "scroll")) { c in
             CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
                        onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
                        onPost: { postTarget = PostTarget(pid: $0) })
@@ -410,6 +460,11 @@ struct CommentRow: View {
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
+    /// 楼中楼嵌套深度（0=主列表根楼）；缩进封顶 3 级，照视频左缩进+竖线。
+    var depth: Int = 0
+    /// 父楼作者（嵌套层显示灰字「回复 @对方」，点进对方主页）。
+    var parentName: String? = nil
+    var parentUID: Int? = nil
     @EnvironmentObject var settings: AppSettings
     @State private var expanded: Bool
     @State private var showEdit = false
@@ -418,17 +473,52 @@ struct CommentRow: View {
     @State private var toast: String?
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
-         onPost: ((Int) -> Void)? = nil) {
+         onPost: ((Int) -> Void)? = nil,
+         depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
         self.onPost = onPost
+        self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         _expanded = State(initialValue: AppSettings.shared.autoExpand)
+    }
+    /// 显示的「回复 @对方」：嵌套层用父楼作者；根楼若父楼不在本页
+    /// （翻页模式）用解析出的 replyToName，关系不断。
+    private var replyTo: String? {
+        if depth > 0 { return parentName ?? comment.replyToName }
+        return comment.parentFloor != nil ? comment.replyToName : nil
+    }
+    /// 嵌套层剥掉重复的父楼引用块/前导 @楼层前缀（对照 NS Connect
+    /// displayMarkdown），只留正文；剥空则保留原文。
+    private var displayBlocks: [ContentBlock] {
+        guard depth > 0 else { return comment.blocks }
+        var blocks = comment.blocks
+        if let first = blocks.first, case .quote = first.kind {
+            blocks.removeFirst()
+        }
+        if let name = replyTo, let idx = blocks.firstIndex(where: {
+            if case .paragraph = $0.kind { return true }; return false
+        }) {
+            var text = blocks[idx].text
+            let pats = ["^@\(NSRegularExpression.escapedPattern(for: name))\\s+\\[#\\d+\\]\\([^)]*\\)\\s*",
+                        "^@\(NSRegularExpression.escapedPattern(for: name))\\s+#\\d+\\s*"]
+            for pat in pats {
+                if let re = try? NSRegularExpression(pattern: pat) {
+                    text = re.stringByReplacingMatches(
+                        in: text, range: NSRange(text.startIndex..., in: text),
+                        withTemplate: "")
+                }
+            }
+            blocks[idx].text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if blocks[idx].text.isEmpty { blocks.remove(at: idx) }
+        }
+        return blocks.isEmpty ? comment.blocks : blocks
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 UserProfileTap(uid: comment.authorUID, name: comment.author) {
-                    AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL, size: 40, name: comment.author)
+                    AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL,
+                               size: depth > 0 ? 36 : 40, name: comment.author)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -463,7 +553,25 @@ struct CommentRow: View {
                 Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
             }
             .font(.system(size: 14)).foregroundColor(.secondary)
-            BlocksView(blocks: comment.blocks, onMention: onMention, onPost: onPost)
+            if let replyTo {
+                Button {
+                    if let uid = parentUID {
+                        onMention?(uid, replyTo)
+                    } else {
+                        Task {
+                            if let uid = await PostRepository().resolveUID(name: replyTo) {
+                                onMention?(uid, replyTo)
+                            }
+                        }
+                    }
+                } label: {
+                    Text("回复 @\(replyTo)")
+                        .font(settings.font(13)).foregroundColor(.secondary)
+                        .padding(.vertical, 2).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            BlocksView(blocks: displayBlocks, onMention: onMention, onPost: onPost)
             if settings.showSignature, let sig = comment.signature, !sig.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
@@ -491,35 +599,53 @@ struct CommentRow: View {
             }
             .font(settings.font(14)).foregroundColor(.secondary)
             if !comment.children.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
+                // 楼中楼：左缩进+竖线，子楼嵌在父楼下；展开/收起在
+                // 嵌套块底部（照视频「— 收起 ∧」），默认展开与否
+                // 由设置「自动展开楼中楼」决定。
+                HStack(alignment: .top, spacing: 12) {
                     Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 1.5)
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if expanded {
+                            ForEach(comment.children) { child in
+                                CommentRow(comment: child, postID: postID,
+                                           onChanged: onChanged,
+                                           onMention: onMention, onPost: onPost,
+                                           depth: depth + 1,
+                                           parentName: comment.author,
+                                           parentUID: comment.authorUID)
+                                if child.id != comment.children.last?.id {
+                                    Divider()
+                                }
+                            }
+                        }
                         Button {
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
                         } label: {
                             HStack(spacing: 6) {
-                                Text("— \(expanded ? "收起" : "展开") \(comment.children.count) 条回复")
-                                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 11))
+                                Text(expanded ? "— 收起" : "— 展开 \(comment.children.count) 条回复")
+                                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 11))
                             }
                             .font(settings.font(13)).foregroundColor(.secondary)
+                            .padding(.vertical, 6).contentShape(Rectangle())
                         }
-                        if expanded {
-                            ForEach(comment.children) { child in
-                                CommentRow(comment: child, postID: postID, onChanged: onChanged,
-                                           onMention: onMention, onPost: onPost)
-                            }
-                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.leading, 8)
+                .padding(.leading, depth >= 3 ? 0 : 8)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, depth > 0 ? 0 : 16)
+        .padding(.vertical, depth > 0 ? 10 : 12)
         .sheet(isPresented: $showEdit) {
             EditorSheet(mode: .edit(commentID: comment.id, initial: comment.rawText)) { onChanged() }
         }
         .sheet(isPresented: $showReply) {
-            EditorSheet(mode: .reply(postID: postID, initial: "", expandFormats: false)) { onChanged() }
+            // 回复某楼预填 @作者 [#楼层](链接) 前缀（站点/NS Connect
+            // 的回复格式），发出去才形成楼中楼关系。
+            EditorSheet(mode: .reply(postID: postID,
+                                     initial: "@\(comment.author) [#\(comment.floor)](/post-\(postID)-\((max(comment.floor, 1) - 1) / 10 + 1)#\(comment.floor)) ",
+                                     expandFormats: false)) { onChanged() }
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])

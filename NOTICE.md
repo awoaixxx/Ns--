@@ -148,3 +148,17 @@ SOFTWARE.
 - @提及/签名链接：解析层保留内联链接 href（转 Markdown），渲染层
   统一拦截站内 `/space/`、`/post-` 链接，目的地 cover 呈现，
   不再与行内 navigationDestination 注册冲突。
+
+## 1.1.2 参考记录
+
+- 楼中楼关系：对照 NS Connect `CommentReplyRelationParser.extractTargets`
+  与 `ThreadedReplyIndex`——从原始 Markdown 前导引用块头
+  `> @用户名 [#楼](/post-{id}-{页}#楼) 发布于…` 和前导段落
+  `@用户名 [#楼](…)` 提取同帖直接回复目标（楼层小于本楼、去重），
+  第一个目标为父楼；嵌套显示时剥离重复父引用（对照其
+  `displayMarkdown`）。本项目把子楼内嵌在父楼下（照用户提供的
+  Seekly 视频版式），NS Connect 本身是面板式展示，版式未照搬。
+- @提及点击改为正常导航推入对方主页（照 Seekly 视频），
+  不再 fullScreenCover。
+- 顶栏/底栏液态玻璃：iOS 26+ 系统 UIGlassEffect，低版本
+  ultraThinMaterial 回退，高光描边与柔和阴影为自有实现。

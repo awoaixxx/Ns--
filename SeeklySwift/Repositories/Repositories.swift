@@ -157,7 +157,6 @@ struct PostRepository {
         if let u = d.authorUID { uids.insert(u) }
         for c in d.comments {
             if let u = c.authorUID { uids.insert(u) }
-            for ch in c.children { if let u = ch.authorUID { uids.insert(u) } }
         }
         guard !uids.isEmpty else { return }
         let postID = d.id
@@ -180,13 +179,6 @@ struct PostRepository {
                 if d.comments[i].level == nil { d.comments[i].level = m.level }
                 if d.comments[i].joinedDays == nil { d.comments[i].joinedDays = m.joinedDays }
                 d.comments[i].roles = mergeRoles(d.comments[i].roles, m.roles)
-            }
-            for j in d.comments[i].children.indices {
-                if let u = d.comments[i].children[j].authorUID, let m = metas[u] {
-                    if d.comments[i].children[j].level == nil { d.comments[i].children[j].level = m.level }
-                    if d.comments[i].children[j].joinedDays == nil { d.comments[i].children[j].joinedDays = m.joinedDays }
-                    d.comments[i].children[j].roles = mergeRoles(d.comments[i].children[j].roles, m.roles)
-                }
             }
         }
     }

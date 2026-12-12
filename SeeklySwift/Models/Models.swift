@@ -62,6 +62,14 @@ struct CommentItem: Identifiable, Hashable {
     var chicken: Int = 0
     var dislikes: Int = 0
     var children: [CommentItem] = []
+    /// 楼中楼父楼层（原始 Markdown 前导引用/@回复前缀的第一个目标，
+    /// 对照 NS Connect CommentReplyRelationParser.extractTargets）。
+    /// 解析层只给平铺评论标父楼，嵌套树由详情视图模型跨页合并后建。
+    var parentFloor: Int? = nil
+    /// 父楼作者名（前导引用/@前缀里带的名字），显示「回复 @对方」用。
+    var replyToName: String? = nil
+    /// 全部直接回复目标楼层（多目标时只嵌套到第一个，其余 @ 留正文）。
+    var replyTargets: [Int] = []
     var isOP: Bool = false
     var rawText: String = ""
 }

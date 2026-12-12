@@ -11,7 +11,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.fontSize") var fontSize = 1                // 0小 1中 2大 3特大
     @AppStorage("set.compact") var compact = false
     @AppStorage("set.commentMode") var commentMode = "scroll"   // scroll/page
-    @AppStorage("set.autoExpand") var autoExpand = false
+    @AppStorage("set.autoExpand") var autoExpand = true   // 楼中楼默认展开（照 Seekly 视频），设置里可关
     @AppStorage("set.showSignature") var showSignature = true
     @AppStorage("set.translate") var translateEnabled = false
     @AppStorage("set.language") var language = "system"         // system/zh-Hans/zh-Hant/en

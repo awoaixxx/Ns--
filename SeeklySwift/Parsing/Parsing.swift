@@ -535,18 +535,19 @@ enum HTMLParse {
         for i in comments.indices where comments[i].authorUID != nil && comments[i].authorUID == opUID {
             comments[i].isOP = true
         }
-        // 楼中楼：从原始 Markdown 前导引用/@回复前缀提取目标楼层，挂到父楼 children
-        // （主列表仍保持时间顺序，children 供展开查看，与参考项目的楼中楼关系一致）
-        var childrenOf: [Int: [CommentItem]] = [:]
-        for c in comments {
-            for parentFloor in replyTargetFloors(markdown: c.rawText, postID: postID,
-                                                 currentFloor: c.floor) {
-                childrenOf[parentFloor, default: []].append(c)
-            }
-        }
+        // 楼中楼：给平铺评论标父楼（第一个直接回复目标），嵌套树由
+        // 详情视图模型把各页评论合并后建，子楼从主列表移入父楼下，
+        // 不再主列表一份、children 里再重复一份（旧做法真机看着像没做）。
         for i in comments.indices {
-            comments[i].children = (childrenOf[comments[i].floor] ?? [])
-                .map { var copy = $0; copy.children = []; return copy }
+            var rels = replyRelations(markdown: comments[i].rawText, postID: postID,
+                                      currentFloor: comments[i].floor)
+            if rels.isEmpty {
+                rels = replyRelations(blocks: comments[i].blocks,
+                                      currentFloor: comments[i].floor)
+            }
+            comments[i].replyTargets = rels.map { $0.floor }
+            comments[i].parentFloor = rels.first?.floor
+            comments[i].replyToName = rels.first?.name
         }
 
         var detail = PostDetail(id: postID, title: title, author: opAuthor, authorUID: opUID,
@@ -563,27 +564,92 @@ enum HTMLParse {
         return detail
     }
 
-    /// 提取评论直接回复的目标楼层：前导引用块 `> @用户名 [..](/post-{id}-{page}#{floor})`
-    /// 或前导 `@用户名 [..](#{floor})` 前缀。只认同帖、早于本楼的目标。
-    static func replyTargetFloors(markdown: String, postID: Int, currentFloor: Int) -> [Int] {
-        guard currentFloor > 0 else { return [] }
-        var targets: [Int] = []
-        let lines = markdown.components(separatedBy: "\n")
-        for line in lines.prefix(6) {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix(">") || t.hasPrefix("@") else {
-                if t.isEmpty { continue }
-                break
-            }
-            // 链接里的 #楼层
-            if let re = try? NSRegularExpression(pattern: "\\]\\((?:[^)]*?/post-\(postID)-\\d+)?#(\\d+)\\)"),
-               let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
-               let r = Range(m.range(at: 1), in: t),
-               let f = Int(t[r]), f > 0, f < currentFloor, !targets.contains(f) {
-                targets.append(f)
+    /// 提取评论直接回复关系（目标楼层+对方名字），对照 NS Connect
+    /// CommentReplyRelationParser.extractTargets：只认原始 Markdown
+    /// 开头的前导引用块头 `> @用户名 [#楼](/post-{id}-{页}#楼) 发布于…`
+    /// 和紧随其后的前导段落 `@用户名 [#楼](…) @另一位 [#楼](…) 正文`，
+    /// 同帖、楼层小于本楼、按出现顺序去重。正文中间的 @提及、代码块、
+    /// 纯 @用户名（无楼层链接）不建边。第一个目标即楼中楼父楼。
+    static func replyRelations(markdown: String, postID: Int,
+                               currentFloor: Int) -> [(floor: Int, name: String)] {
+        guard currentFloor > 0, !markdown.isEmpty else { return [] }
+        let linkPat = #"@([^\s@\[\]]+)\s+\[#(\d+)\]\((?:https?://[^)\s]+)?/post-"#
+            + "\(postID)" + #"-\d+#(\d+)\)"#
+        guard let re = try? NSRegularExpression(pattern: linkPat) else { return [] }
+        var out: [(floor: Int, name: String)] = []
+        func collect(_ line: String) {
+            let ns = line as NSString
+            for m in re.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+                guard let name = Range(m.range(at: 1), in: line),
+                      let label = Range(m.range(at: 2), in: line),
+                      let anchor = Range(m.range(at: 3), in: line),
+                      let f = Int(line[label]), f == Int(line[anchor]),
+                      f > 0, f < currentFloor,
+                      !out.contains(where: { $0.floor == f }) else { continue }
+                out.append((f, String(line[name])))
             }
         }
-        return targets
+        var inFence = false
+        var sawBody = false
+        for rawLine in markdown.components(separatedBy: "\n").prefix(16) {
+            let t = rawLine.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") { inFence.toggle(); if sawBody { break }; continue }
+            if inFence { continue }
+            if t.isEmpty { continue }
+            if t.hasPrefix(">") {
+                // 只认最外层引用头，嵌套引用（> > / >>）不建边
+                let inner = t.dropFirst().trimmingCharacters(in: .whitespaces)
+                if !inner.hasPrefix(">") { collect(t) }
+                continue
+            }
+            if t.hasPrefix("@") {
+                collect(t)
+                sawBody = true
+                continue
+            }
+            break
+        }
+        return out
+    }
+
+    /// Markdown 缺失时的兜底：从渲染块里认前导引用头/前导 @楼层。
+    /// 引用块文本形如「@用户名 [#楼](/post-…#楼) 发布于… 引用正文」，
+    /// 段落形如「@用户名 #楼 正文」或带链接形态。
+    static func replyRelations(blocks: [ContentBlock],
+                               currentFloor: Int) -> [(floor: Int, name: String)] {
+        guard currentFloor > 0 else { return [] }
+        var out: [(floor: Int, name: String)] = []
+        func collect(_ text: String) {
+            let pats = [#"@([^\s@\[\]]+)\s+\[#(\d+)\]\([^)]*#(\d+)\)"#,
+                        #"@([^\s@\[\]]+)\s+#(\d+)\b"#]
+            for pat in pats {
+                guard let re = try? NSRegularExpression(pattern: pat) else { continue }
+                let ns = text as NSString
+                for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    guard let name = Range(m.range(at: 1), in: text),
+                          let label = Range(m.range(at: 2), in: text),
+                          let f = Int(text[label]), f > 0, f < currentFloor,
+                          !out.contains(where: { $0.floor == f }) else { continue }
+                    if m.numberOfRanges > 3, let anchor = Range(m.range(at: 3), in: text),
+                       Int(text[anchor]) != f { continue }
+                    out.append((f, String(text[name])))
+                }
+                if !out.isEmpty { return }
+            }
+        }
+        for b in blocks.prefix(3) {
+            switch b.kind {
+            case .quote:
+                collect(String(b.text.prefix(120)))
+            case .paragraph:
+                let t = b.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.hasPrefix("@") { collect(t) }
+                return out
+            default:
+                return out
+            }
+        }
+        return out
     }
 
     static func parseCurrentUser(_ html: String) -> NSUser? {
