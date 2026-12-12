@@ -43,6 +43,28 @@ translateY=-topOffset、opacity=1-topOffset/hideDistance 的应用方式，
 默认头像为 SVG 套 .png 后缀，检测方式参考其 SVGContentInspector，
 渲染后以 PNG 缓存到手机。
 
+1.0.6 参考对照（功能实现以开源项目为准，未自创接口/参数）：
+- 阅读等级 rank 语义（0 公开 / 1–6 等级 / 255 私有）与发帖/编辑请求体：
+  NS Connect `DiscussionReadRank`、`NewDiscussionDraft`、
+  `EditableDiscussion`（edit-discussion 不提交 category 的说明亦出自
+  iNod 接口记录；本项目按用户要求带上 category，服务端不认则忽略）。
+- 板块清单（含贴图 photo-share、内版 inside 及内版 5 鸡腿、改私有
+  10 鸡腿）：NS Connect `NewDiscussionSettings`。
+- 编辑资料 Bio/签名/Readme：NS Connect `NodeSeekProfileEditClient`
+  （POST /api/account/introduction，getInfo?readme=1&signature=1 回填）。
+- 头像上传：NS Connect `ProfileAvatarUploader`
+  （POST /api/avatar/upload，multipart token/name/img，
+  x-csrf-challenge: simple-token）。
+- 鸡腿流水：NS Connect `UserCreditRecord` / loadCredits
+  （GET /api/account/credit/page-N，行 = [变动,余额,理由,时间]）；
+  星辰记录：其 loadStardust（GET /api/stardust/list，cursor 分页）；
+  主题帖/评论：其 UserContent 列表接口
+  （list-discussions / list-comments，rank 为阅读等级）。
+- 详情等级徽章选择器：NS Connect `XPathRules.contentAuthorBadges`
+  （.author-info .nsk-badge/.role-tag）；等级按鸡腿数
+  100×等级²、最高 6 级的算法出自 iNod（chentyke/iNod）docs/API.md
+  接口记录，该文档亦记录了上述官网接口格式。
+
 NS Connect 采用 MIT 许可证，全文如下：
 
 ```
