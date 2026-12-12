@@ -42,6 +42,7 @@ struct PostDetailView: View {
     @EnvironmentObject var settings: AppSettings
     @StateObject private var vm: DetailViewModel
     @State private var showShare = false
+    @State private var showEditPost = false
     @State private var showReply = false
     @State private var replyText = ""
     @State private var sending = false
@@ -51,6 +52,7 @@ struct PostDetailView: View {
     @State private var showStickers = false
     @FocusState private var replyFocused: Bool
     @EnvironmentObject var local: LocalStore
+    @EnvironmentObject var session: SessionStore
 
     init(summary: PostSummary) {
         self.summary = summary
@@ -84,6 +86,16 @@ struct PostDetailView: View {
         .sheet(isPresented: $showReply) {
             EditorSheet(mode: .reply(postID: summary.id)) { Task { await vm.load() } }
         }
+        .sheet(isPresented: $showEditPost) {
+            if let d = vm.detail {
+                EditorSheet(mode: .editPost(postID: d.id, title: d.title,
+                                            content: d.rawContent,
+                                            category: Category.fromSlug(d.categorySlug) ?? .daily,
+                                            rank: d.requiredLevel ?? summary.requiredLevel ?? 0)) {
+                    Task { await vm.load() }
+                }
+            }
+        }
         .alert("提示", isPresented: .constant(toast != nil)) {
             Button("好") { toast = nil }
         } message: { Text(toast ?? "") }
@@ -114,6 +126,10 @@ struct PostDetailView: View {
                     } label: { Label("复制链接", systemImage: "link") }
                     Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
                     Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
+                    if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,
+                       uid == session.currentUser?.uid {
+                        Button { showEditPost = true } label: { Label("编辑帖子", systemImage: "pencil") }
+                    }
                 } label: { Image(systemName: "ellipsis") }
             }
             .font(.system(size: 16, weight: .medium))
@@ -127,8 +143,17 @@ struct PostDetailView: View {
 
     @ViewBuilder private func content(_ d: PostDetail) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(d.title.isEmpty ? summary.title : d.title)
-                .font(settings.font(23, weight: .bold)).lineSpacing(3)
+            HStack(alignment: .top, spacing: 8) {
+                Text(d.title.isEmpty ? summary.title : d.title)
+                    .font(settings.font(23, weight: .bold)).lineSpacing(3)
+                if let r = d.requiredLevel ?? summary.requiredLevel, r > 0 {
+                    Text(r == 255 ? "私密" : "Lv.\(r)")
+                        .font(.system(size: 12, weight: .medium)).foregroundColor(.orange)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                        .padding(.top, 4)
+                }
+            }
             HStack(spacing: 10) {
                 AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
                            size: 42, name: d.author)

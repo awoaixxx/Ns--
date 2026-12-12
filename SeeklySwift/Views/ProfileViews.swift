@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import PhotosUI
 
 // MARK: - Login web view with auto detection
 //
@@ -227,7 +228,7 @@ struct ProfileView: View {
                         }
                     }.buttonStyle(.plain)
                     Spacer()
-                    NavigationLink { AccountsView(showLogin: $showLogin) } label: {
+                    NavigationLink { EditProfileView(user: u) { Task { await refreshUser() } } } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: 20)).foregroundColor(.secondary)
                             .frame(width: 40, height: 40).contentShape(Rectangle())
@@ -261,22 +262,25 @@ struct ProfileView: View {
         return parts.joined(separator: " · ")
     }
     @ViewBuilder private func statsRow(_ u: NSUser) -> some View {
-        let items: [(Int?, String)] = [(u.coin, "鸡腿"), (u.stardust, "星辰"),
-                                       (u.postCount, "主题帖"), (u.commentCount, "评论")]
-        let shown = items.compactMap { v, label in v.map { ($0, label) } }
-        if !shown.isEmpty {
-            HStack(spacing: 22) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
-                    HStack(spacing: 5) {
-                        Text("\(item.0)").font(settings.font(17, weight: .bold))
-                        Text(item.1).font(.subheadline).foregroundColor(.secondary)
-                    }
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
-        } else {
-            Color.clear.frame(height: 16)
+        // 四个数字各自可点：鸡腿→流水，星辰→记录，主题帖→我的帖子，评论→我的评论
+        HStack(spacing: 22) {
+            statLink(u.coin, "鸡腿") { CreditListView() }
+            statLink(u.stardust, "星辰") { StardustListView(uid: u.uid) }
+            statLink(u.postCount, "主题帖") { MyContentListView(uid: u.uid, tab: "posts", title: "主题帖") }
+            statLink(u.commentCount, "评论") { MyContentListView(uid: u.uid, tab: "comments", title: "评论") }
+            Spacer()
+        }
+        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
+    }
+    @ViewBuilder private func statLink<Dest: View>(_ value: Int?, _ label: String,
+                                                   @ViewBuilder dest: () -> Dest) -> some View {
+        if let value {
+            NavigationLink { dest() } label: {
+                HStack(spacing: 5) {
+                    Text("\(value)").font(settings.font(17, weight: .bold)).foregroundColor(.primary)
+                    Text(label).font(.subheadline).foregroundColor(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }
     }
 
@@ -1050,5 +1054,307 @@ struct NotifySettingsView: View {
         .hidesBottomBar()
         .onChange(of: settings.notifyInbox) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
         .onChange(of: settings.notifyKeyword) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
+    }
+}
+
+// MARK: - 鸡腿流水
+struct CreditListView: View {
+    @EnvironmentObject var settings: AppSettings
+    @State private var records: [CreditRecord] = []
+    @State private var page = 0
+    @State private var total = 0
+    @State private var loading = false
+    @State private var error: String?
+    private var hasMore: Bool { page < min(100, (total + 19) / 20) }
+    var body: some View {
+        List {
+            if loading && records.isEmpty { HStack { Spacer(); ProgressView(); Spacer() } }
+            if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+            ForEach(records) { r in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(r.reason.isEmpty ? "鸡腿变动" : r.reason).font(settings.font(15))
+                        Text(r.timeText).font(.footnote).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(r.diff > 0 ? "+\(r.diff)" : "\(r.diff)")
+                            .font(settings.font(16, weight: .semibold))
+                            .foregroundColor(r.diff >= 0 ? .orange : .secondary)
+                        Text("余额 \(r.balance)").font(.footnote).foregroundColor(.secondary)
+                    }
+                }.padding(.vertical, 2)
+            }
+            if records.isEmpty && !loading && error == nil {
+                Text("暂无鸡腿流水").foregroundColor(.secondary)
+            }
+            if hasMore && !records.isEmpty {
+                Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
+                    .disabled(loading)
+            }
+        }
+        .navigationTitle("鸡腿流水").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .task { if records.isEmpty { await loadMore() } }
+        .refreshable { page = 0; records = []; await loadMore() }
+    }
+    private func loadMore() async {
+        guard !loading else { return }
+        loading = true; defer { loading = false }
+        do {
+            let result = try await ActionRepository().creditRecords(page: page + 1)
+            records += result.records; total = result.total; page += 1; error = nil
+        } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 星辰记录
+struct StardustListView: View {
+    var uid: Int
+    @EnvironmentObject var settings: AppSettings
+    @State private var records: [StardustRecord] = []
+    @State private var cursor: Int?
+    @State private var hasMore = true
+    @State private var loading = false
+    @State private var error: String?
+    var body: some View {
+        List {
+            if loading && records.isEmpty { HStack { Spacer(); ProgressView(); Spacer() } }
+            if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+            ForEach(records) { r in
+                HStack(spacing: 12) {
+                    if let peer = r.peerUID, peer > 0 {
+                        AvatarView(uid: peer, pageURL: nil, size: 36, name: "")
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(r.reason.isEmpty ? "星辰变动" : r.reason).font(settings.font(15))
+                        Text(r.timeText).font(.footnote).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Text(r.diff > 0 ? "+\(r.diff)" : "\(r.diff)")
+                        .font(settings.font(16, weight: .semibold))
+                        .foregroundColor(r.diff >= 0 ? .orange : .secondary)
+                }.padding(.vertical, 2)
+            }
+            if records.isEmpty && !loading && error == nil {
+                Text("暂无星辰记录").foregroundColor(.secondary)
+            }
+            if hasMore && !records.isEmpty {
+                Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
+                    .disabled(loading)
+            }
+        }
+        .navigationTitle("星辰记录").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .task { if records.isEmpty { await loadMore() } }
+        .refreshable { cursor = nil; records = []; hasMore = true; await loadMore() }
+    }
+    private func loadMore() async {
+        guard !loading, hasMore else { return }
+        loading = true; defer { loading = false }
+        do {
+            let result = try await ActionRepository().stardustRecords(uid: uid, beforeID: cursor)
+            let seen = Set(records.map { $0.id })
+            records += result.records.filter { !seen.contains($0.id) }
+            cursor = result.cursor; hasMore = result.hasMore && !result.records.isEmpty
+            error = nil
+        } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 我的主题帖 / 我的评论
+struct MyContentListView: View {
+    var uid: Int
+    var tab: String // posts / comments
+    var title: String
+    @EnvironmentObject var local: LocalStore
+    @State private var posts: [PostSummary] = []
+    @State private var page = 1
+    @State private var loading = false
+    @State private var error: String?
+    @State private var selected: PostSummary?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if loading && posts.isEmpty { ProgressView().padding(30) }
+                if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
+                ForEach(posts) { post in
+                    Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
+                        .buttonStyle(.plain)
+                    Divider().padding(.leading, 72)
+                }
+                if posts.isEmpty && !loading && error == nil {
+                    Text(tab == "comments" ? "暂无评论" : "暂无主题帖")
+                        .foregroundColor(.secondary).padding(30)
+                }
+                if !posts.isEmpty {
+                    Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
+                        .font(.footnote).padding(16).disabled(loading)
+                }
+            }
+        }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .task { if posts.isEmpty { await loadMore() } }
+        .refreshable { page = 1; posts = []; await loadMore() }
+    }
+    private func loadMore() async {
+        guard !loading else { return }
+        loading = true; defer { loading = false }
+        do {
+            let more = try await PostRepository().userPosts(uid: uid, tab: tab, page: page)
+            let seen = Set(posts.map { $0.id })
+            posts += more.filter { !seen.contains($0.id) }
+            if !more.isEmpty { page += 1 }
+            error = nil
+        } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 编辑资料（图4：大头像居中，Bio / 签名 / Readme，保存真提交）
+struct EditProfileView: View {
+    var user: NSUser
+    var onSaved: () -> Void
+    @Environment(\.dismiss) var dismiss
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @State private var bio = ""
+    @State private var signature = ""
+    @State private var readme = ""
+    @State private var loaded = false
+    @State private var saving = false
+    @State private var toast: String?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var pickedImage: UIImage?
+    @State private var uploadingAvatar = false
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { showPhotoPicker = true } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        if let pickedImage {
+                            Image(uiImage: pickedImage).resizable().scaledToFill()
+                                .frame(width: 110, height: 110).clipShape(Circle())
+                        } else {
+                            AvatarView(uid: user.uid, pageURL: user.avatarURL,
+                                       size: 110, name: user.displayName)
+                        }
+                        Image(systemName: uploadingAvatar ? "arrow.triangle.2.circlepath" : "camera.fill")
+                            .font(.system(size: 13)).foregroundColor(.white)
+                            .frame(width: 30, height: 30)
+                            .background(settings.accent).clipShape(Circle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                Text("点头像更换").font(.footnote).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity).padding(.bottom, 8)
+
+                field("Bio", placeholder: "一句话介绍自己", text: $bio, lines: 1...3)
+                field("签名", placeholder: "楼层下方显示，支持 Markdown", text: $signature, lines: 2...5)
+                field("Readme", placeholder: "主页里的自我介绍，支持 Markdown", text: $readme, lines: 4...10)
+                if !loaded { ProgressView().frame(maxWidth: .infinity).padding(16) }
+            }
+            .padding(.horizontal, 16)
+        }
+        .navigationTitle("编辑资料").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .hidesBottomBar()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
+                        .frame(width: 40, height: 40)
+                }.glassCapsule(radius: 20)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button(saving ? "保存中…" : "保存") { Task { await save() } }
+                    .disabled(saving || !loaded)
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let img = UIImage(data: data) {
+                    await uploadAvatar(img)
+                }
+                photoItem = nil
+            }
+        }
+        .alert("提示", isPresented: .constant(toast != nil)) {
+            Button("好") { toast = nil }
+        } message: { Text(toast ?? "") }
+        .task { await load() }
+    }
+    private func field(_ label: String, placeholder: String,
+                       text: Binding<String>, lines: ClosedRange<Int>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.footnote).foregroundColor(.secondary)
+            TextField(placeholder, text: text, axis: .vertical)
+                .lineLimit(lines).font(settings.font(16))
+            Divider().padding(.top, 8)
+        }
+        .padding(.vertical, 12)
+    }
+    private func load() async {
+        // 回填当前值：getInfo?readme=1&signature=1 的 bio/signatureMarkdown/readme
+        if let full = try? await PostRepository().user(uid: user.uid) {
+            bio = full.bio ?? ""; signature = full.signature ?? ""; readme = full.readme ?? ""
+        } else {
+            bio = user.bio ?? ""; signature = user.signature ?? ""; readme = user.readme ?? ""
+        }
+        loaded = true
+    }
+    private func save() async {
+        saving = true; defer { saving = false }
+        do {
+            try await ActionRepository().updateIntroduction(
+                bio: bio, signature: signature, readme: readme)
+            if var u = session.currentUser {
+                u.bio = bio.isEmpty ? nil : bio
+                u.signature = signature.isEmpty ? nil : signature
+                u.readme = readme.isEmpty ? nil : readme
+                session.setCurrentUser(u)
+            }
+            toast = "保存成功"
+            onSaved()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            dismiss()
+        } catch { toast = "保存失败：\(error.localizedDescription)" }
+    }
+    private func uploadAvatar(_ img: UIImage) async {
+        uploadingAvatar = true; defer { uploadingAvatar = false }
+        // 居中裁成方形再缩到 256，PNG 上传（网页组件裁 100×100，这里给足清晰度）
+        guard let png = Self.squarePNG(img, side: 256) else {
+            toast = "图片处理失败，换一张试试"; return
+        }
+        do {
+            try await ActionRepository().uploadAvatar(pngData: png)
+            pickedImage = img
+            await ImageLoader.shared.invalidateAvatar(uid: user.uid)
+            toast = "头像已更新"
+            onSaved()
+        } catch { toast = "头像上传失败：\(error.localizedDescription)" }
+    }
+    private static func squarePNG(_ img: UIImage, side: CGFloat) -> Data? {
+        let size = img.size
+        let crop = min(size.width, size.height)
+        let rect = CGRect(x: (size.width - crop) / 2, y: (size.height - crop) / 2,
+                          width: crop, height: crop)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        let out = renderer.image { _ in
+            img.draw(in: CGRect(x: -rect.origin.x * side / crop,
+                                y: -rect.origin.y * side / crop,
+                                width: size.width * side / crop,
+                                height: size.height * side / crop))
+        }
+        return out.pngData()
     }
 }

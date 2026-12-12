@@ -177,13 +177,27 @@ enum HTMLParse {
             let titleArea = sel(item, ".post-title").first ?? item
             let titleHTML = (try? titleArea.html()) ?? ""
             let pinned = !sel(titleArea, "[title='置顶'], .pined").isEmpty || titleHTML.contains("#pin")
-            let locked = titleHTML.contains("#lock")
+            // 锁形图标带数字 = 发帖人设置的阅读等级（rank 1–6），显示 Lv.x 徽标；
+            // 锁形无数字才是真锁定（已锁定）。私有帖 rank=255，徽章文字可能为「私有」。
             var requiredLevel: Int?
-            if locked {
+            if titleHTML.contains("#lock") {
                 for badge in sel(titleArea, "span, a") where ((try? badge.html()) ?? "").contains("#lock") {
-                    requiredLevel = firstInt(in: text(badge)); break
+                    let t = text(badge)
+                    if t.contains("私有") || t.contains("私密") { requiredLevel = 255 }
+                    else { requiredLevel = level(in: t) ?? firstInt(in: t) }
+                    break
                 }
             }
+            if requiredLevel == nil {
+                // 兜底：标题区直接出现 Lv.x / 私有徽章文字
+                for badge in sel(titleArea, "span") {
+                    let t = text(badge)
+                    if t == "私有" || t == "私密" { requiredLevel = 255; break }
+                    if let v = level(in: t), (1...6).contains(v) { requiredLevel = v; break }
+                }
+            }
+            if let r = requiredLevel, r == 0 { requiredLevel = nil }
+            let locked = titleHTML.contains("#lock") && requiredLevel == nil
             // 作者等级只看作者区徽章，避免把阅读等级误当作者 Lv
             var authorLevel: Int?
             let authorArea = sel(item, ".info-author, .post-author").first
@@ -316,10 +330,15 @@ enum HTMLParse {
             }
             if author.isEmpty { author = cfgStr(cfg?["poster"] as? [String: Any], ["name"]) ?? "" }
             if auid == nil { auid = cfgInt(cfg?["poster"] as? [String: Any], ["uid"]) }
-            // 等级徽章在 .author-info 的 .nsk-badge/.role-tag 里
+            // 等级：.author-info 的 .nsk-badge/.role-tag 徽章优先；
+            // 兜底 __config__ poster 的 rank/level，再兜底按 poster.coin 官网算法算。
             var lv: Int?
-            for badge in sel(el, ".author-info .nsk-badge, .author-info .role-tag") {
+            for badge in sel(el, ".author-info .nsk-badge, .author-info .role-tag, .author-info span") {
                 if let v = level(in: text(badge)) { lv = v; break }
+            }
+            if lv == nil {
+                let poster = cfg?["poster"] as? [String: Any]
+                lv = cfgInt(poster, ["rank", "level"]) ?? levelFromCoin(cfgInt(poster, ["coin"]))
             }
             let timeEl = sel(el, ".date-created time").first
             var time = text(timeEl)
@@ -348,18 +367,22 @@ enum HTMLParse {
         var opAuthor = ""; var opUID: Int?; var opAvatar: String?
         var opLevel: Int?; var opTime = ""; var opBlocks: [ContentBlock] = []
         var mainCommentID: Int?
+        var rawContent = ""
         var likes = 0, chicken = 0, dislikes = 0
         if let bodyItem {
             let main = parseItem(bodyItem, fallbackFloor: 0)
             opAuthor = main.author; opUID = main.authorUID; opAvatar = main.avatarURL
             opLevel = main.level; opTime = main.timeText; opBlocks = main.blocks
-            mainCommentID = main.commentID
+            mainCommentID = main.commentID; rawContent = main.rawText
             likes = main.likes; chicken = main.chicken; dislikes = main.dislikes
         }
-        // 后续页没有主楼，楼主身份从 postData.op 取
-        if opUID == nil, let op = postData?["op"] as? [String: Any] {
-            opUID = cfgInt(op, ["uid"])
+        // 后续页没有主楼，楼主身份/等级从 postData.op 取
+        if let op = postData?["op"] as? [String: Any] {
+            if opUID == nil { opUID = cfgInt(op, ["uid"]) }
             if opAuthor.isEmpty { opAuthor = cfgStr(op, ["name"]) ?? "" }
+            if opLevel == nil {
+                opLevel = cfgInt(op, ["rank", "level"]) ?? levelFromCoin(cfgInt(op, ["coin"]))
+            }
         }
         if mainCommentID == nil, let main = cfgByFloor[0] {
             mainCommentID = cfgInt(main, ["commentId"])
@@ -420,6 +443,9 @@ enum HTMLParse {
         detail.likes = likes; detail.chicken = chicken; detail.dislikes = dislikes
         detail.favorited = cfgBool(postData, ["collected"]) ?? false
         detail.mainCommentID = mainCommentID
+        detail.requiredLevel = cfgInt(postData, ["rank"])
+        detail.categorySlug = cfgStr(postData, ["category"])
+        detail.rawContent = rawContent
         return detail
     }
 
@@ -516,7 +542,7 @@ enum HTMLParse {
                 level: nil, timeText: "", category: cfgStr(post, ["category", "category_name", "node"]) ?? "",
                 views: cfgInt(post, ["views", "view_count", "nView"]) ?? 0,
                 comments: cfgInt(post, ["comments", "comment_count", "nComment", "reply_count"]) ?? 0,
-                pinned: true))
+                pinned: true, requiredLevel: cfgInt(post, ["rank"])))
         }
         return out
     }

@@ -159,7 +159,13 @@ struct MarkdownToolbar: View {
 }
 
 struct EditorSheet: View {
-    enum Mode { case reply(postID: Int), edit(commentID: String, initial: String), newPost }
+    enum Mode {
+        case reply(postID: Int)
+        case edit(commentID: String, initial: String)
+        case newPost
+        /// 编辑自己的主题帖：回填标题/正文/分类/可见等级
+        case editPost(postID: Int, title: String, content: String, category: Category, rank: Int)
+    }
     var mode: Mode
     var onDone: () -> Void
     @Environment(\.dismiss) var dismiss
@@ -168,6 +174,9 @@ struct EditorSheet: View {
     @State private var title = ""
     @State private var text: String
     @State private var category: Category = .daily
+    /// 阅读限制 rank：0 公开 / 1–6 / 255 私密
+    @State private var rank: Int = 0
+    @State private var showPreviewTab = false
     @State private var sending = false
     @State private var error: String?
     @State private var showPreview = false
@@ -177,31 +186,72 @@ struct EditorSheet: View {
     @State private var showNodeImageAuth = false
     @State private var uploading = false
     @State private var uploadProgress: Double = 0
+    @State private var confirmFee: String?
     @StateObject private var controller = EditorController()
 
     init(mode: Mode, onDone: @escaping () -> Void) {
         self.mode = mode; self.onDone = onDone
-        if case .edit(_, let initial) = mode { _text = State(initialValue: initial) }
-        else { _text = State(initialValue: "") }
+        switch mode {
+        case .edit(_, let initial): _text = State(initialValue: initial)
+        case .editPost(_, let t, let c, let cat, let r):
+            _text = State(initialValue: c)
+            _title = State(initialValue: t)
+            _category = State(initialValue: cat)
+            _rank = State(initialValue: r)
+        default: _text = State(initialValue: "")
+        }
+    }
+    private var isPostMode: Bool {
+        switch mode { case .newPost, .editPost: return true; default: return false }
     }
     private var navTitle: String {
-        switch mode { case .reply: return "回复"; case .edit: return "重新编辑"; case .newPost: return settings.t("发帖") }
+        switch mode {
+        case .reply: return "回复"
+        case .edit: return "重新编辑"
+        case .newPost: return "发新帖"
+        case .editPost: return "编辑帖子"
+        }
+    }
+    private var canSend: Bool {
+        !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (!isPostMode || !title.trimmingCharacters(in: .whitespaces).isEmpty)
     }
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if case .newPost = mode {
+                if isPostMode { postHeader; categoryChips; visibilityChips }
+                if isPostMode {
                     TextField("标题", text: $title).font(settings.font(17, weight: .semibold))
                         .padding(.horizontal, 16).padding(.vertical, 12)
                     Divider()
-                    Picker("板块", selection: $category) {
-                        ForEach(Category.allCases.filter { $0.slug != nil }) { c in Text(c.rawValue).tag(c) }
+                    HStack(spacing: 22) {
+                        tabLabel("编辑", active: !showPreviewTab) { showPreviewTab = false }
+                        tabLabel("预览", active: showPreviewTab) { showPreviewTab = true }
+                        Spacer()
                     }
-                    .pickerStyle(.menu).padding(.horizontal, 16)
+                    .padding(.horizontal, 16).padding(.top, 8)
                     Divider()
                 }
-                MarkdownTextView(text: $text, controller: controller)
-                    .padding(.horizontal, 10)
+                if isPostMode && showPreviewTab {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if !title.isEmpty { Text(title).font(settings.font(22, weight: .bold)) }
+                            BlocksView(blocks: MarkdownRender.blocks(text))
+                        }
+                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        MarkdownTextView(text: $text, controller: controller)
+                            .padding(.horizontal, 10)
+                        if text.isEmpty {
+                            Text(isPostMode ? "说点什么，支持 Markdown" : "写下你的回复，支持 Markdown")
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 16).padding(.top, 10)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
                 if showStickers {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
                         ForEach(local.stickers, id: \.self) { s in
@@ -219,25 +269,34 @@ struct EditorSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.ultraThinMaterial)
                 }
-                MarkdownToolbar(text: $text, controller: controller,
-                                onPreview: { showPreview = true },
-                                onPickImage: {
-                                    if NodeImageKey.isAuthorized { showPhotoPicker = true }
-                                    else { showNodeImageAuth = true }
-                                })
+                Divider()
+                HStack(spacing: 0) {
+                    MarkdownToolbar(text: $text, controller: controller,
+                                    onPreview: {
+                                        if isPostMode { showPreviewTab = true } else { showPreview = true }
+                                    },
+                                    onPickImage: {
+                                        if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                                        else { showNodeImageAuth = true }
+                                    })
+                    Button { showStickers.toggle() } label: {
+                        Image(systemName: "face.smiling").font(.system(size: 18))
+                            .frame(width: 44, height: 44)
+                    }
+                    .foregroundColor(.primary)
+                }
             }
+            .navigationBarHidden(isPostMode)
             .navigationTitle(navTitle).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(settings.t("取消")) { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button(sending ? "发送中…" : settings.t("发送")) { Task { await send() } }
-                        .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || (isNewPost && title.trimmingCharacters(in: .whitespaces).isEmpty))
-                }
-                ToolbarItem(placement: .bottomBar) {
-                    Button { showStickers.toggle() } label: { Image(systemName: "face.smiling") }
+                if !isPostMode {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(settings.t("取消")) { dismiss() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(sending ? "发送中…" : settings.t("发送")) { Task { await send() } }
+                            .disabled(!canSend)
+                    }
                 }
             }
             .sheet(isPresented: $showPreview) {
@@ -278,16 +337,108 @@ struct EditorSheet: View {
             .alert("提示", isPresented: .constant(error != nil)) {
                 Button("好") { error = nil }
             } message: { Text(error ?? "") }
+            .alert("确认", isPresented: .constant(confirmFee != nil)) {
+                Button("取消", role: .cancel) { confirmFee = nil }
+                Button("继续") { confirmFee = nil; Task { await send() } }
+            } message: { Text(confirmFee ?? "") }
         }
     }
-    private var isNewPost: Bool { if case .newPost = mode { return true }; return false }
+
+    // 图3顶栏：取消胶囊 / 发新帖 / 发布胶囊
+    private var postHeader: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Text("取消").font(settings.font(16))
+                    .padding(.horizontal, 22).padding(.vertical, 10)
+                    .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
+            }
+            Spacer()
+            Text(navTitle).font(settings.font(17, weight: .semibold))
+            Spacer()
+            Button { attemptSend() } label: {
+                Text(sending ? "发布中…" : "发布").font(settings.font(16))
+                    .foregroundColor(canSend ? .primary : .secondary)
+                    .padding(.horizontal, 22).padding(.vertical, 10)
+                    .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
+            }
+            .disabled(!canSend)
+        }
+        .foregroundColor(.primary)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+    private func chip(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(settings.font(15))
+                .padding(.horizontal, 20).padding(.vertical, 9)
+                .background(selected ? Color.primary : Color.secondary.opacity(0.12))
+                .foregroundColor(selected ? Color(.systemBackground) : .secondary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+    private var categoryChips: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Category.allCases.filter { $0.slug != nil }) { c in
+                        chip(c.rawValue, selected: category == c) { category = c }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+        }
+    }
+    private var visibilityChips: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Text("可见").font(settings.font(15)).foregroundColor(.secondary)
+                    chip("公开", selected: rank == 0) { rank = 0 }
+                    ForEach(1...6, id: \.self) { lv in
+                        chip("Lv\(lv)", selected: rank == lv) { rank = lv }
+                    }
+                    chip("私密", selected: rank == 255) { rank = 255 }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+            Divider()
+        }
+    }
+    private func tabLabel(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Text(label).font(settings.font(16, weight: active ? .semibold : .regular))
+                    .foregroundColor(active ? .primary : .secondary)
+                Rectangle().fill(active ? Color.orange : Color.clear)
+                    .frame(width: 28, height: 3).cornerRadius(1.5)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+    private func attemptSend() {
+        // 收费确认：内版发帖 5 鸡腿；已有主题改私有 10 鸡腿
+        if case .newPost = mode, category == .inside {
+            confirmFee = "内版发帖收取 5 鸡腿手续费，继续发布？"
+        } else if case .editPost(_, _, _, _, let oldRank) = mode, rank == 255, oldRank != 255 {
+            confirmFee = "把已有帖子改为私密收取 10 鸡腿，继续？"
+        } else {
+            Task { await send() }
+        }
+    }
     private func send() async {
         sending = true; defer { sending = false }
         do {
             switch mode {
             case .reply(let pid): try await ActionRepository().reply(postID: pid, content: text)
             case .edit(let cid, _): try await ActionRepository().editComment(commentID: cid, content: text)
-            case .newPost: _ = try await ActionRepository().newPost(title: title, content: text, category: category)
+            case .newPost:
+                _ = try await ActionRepository().newPost(title: title, content: text,
+                                                         category: category, rank: rank)
+            case .editPost(let pid, _, _, _, _):
+                try await ActionRepository().editDiscussion(postID: pid, title: title,
+                                                            content: text, category: category, rank: rank)
             }
             onDone(); dismiss()
         } catch {

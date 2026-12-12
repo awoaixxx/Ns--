@@ -532,6 +532,15 @@ actor ImageLoader {
         return UIImage(cgImage: cg)
     }
 
+    /// 换头像后清掉该 uid 的内存+磁盘缓存，下次显示重新拉新头像。
+    func invalidateAvatar(uid: Int) {
+        let key = "avatar-uid-\(uid)"
+        memory[key] = nil
+        let file = diskDir.appendingPathComponent(
+            SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
+        try? FileManager.default.removeItem(at: file)
+    }
+
     func clearDisk() {
         try? FileManager.default.removeItem(at: diskDir)
         // Recreate immediately: without this, every later disk write fails

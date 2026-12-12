@@ -65,6 +65,12 @@ struct PostDetail {
     var favorited: Bool = false
     /// 主楼的服务端评论 ID（点赞/鸡腿/反对接口传的是它，不是 postId）。
     var mainCommentID: Int? = nil
+    /// 阅读限制 rank：0 公开 / 1–6 等级 / 255 私有（发帖人设置）。
+    var requiredLevel: Int? = nil
+    /// 板块 slug（编辑帖子回填分类）。
+    var categorySlug: String? = nil
+    /// 主楼 Markdown 原文（编辑帖子回填正文）。
+    var rawContent: String = ""
 }
 
 struct NSUser: Identifiable, Hashable, Codable {
@@ -84,6 +90,8 @@ struct NSUser: Identifiable, Hashable, Codable {
     var fans: Int? = nil
     /// 个人介绍（getInfo detail.bio），与签名 signature 分开；旧缓存无此键可解码。
     var bio: String? = nil
+    /// Readme（getInfo detail.readme，编辑资料回填）；旧缓存无此键可解码。
+    var readme: String? = nil
     /// 加入天数（由 getInfo detail.created_at 计算），拿不到为 nil，界面隐藏该项。
     var joinedDays: Int? = nil
 
@@ -157,6 +165,24 @@ struct SeekMailItem: Identifiable, Hashable {
     var receivedAtText: String
 }
 
+/// 鸡腿流水（/api/account/credit/page-N，行 = [变动, 余额, 理由, 时间]）。
+struct CreditRecord: Identifiable, Hashable {
+    var id: String
+    var diff: Int
+    var balance: Int
+    var reason: String
+    var timeText: String
+}
+
+/// 星辰记录（/api/stardust/list，cursor 分页）。
+struct StardustRecord: Identifiable, Hashable {
+    var id: Int
+    var diff: Int
+    var reason: String
+    var peerUID: Int?
+    var timeText: String
+}
+
 struct NoticeItem: Identifiable, Hashable {
     var id: String
     var title: String
@@ -188,7 +214,8 @@ struct ChatMessage: Identifiable, Hashable {
 enum Category: String, CaseIterable, Identifiable {
     case all = "全部", recommend = "推荐", daily = "日常", tech = "技术", info = "情报",
          review = "测评", trade = "交易", carpool = "拼车", promotion = "推广",
-         life = "生活", dev = "Dev", expose = "曝光", sandbox = "沙盒"
+         life = "生活", dev = "Dev", photoShare = "贴图", expose = "曝光",
+         inside = "内版", sandbox = "沙盒"
     var id: String { rawValue }
     var slug: String? {
         switch self {
@@ -196,9 +223,23 @@ enum Category: String, CaseIterable, Identifiable {
         case .daily: return "daily"; case .tech: return "tech"; case .info: return "info"
         case .review: return "review"; case .trade: return "trade"; case .carpool: return "carpool"
         case .promotion: return "promotion"; case .life: return "life"; case .dev: return "dev"
-        case .expose: return "expose"; case .sandbox: return "sandbox"
+        case .photoShare: return "photo-share"; case .expose: return "expose"
+        case .inside: return "inside"; case .sandbox: return "sandbox"
         }
     }
+    static func fromSlug(_ slug: String?) -> Category? {
+        guard let slug else { return nil }
+        return allCases.first { $0.slug == slug }
+    }
+}
+
+/// 用户等级由鸡腿数按官网算法计算：达到 100×等级²，最高 6 级
+/// （iNod 接口记录；账号 rank 字段是阅读限制语义，不是显示等级时用它兜底）。
+func levelFromCoin(_ coin: Int?) -> Int? {
+    guard let coin, coin >= 0 else { return nil }
+    var lv = 0
+    while lv < 6, coin >= 100 * (lv + 1) * (lv + 1) { lv += 1 }
+    return lv
 }
 
 enum SortMode: String, CaseIterable { case newPost = "新帖子", newComment = "新评论"

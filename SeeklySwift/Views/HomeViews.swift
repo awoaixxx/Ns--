@@ -44,6 +44,10 @@ struct HomeView: View {
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
     @State private var pinnedIndex = 0
+    @State private var pinnedVisible = false
+    @State private var pinnedManualAt = Date.distantPast
+    @State private var pinnedAutoAdvancing = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -157,6 +161,12 @@ struct HomeView: View {
                                     Text(post.category).font(.system(size: 11))
                                         .foregroundColor(.secondary)
                                 }
+                                if let r = post.requiredLevel, r > 0 {
+                                    Text(r == 255 ? "私密" : "Lv.\(r)")
+                                        .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                                }
                             }
                             Text(post.title)
                                 .font(settings.font(16, weight: .semibold))
@@ -193,6 +203,28 @@ struct HomeView: View {
         .tabViewStyle(.page(indexDisplayMode: .always))
         .frame(height: 138)
         .onChange(of: vm.pinned.count) { _, _ in pinnedIndex = 0 }
+        .onChange(of: pinnedIndex) { _, _ in
+            // 手动左右滑后重置自动计时；自动推进不算手动
+            if !pinnedAutoAdvancing { pinnedManualAt = Date() }
+            pinnedAutoAdvancing = false
+        }
+        .onAppear { pinnedVisible = true }
+        .onDisappear { pinnedVisible = false }
+        .task {
+            // 自动轮换：约 4 秒滑下一个并循环；手动滑后重新计时；
+            // 列表滚离顶部（顶栏已隐藏）/页面不可见/切后台时暂停。
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard pinnedVisible, scenePhase == .active, vm.pinned.count > 1,
+                      chrome.topOffset < 20,
+                      Date().timeIntervalSince(pinnedManualAt) >= 4 else { continue }
+                pinnedAutoAdvancing = true
+                pinnedManualAt = Date()
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    pinnedIndex = (pinnedIndex + 1) % vm.pinned.count
+                }
+            }
+        }
     }
 
     private var categoryBar: some View {

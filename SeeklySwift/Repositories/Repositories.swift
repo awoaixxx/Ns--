@@ -206,6 +206,7 @@ struct PostRepository {
                           follows: jsonInt(detail, ["follows"]),
                           fans: jsonInt(detail, ["fans"]),
                           bio: jsonStr(detail, ["bio"]),
+                          readme: jsonStr(detail, ["readme"]),
                           joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])))
         }
         let html = try await HTTPClient.shared.getHTML("/space/\(uid)")
@@ -305,16 +306,119 @@ struct ActionRepository {
                            ["content": content, "mode": "edit-comment", "commentId": cid],
                            csrf: true)
     }
-    func newPost(title: String, content: String, category: Category) async throws -> Int? {
+    /// rank = 阅读限制：0 公开 / 1–6 等级 / 255 私有（与网页 select#rank 一致，
+    /// 对照 NS Connect DiscussionReadRank）。内版 category=inside 收 5 鸡腿。
+    func newPost(title: String, content: String, category: Category, rank: Int = 0) async throws -> Int? {
         let obj = try await post("/api/content/new-discussion",
                                  ["content": content, "mode": "new-discussion", "title": title,
-                                  "category": category.slug ?? "daily", "rank": 0],
+                                  "category": category.slug ?? "daily", "rank": rank],
                                  referer: "\(NSConfig.base)/new-discussion", csrf: true)
         // 成功响应带 redirect（如 /post-123456-1），不是 postId 字段
         if let d = obj as? [String: Any], let redirect = jsonStr(d, ["redirect"]) {
             return HTMLParse.postID(from: redirect)
         }
         return nil
+    }
+
+    /// 编辑自己的主题帖：POST /api/content/edit-discussion
+    /// {mode,content,title,postId,rank}（对照 NS Connect EditableDiscussion；
+    /// 网页编辑不提交 category，这里带上用户选的分类，服务端不认则忽略）。
+    /// 已有主题改私有（rank 255）收费 10 鸡腿，调用方先确认。
+    func editDiscussion(postID: Int, title: String, content: String,
+                        category: Category, rank: Int) async throws {
+        _ = try await post("/api/content/edit-discussion",
+                           ["content": content, "mode": "edit-discussion", "title": title,
+                            "postId": postID, "rank": rank,
+                            "category": category.slug ?? "daily"],
+                           referer: "\(NSConfig.base)/post-\(postID)-1", csrf: true)
+    }
+
+    /// 保存 Bio/签名/Readme：POST /api/account/introduction {bio,signature,readme}
+    /// （对照 NS Connect NodeSeekProfileEditClient，与网页 /setting#introduction 一致）。
+    func updateIntroduction(bio: String, signature: String, readme: String) async throws {
+        _ = try await post("/api/account/introduction",
+                           ["bio": bio, "signature": signature, "readme": readme],
+                           referer: "\(NSConfig.base)/setting")
+    }
+
+    /// 上传头像：POST /api/avatar/upload，multipart 字段顺序 token/name/img，
+    /// 头 x-csrf-challenge: simple-token（对照 NS Connect ProfileAvatarUploader，
+    /// token 是网页组件的固定值）。调用方先把图裁成方形 PNG。
+    func uploadAvatar(pngData: Data) async throws {
+        let boundary = "NodeSeekBoundary-\(UUID().uuidString)"
+        var req = URLRequest(url: URL(string: NSConfig.base + "/api/avatar/upload")!)
+        req.httpMethod = "POST"; req.timeoutInterval = 60
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.setValue("simple-token", forHTTPHeaderField: "x-csrf-challenge")
+        req.setValue(NSConfig.base, forHTTPHeaderField: "Origin")
+        req.setValue(NSConfig.base + "/setting", forHTTPHeaderField: "Referer")
+        req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+        let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
+        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        var body = Data()
+        for (name, value) in [("token", "123456798"), ("name", "avatar")] {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"img\"; filename=\"img.png\"\r\nContent-Type: image/png\r\n\r\n".utf8))
+        body.append(pngData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        req.httpBody = body
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw NSErr.msg("上传时间最短间隔为一分钟") }
+        let text = String(decoding: data, as: UTF8.self)
+        if HTTPClient.isCloudflare(text, status: status) { throw NSErr.cloudflare }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) else {
+            throw NSErr.http(status, text)
+        }
+        try checkSuccess(obj)
+    }
+
+    /// 鸡腿流水：GET /api/account/credit/page-N（每页 20，最多 100 页），
+    /// data 行 = [变动, 余额, 理由, 时间]（对照 NS Connect UserCreditRecord）。
+    func creditRecords(page: Int) async throws -> (records: [CreditRecord], total: Int) {
+        let p = min(100, max(1, page))
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/account/credit/page-\(p)", extra: ["Referer": NSConfig.base + "/credit"])
+        try checkSuccess(obj)
+        let d = obj as? [String: Any] ?? [:]
+        let rows = d["data"] as? [[Any]] ?? []
+        let records: [CreditRecord] = rows.enumerated().compactMap { i, row in
+            guard row.count >= 4 else { return nil }
+            func int(_ v: Any) -> Int { (v as? Int) ?? (v as? Double).map(Int.init) ?? Int("\(v)") ?? 0 }
+            return CreditRecord(id: "\(p)-\(i)-\(row[3])", diff: int(row[0]), balance: int(row[1]),
+                                reason: "\(row[2])", timeText: englishRelative("\(row[3])"))
+        }
+        return (records, jsonInt(d, ["total"]) ?? records.count)
+    }
+
+    /// 星辰记录：GET /api/stardust/list?member_id=&count=20&before_id=cursor
+    /// （对照 NS Connect loadStardust，cursor 分页不能用页码代替）。
+    func stardustRecords(uid: Int, beforeID: Int? = nil)
+        async throws -> (records: [StardustRecord], cursor: Int?, hasMore: Bool) {
+        var path = "/api/stardust/list?member_id=\(uid)&count=20"
+        if let beforeID { path += "&before_id=\(beforeID)" }
+        let obj = try await HTTPClient.shared.requestJSON(
+            path, extra: ["Referer": "\(NSConfig.base)/space/\(uid)"])
+        try checkSuccess(obj)
+        let d = obj as? [String: Any] ?? [:]
+        let items = d["records"] as? [[String: Any]] ?? []
+        let records: [StardustRecord] = items.compactMap { r in
+            guard let id = jsonInt(r, ["id"]) else { return nil }
+            let sender = jsonInt(r, ["member_id", "sender_id"])
+            let peer = jsonInt(r, ["peer_id", "receiver_id"])
+            var diff = jsonInt(r, ["diff", "amount", "count", "stardust"]) ?? 0
+            if diff > 0, sender == uid, peer != uid { diff = -diff }
+            let type = jsonStr(r, ["type"]) ?? ""
+            let reason = jsonStr(r, ["reason", "description", "remark"])
+                ?? (type == "transfer" ? "转账" : type == "upvote" ? "点赞" : type)
+            return StardustRecord(id: id, diff: diff, reason: reason,
+                                  peerUID: sender == uid ? peer : sender,
+                                  timeText: englishRelative(jsonStr(r, ["created_at", "time"]) ?? ""))
+        }
+        let cursor = jsonInt(d, ["cursor"]) ?? records.last?.id
+        let hasMore = (d["hasMore"] as? Bool) ?? (d["has_more"] as? Bool) ?? (records.count >= 20)
+        return (records, cursor, hasMore)
     }
 
     // 主楼 commentId 缓存：点赞/鸡腿/反对传的是主楼评论 ID，不是 postId

@@ -186,10 +186,12 @@ struct PostRow: View {
                     if post.pinned {
                         Image(systemName: "bookmark.fill").foregroundColor(settings.accent).font(.system(size: 14))
                     }
-                    if let lv = post.level {
-                        Text("Lv.\(lv)").font(.system(size: 11, weight: .medium)).foregroundColor(settings.accent)
+                    // 阅读等级徽标（发帖人设置）：Lv.1–Lv.6 / 私密，公开不显示
+                    if let r = post.requiredLevel, r > 0 {
+                        Text(r == 255 ? "私密" : "Lv.\(r)")
+                            .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(settings.accent.opacity(0.14)).cornerRadius(5)
+                            .background(Color.orange.opacity(0.14)).cornerRadius(5)
                     }
                 }
                 HStack(spacing: 4) {
