@@ -121,3 +121,19 @@ SOFTWARE.
 - 置顶轮播数据：rotateTopics 在首页全部配置根（temp-script +
   captured-config）中递归查找，旧实现只查一份导致漏抓只剩一条。
 - 回复栏展开图标、主页评论行高/用户名/返回箭头为用户要求。
+
+## 1.1.0 参考记录
+
+- 编辑资料签名回填：NS Connect `NodeSeekProfileEditClient` 的
+  `IntroductionResponse.Detail` CodingKeys 为
+  `signatureMarkdown = "signature_markdown"`；旧代码读驼峰名导致
+  签名回填为空，现按 `signature_markdown` 读取。
+- 特殊标签：NS Connect `NodeSeekUserContentClient.loadProfile`
+  解析 getInfo `detail.roles[].display_text`（交易中介/管理/服主等）；
+  详情徽章选择器 `.author-info .nsk-badge/.role-tag` 中非楼主/非 Lv
+  的文字一并作为特殊标签，两处合并去重。
+- 加入天数与等级同一次裸 getInfo 取齐（`detail.created_at` +
+  `detail.rank`，对照 `NodeSeekAuthorRankClient`），按 uid 缓存，
+  不每楼多发请求。
+- @提及导航上提到详情根视图统一注册，正文去掉 textSelection
+  （会吞链接点击）；别人主页版式照用户提供的 Seekly 截图。

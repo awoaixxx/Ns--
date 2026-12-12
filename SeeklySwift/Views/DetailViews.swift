@@ -51,6 +51,10 @@ struct PostDetailView: View {
     @State private var translated: String?
     @State private var translating = false
     @State private var showStickers = false
+    /// @提及导航目标：只在详情根视图注册一份 navigationDestination，
+    /// 评论区每条 BlocksView 只回调到这里（LazyVStack 里多份注册点不动）。
+    @State private var mentionTarget: MentionTarget?
+    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
@@ -85,6 +89,9 @@ struct PostDetailView: View {
         }
         .hidesBottomBar()
         .navigationBarHidden(true)
+        .navigationDestination(item: $mentionTarget) { t in
+            UserProfileView(uid: t.uid, name: t.name)
+        }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
         }
@@ -212,14 +219,11 @@ struct PostDetailView: View {
                                 .foregroundColor(.primary)
                                 .padding(.vertical, 2).contentShape(Rectangle())
                         }
-                        Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(settings.accent.opacity(0.15)).cornerRadius(5)
+                        OPBadge()
                         if let lv = d.level ?? summary.level {
-                            Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                            LevelBadge(level: lv, joinedDays: d.authorJoinedDays)
                         }
+                        RoleBadges(roles: d.authorRoles)
                     }
                     Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
@@ -227,9 +231,9 @@ struct PostDetailView: View {
             }
             if let translated {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
-                    .padding(12).background(settings.accent.opacity(0.07)).cornerRadius(10)
+                    .padding(12).background(Color.orange.opacity(0.07)).cornerRadius(10)
             } else {
-                BlocksView(blocks: d.blocks)
+                BlocksView(blocks: d.blocks, onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) })
             }
             actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
         }
@@ -246,7 +250,8 @@ struct PostDetailView: View {
         Divider()
 
         ForEach(d.comments) { c in
-            CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } })
+            CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
+                       onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) })
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
@@ -388,14 +393,17 @@ struct CommentRow: View {
     var comment: CommentItem
     var postID: Int
     var onChanged: () -> Void
+    var onMention: ((Int, String) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @State private var expanded: Bool
     @State private var showEdit = false
     @State private var showReply = false
     @State private var showShare = false
     @State private var toast: String?
-    init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void) {
+    init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
+         onMention: ((Int, String) -> Void)? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
+        self.onMention = onMention
         _expanded = State(initialValue: AppSettings.shared.autoExpand)
     }
     var body: some View {
@@ -412,16 +420,11 @@ struct CommentRow: View {
                                 .foregroundColor(.primary)
                                 .padding(.vertical, 2).contentShape(Rectangle())
                         }
-                        if comment.isOP {
-                            Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(settings.accent.opacity(0.15)).cornerRadius(5)
-                        }
+                        if comment.isOP { OPBadge() }
                         if let lv = comment.level {
-                            Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                            LevelBadge(level: lv, joinedDays: comment.joinedDays)
                         }
+                        RoleBadges(roles: comment.roles)
                     }
                     Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
@@ -442,11 +445,11 @@ struct CommentRow: View {
                 Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
             }
             .font(.system(size: 14)).foregroundColor(.secondary)
-            BlocksView(blocks: comment.blocks)
+            BlocksView(blocks: comment.blocks, onMention: onMention)
             if settings.showSignature, let sig = comment.signature, !sig.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
-                    Text(sig).font(settings.font(14)).foregroundColor(settings.accent)
+                    Text(sig).font(settings.font(14)).foregroundColor(.orange)
                 }
             }
             HStack {
@@ -482,7 +485,8 @@ struct CommentRow: View {
                         }
                         if expanded {
                             ForEach(comment.children) { child in
-                                CommentRow(comment: child, postID: postID, onChanged: onChanged)
+                                CommentRow(comment: child, postID: postID, onChanged: onChanged,
+                                           onMention: onMention)
                             }
                         }
                     }

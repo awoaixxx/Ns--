@@ -243,7 +243,7 @@ struct ChatView: View {
                                 VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
                                     Text(m.text).font(settings.font(15))
                                         .padding(.horizontal, 12).padding(.vertical, 8)
-                                        .background(m.mine ? settings.accent : Color.secondary.opacity(0.14))
+                                        .background(m.mine ? Color.orange : Color.secondary.opacity(0.14))
                                         .foregroundColor(m.mine ? .white : .primary)
                                         .cornerRadius(16)
                                     Text(m.timeText).font(.caption2).foregroundColor(.secondary)
@@ -287,109 +287,260 @@ struct ChatView: View {
 
 // MARK: - User profile
 struct UserProfileView: View {
-    var uid: Int; var name: String = ""
-    @Environment(\.dismiss) var dismiss
+    var uid: Int
+    var name: String
     @EnvironmentObject var settings: AppSettings
-    @EnvironmentObject var local: LocalStore
+    @EnvironmentObject var session: SessionStore
+    @Environment(\.dismiss) var dismiss
     @State private var user: NSUser?
-    @State private var tab = "posts"
+    @State private var tab = 0   // 0概况 1主题帖 2评论（照 Seekly 别人主页）
     @State private var posts: [PostSummary] = []
+    @State private var comments: [PostSummary] = []
+    @State private var loading = true
     @State private var error: String?
-    @State private var toast: String?
+    @State private var following = false
     @State private var selected: PostSummary?
-    /// 标题与头部一律显示真用户名：接口名是占位时用传入的真名，
-    /// 都没有才退回「用户{uid}」，绝不显示「NodeSeek-用户空间」。
+    @State private var toast: String?
     private var displayName: String {
-        if let u = user, !isPlaceholderName(u.name) { return u.displayName }
-        let passed = sanitizedDisplayName(name, uid: uid)
-        if !isPlaceholderName(passed) { return passed }
-        return user?.displayName ?? passed
+        sanitizedDisplayName(user?.name ?? name, uid: uid)
     }
+    private var isSelf: Bool { session.currentUser?.uid == uid }
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
-                VStack(spacing: 10) {
-                    AvatarView(uid: uid, pageURL: user?.avatarURL, size: 76, name: displayName)
+            VStack(spacing: 14) {
+                header
+                if !isSelf { actionButtons }
+                tabBar
+                if loading { ProgressView().padding(24) }
+                if let error {
+                    Text(error).font(.footnote).foregroundColor(.secondary).padding(.horizontal, 16)
+                }
+                switch tab {
+                case 1:
+                    if posts.isEmpty && !loading {
+                        Text("暂无主题帖").foregroundColor(.secondary).padding(30)
+                    }
+                    ForEach(posts, id: \.listID) { post in
+                        Button { selected = post } label: { PostRow(post: post, card: true) }
+                            .buttonStyle(.plain)
+                    }
+                case 2:
+                    if comments.isEmpty && !loading {
+                        Text("暂无评论").foregroundColor(.secondary).padding(30)
+                    }
+                    ForEach(comments, id: \.listID) { row in
+                        Button { selected = row } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.title).font(settings.font(15, weight: .medium))
+                                    .foregroundColor(.primary).lineLimit(2)
+                                if !row.category.isEmpty {
+                                    Text(row.category).font(settings.font(14))
+                                        .foregroundColor(.secondary).lineLimit(2)
+                                }
+                                if !row.timeText.isEmpty {
+                                    Text(row.timeText).font(.footnote).foregroundColor(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(Color.secondary.opacity(0.07))
+                            .cornerRadius(14)
+                            .padding(.horizontal, 12)
+                        }.buttonStyle(.plain)
+                    }
+                default:
+                    overview
+                }
+                Color.clear.frame(height: 30)
+            }
+            .padding(.top, 8)
+        }
+        .background(Color.secondary.opacity(0.06))
+        .hidesBottomBar()
+        .navigationBarHidden(true)
+        .safeAreaInset(edge: .top) { topBar }
+        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .task { await load() }
+        .task(id: tab) { await loadTab() }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                Text(toast).font(.footnote).foregroundColor(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Color.black.opacity(0.75)).cornerRadius(16)
+                    .padding(.bottom, 30)
+            }
+        }
+    }
+    /// 顶栏：返回圆钮 / 用户名 / ···圆钮（菜单只放真实动作）。
+    private var topBar: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.primary).frame(width: 40, height: 40)
+            }.glassCapsule(radius: 20)
+            Spacer()
+            Text(displayName).font(settings.font(16, weight: .semibold)).lineLimit(1)
+            Spacer()
+            Menu {
+                Button("复制主页链接") {
+                    UIPasteboard.general.string = "\(NSConfig.base)/space/\(uid)"
+                    showToast("已复制主页链接")
+                }
+                Button("复制 UID") {
+                    UIPasteboard.general.string = "\(uid)"
+                    showToast("已复制 UID")
+                }
+                if !isSelf {
+                    Button("屏蔽该用户", role: .destructive) {
+                        Task {
+                            do {
+                                try await ActionRepository().blockMember(name: displayName)
+                                showToast("已屏蔽")
+                            } catch { showToast("屏蔽失败") }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.primary).frame(width: 40, height: 40)
+            }.glassCapsule(radius: 20)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                AvatarView(uid: uid, pageURL: user?.avatarURL, size: 72, name: displayName)
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(displayName).font(settings.font(19, weight: .bold))
-                        if let lv = user?.level {
-                            Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.secondary.opacity(0.14)).cornerRadius(5)
-                        }
+                            .foregroundColor(.primary).lineLimit(1)
+                        // 等级必显示：getInfo rank 缺失已在仓库层按 coin 兜底到 0
+                        LevelBadge(level: user?.level ?? 0)
+                        RoleBadges(roles: user?.roles ?? [])
+                        Spacer()
                     }
                     Text(metaLine).font(.footnote).foregroundColor(.secondary)
-                    if let bio = user?.bio, !bio.isEmpty {
-                        Text(bio).font(settings.font(14)).foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    if let sig = user?.signature, !sig.isEmpty {
-                        Text(sig).font(settings.font(14)).foregroundColor(settings.accent)
-                    }
-                    HStack(spacing: 14) {
-                        Button(user?.following == true ? "已关注" : "关注") { Task { await follow() } }
-                            .padding(.horizontal, 22).padding(.vertical, 8)
-                            .background(settings.accent).foregroundColor(.white).cornerRadius(20)
-                        NavigationLink {
-                            ChatView(thread: MessageThread(uid: uid, name: displayName,
-                                                           avatarURL: user?.avatarURL, lastText: "", timeText: ""))
-                        } label: {
-                            Text("私信").padding(.horizontal, 22).padding(.vertical, 8)
-                                .background(Color.secondary.opacity(0.12)).cornerRadius(20)
-                                .foregroundColor(.primary)
-                        }
-                    }
-                }.padding(20)
-                Picker("", selection: $tab) {
-                    Text("帖子").tag("posts"); Text("收藏").tag("favorites")
-                    Text("评论").tag("comments"); Text("关注").tag("following")
                 }
-                .pickerStyle(.segmented).padding(.horizontal, 16).padding(.bottom, 8)
-                if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts, id: \.listID) { post in
-                    Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
-                        .buttonStyle(.plain)
-                    Divider().padding(.leading, 16)
-                }
-                if posts.isEmpty && error == nil { Text("暂无内容").foregroundColor(.secondary).padding(24) }
+            }
+            HStack(spacing: 0) {
+                stat(user?.follows, "关注")
+                stat(user?.fans, "粉丝")
+                stat(user?.postCount, "主题帖")
+                stat(user?.commentCount, "评论")
             }
         }
-        .navigationTitle(displayName).navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(true)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                }
-                .accessibilityLabel("返回")
-            }
-        }
-        .hidesBottomBar()
-        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
-        .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
-            message: { Text(toast ?? "") }
-        .task { await loadUser() }
-        .task(id: tab) { await loadPosts() }
+        .padding(16)
+        .background(Color(.systemBackground))
+        .cornerRadius(16)
+        .padding(.horizontal, 12)
     }
     private var metaLine: String {
         var parts = ["UID \(uid)"]
-        if let d = user?.joinedDays { parts.append("加入 \(d) 天") }
-        if let f = user?.follows { parts.append("关注 \(f)") }
-        if let f = user?.fans { parts.append("粉丝 \(f)") }
+        if let days = user?.joinedDays { parts.append("加入 \(days) 天") }
         return parts.joined(separator: " · ")
     }
-    private func loadUser() async {
-        do { user = try await PostRepository().user(uid: uid) }
-        catch { self.error = error.localizedDescription }
+    private func stat(_ value: Int?, _ label: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value.map(String.init) ?? "—")
+                .font(settings.font(16, weight: .bold)).foregroundColor(.primary)
+            Text(label).font(.footnote).foregroundColor(.secondary)
+        }.frame(maxWidth: .infinity)
     }
-    private func loadPosts() async {
-        posts = (try? await PostRepository().userPosts(uid: uid, tab: tab, page: 1)) ?? []
+    private var actionButtons: some View {
+        HStack(spacing: 12) {
+            Button {
+                Task {
+                    do {
+                        try await ActionRepository().follow(uid: uid)
+                        following.toggle()
+                        if var u = user {
+                            u.fans = max(0, (u.fans ?? 0) + (following ? 1 : -1))
+                            user = u
+                        }
+                    } catch { showToast("操作失败") }
+                }
+            } label: {
+                Text(following ? "已关注" : "关注")
+                    .font(settings.font(15, weight: .semibold))
+                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                    .background(following ? Color.secondary.opacity(0.15) : settings.accent)
+                    .foregroundColor(following ? .primary : .white)
+                    .cornerRadius(12)
+            }
+            NavigationLink {
+                ChatView(thread: MessageThread(uid: uid, name: displayName,
+                                               avatarURL: user?.avatarURL,
+                                               lastText: "", timeText: ""))
+            } label: {
+                Text("私信").font(settings.font(15, weight: .semibold))
+                    .frame(maxWidth: .infinity).padding(.vertical, 11)
+                    .background(Color(.systemBackground))
+                    .foregroundColor(.primary)
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.secondary.opacity(0.25)))
+                    .cornerRadius(12)
+            }
+        }.padding(.horizontal, 12)
     }
-    private func follow() async {
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(["概况", "主题帖", "评论"].enumerated()), id: \.offset) { i, title in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = i }
+                } label: {
+                    Text(title).font(settings.font(14, weight: tab == i ? .semibold : .regular))
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .background(tab == i ? Color.primary : Color.clear)
+                        .foregroundColor(tab == i ? Color(.systemBackground) : .secondary)
+                        .cornerRadius(10)
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Color.secondary.opacity(0.12))
+        .cornerRadius(13)
+        .padding(.horizontal, 12)
+    }
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("介绍").font(settings.font(15, weight: .semibold))
+            if let bio = user?.bio, !bio.isEmpty {
+                Text(bio).font(settings.font(15)).foregroundColor(.primary)
+            }
+            if let sig = user?.signature, !sig.isEmpty {
+                Text(sig).font(settings.font(14)).foregroundColor(.orange)
+            }
+            if let readme = user?.readme, !readme.isEmpty {
+                Text(readme).font(settings.font(14)).foregroundColor(.secondary)
+            }
+            if (user?.bio ?? "").isEmpty && (user?.signature ?? "").isEmpty
+                && (user?.readme ?? "").isEmpty && !loading {
+                Text("这个人很懒，什么都没写").font(settings.font(14)).foregroundColor(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.systemBackground))
+        .cornerRadius(16)
+        .padding(.horizontal, 12)
+    }
+    private func showToast(_ text: String) {
+        toast = text
+        Task { try? await Task.sleep(nanoseconds: 1_600_000_000); toast = nil }
+    }
+    private func load() async {
+        loading = true; error = nil; defer { loading = false }
         do {
-            try await ActionRepository().follow(uid: uid)
-            user?.following.toggle(); toast = "操作成功"
-        } catch { toast = "操作失败：\(error.localizedDescription)" }
+            let u = try await PostRepository().user(uid: uid)
+            user = u; following = u.following
+        } catch { self.error = error.localizedDescription }
+    }
+    private func loadTab() async {
+        if tab == 1 && posts.isEmpty {
+            posts = (try? await PostRepository().userPosts(uid: uid, tab: "posts", page: 1)) ?? []
+        } else if tab == 2 && comments.isEmpty {
+            comments = (try? await PostRepository().userPosts(uid: uid, tab: "comments", page: 1)) ?? []
+        }
     }
 }

@@ -403,6 +403,15 @@ enum HTMLParse {
                 lv = cfgInt(poster, ["rank", "level", "member_rank"])
                     ?? levelFromCoin(cfgInt(poster, ["coin"]))
             }
+            // 特殊标签：author-info 徽章里非楼主/非 Lv 的文字
+            // （交易中介/管理/版主/临时禁言/Dev 等），界面粉色显示；
+            // getInfo roles 还会再补一份，仓库层合并去重。
+            var roleTags: [String] = []
+            for badge in sel(el, ".author-info .nsk-badge, .author-info .role-tag") {
+                let t = text(badge)
+                if t.isEmpty || t == "楼主" || level(in: t) != nil { continue }
+                if !roleTags.contains(t) { roleTags.append(t) }
+            }
             let timeEl = sel(el, ".date-created time").first
             var time = text(timeEl)
             if time.isEmpty { time = (try? timeEl?.attr("title")) ?? "" }
@@ -419,6 +428,7 @@ enum HTMLParse {
                 commentID: commentID, floor: floor, author: author, authorUID: auid,
                 avatarURL: avatarSrc(in: el), level: lv,
                 timeText: englishRelative(time), blocks: blks, signature: sig,
+                roles: roleTags,
                 rawText: markdown ?? blks.map { $0.text }.joined(separator: "\n"))
             // 反应计数以配置为准：upvoteCount=点赞，likeCount=鸡腿，dislikeCount=反对
             item.likes = cfgInt(cfg, ["upvoteCount"]) ?? 0
@@ -429,6 +439,7 @@ enum HTMLParse {
 
         var opAuthor = ""; var opUID: Int?; var opAvatar: String?
         var opLevel: Int?; var opTime = ""; var opBlocks: [ContentBlock] = []
+        var opRoles: [String] = []
         var mainCommentID: Int?
         var rawContent = ""
         var likes = 0, chicken = 0, dislikes = 0
@@ -436,6 +447,7 @@ enum HTMLParse {
             let main = parseItem(bodyItem, fallbackFloor: 0)
             opAuthor = main.author; opUID = main.authorUID; opAvatar = main.avatarURL
             opLevel = main.level; opTime = main.timeText; opBlocks = main.blocks
+            opRoles = main.roles
             mainCommentID = main.commentID; rawContent = main.rawText
             likes = main.likes; chicken = main.chicken; dislikes = main.dislikes
         }
@@ -509,6 +521,7 @@ enum HTMLParse {
         detail.likes = likes; detail.chicken = chicken; detail.dislikes = dislikes
         detail.favorited = cfgBool(postData, ["collected"]) ?? false
         detail.mainCommentID = mainCommentID
+        detail.authorRoles = opRoles
         detail.requiredLevel = cfgInt(postData, ["rank"])
         detail.categorySlug = cfgStr(postData, ["category"])
         detail.rawContent = rawContent

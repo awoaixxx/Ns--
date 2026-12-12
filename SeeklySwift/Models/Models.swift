@@ -54,6 +54,10 @@ struct CommentItem: Identifiable, Hashable {
     var timeText: String
     var blocks: [ContentBlock]
     var signature: String?
+    /// 特殊标签（中介/管理/版主等）：详情徽章解析 + getInfo roles。
+    var roles: [String] = []
+    /// 加入天数（getInfo created_at，与等级同一请求补齐）。
+    var joinedDays: Int? = nil
     var likes: Int = 0
     var chicken: Int = 0
     var dislikes: Int = 0
@@ -83,6 +87,10 @@ struct PostDetail {
     var mainCommentID: Int? = nil
     /// 阅读限制 rank：0 公开 / 1–6 等级 / 255 私有（发帖人设置）。
     var requiredLevel: Int? = nil
+    /// 楼主特殊标签（中介/管理/版主等）。
+    var authorRoles: [String] = []
+    /// 楼主加入天数（getInfo created_at）。
+    var authorJoinedDays: Int? = nil
     /// 板块 slug（编辑帖子回填分类）。
     var categorySlug: String? = nil
     /// 主楼 Markdown 原文（编辑帖子回填正文）。
@@ -110,6 +118,8 @@ struct NSUser: Identifiable, Hashable, Codable {
     var readme: String? = nil
     /// 加入天数（由 getInfo detail.created_at 计算），拿不到为 nil，界面隐藏该项。
     var joinedDays: Int? = nil
+    /// 特殊标签（getInfo detail.roles[].display_text，如交易中介/管理/服主）。
+    var roles: [String]? = nil
 
     /// 界面显示名：一律用户名。旧缓存里 name 若存成了邮箱，不把邮箱当名字显示。
     var displayName: String { sanitizedDisplayName(name, uid: uid) }

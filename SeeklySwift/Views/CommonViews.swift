@@ -211,7 +211,7 @@ struct PostRow: View {
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
                         .lineLimit(titleLines)
                     if post.pinned {
-                        Image(systemName: "bookmark.fill").foregroundColor(settings.accent).font(.system(size: 14))
+                        Image(systemName: "bookmark.fill").foregroundColor(.orange).font(.system(size: 14))
                     }
                     // 阅读等级徽标（发帖人设置）：Lv.1–Lv.6 / 私密，公开不显示
                     if let r = post.requiredLevel, r > 0 {
@@ -263,13 +263,52 @@ struct PostRow: View {
     }
 }
 
+// MARK: - 徽标（颜色固定，不随配色变：楼主/等级橙、特殊标签粉、Lv0 红）
+struct OPBadge: View {
+    var body: some View {
+        Text("楼主").font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.orange.opacity(0.14)).cornerRadius(5)
+            .fixedSize()
+    }
+}
+struct LevelBadge: View {
+    var level: Int
+    var joinedDays: Int? = nil
+    var body: some View {
+        let c: Color = level == 0 ? .red : .orange
+        Text(joinedDays.map { "Lv \(level) · \($0)天" } ?? "Lv \(level)")
+            .font(.system(size: 11, weight: .medium)).foregroundColor(c)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(c.opacity(0.14)).cornerRadius(5)
+            .fixedSize()
+    }
+}
+struct RoleBadge: View {
+    var text: String
+    var body: some View {
+        Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(.pink)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.pink.opacity(0.14)).cornerRadius(5)
+            .fixedSize()
+    }
+}
+/// 特殊标签一排（中介/管理/版主等，粉色）。
+struct RoleBadges: View {
+    var roles: [String]
+    var body: some View {
+        ForEach(roles, id: \.self) { RoleBadge(text: $0) }
+    }
+}
+
 // MARK: - Content blocks renderer
 struct BlocksView: View {
     var blocks: [ContentBlock]
+    /// @提及点击回调（uid, name）：导航由详情根视图统一接，
+    /// 不能在每条评论的 BlocksView 里各自注册 navigationDestination
+    /// （LazyVStack 里多份注册会互相冲突、点不动）。
+    var onMention: ((Int, String) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
-    /// @提及点击目标（uid 已知直接跳；纯文本 @ 按名解析后跳）。
-    @State private var mentionTarget: MentionTarget?
-    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { b in
@@ -277,10 +316,10 @@ struct BlocksView: View {
                 case .paragraph:
                     if let link = b.linkURL, !link.contains("/space/"),
                        let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
-                        Link(b.text, destination: u).font(settings.font(16)).foregroundColor(settings.accent)
+                        Link(b.text, destination: u).font(settings.font(16)).foregroundColor(.orange)
                     } else {
+                        // 不能开 textSelection：会吞掉 @提及链接的点击
                         Text(richText(b)).font(settings.font(16)).lineSpacing(4)
-                            .textSelection(.enabled)
                     }
                 case .heading(let lvl):
                     Text(richText(b)).font(settings.font(lvl <= 2 ? 20 : 17, weight: .bold))
@@ -292,7 +331,7 @@ struct BlocksView: View {
                     .background(Color.secondary.opacity(0.1)).cornerRadius(8)
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
-                        Rectangle().fill(settings.accent.opacity(0.6)).frame(width: 3)
+                        Rectangle().fill(Color.orange.opacity(0.6)).frame(width: 3)
                         Text(richText(b)).font(settings.font(15)).foregroundColor(.secondary)
                     }
                 case .image:
@@ -309,7 +348,7 @@ struct BlocksView: View {
                 case .taskItem(let done):
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: done ? "checkmark.square.fill" : "square")
-                            .foregroundColor(done ? settings.accent : .secondary)
+                            .foregroundColor(done ? .orange : .secondary)
                         Text(richText(b)).font(settings.font(16))
                             .foregroundColor(done ? .secondary : .primary)
                     }.padding(.leading, 6)
@@ -324,12 +363,12 @@ struct BlocksView: View {
                     .background(Color.secondary.opacity(0.07)).cornerRadius(8)
                 case .callout(let type):
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(type).font(settings.font(14, weight: .bold)).foregroundColor(settings.accent)
+                        Text(type).font(settings.font(14, weight: .bold)).foregroundColor(.orange)
                         Text(richText(b)).font(settings.font(15))
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(settings.accent.opacity(0.08)).cornerRadius(8)
-                    .overlay(Rectangle().fill(settings.accent).frame(width: 3), alignment: .leading)
+                    .background(Color.orange.opacity(0.08)).cornerRadius(8)
+                    .overlay(Rectangle().fill(Color.orange).frame(width: 3), alignment: .leading)
                 }
             }
         }
@@ -342,24 +381,21 @@ struct BlocksView: View {
             if url.host == "user", let uid = Int(name), uid > 0 {
                 let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "name" }?.value ?? ""
-                mentionTarget = MentionTarget(uid: uid, name: q)
+                onMention?(uid, q)
             } else if url.host == "mention", !name.isEmpty {
                 Task {
                     if let uid = await PostRepository().resolveUID(name: name) {
-                        mentionTarget = MentionTarget(uid: uid, name: name)
+                        onMention?(uid, name)
                     }
                 }
             }
             return .handled
         })
-        .navigationDestination(item: $mentionTarget) { t in
-            UserProfileView(uid: t.uid, name: t.name)
-        }
     }
     private func inlineMarkdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s)) ?? AttributedString(s)
     }
-    /// 正文富文本：Markdown 渲染后把 @用户名 标主题色并挂主页链接。
+    /// 正文富文本：Markdown 渲染后把 @用户名 标橙色并挂主页链接。
     /// uid 优先用解析层从 HTML @链接（/space/{uid}）提取的映射；
     /// 纯文本 @ 走 seekly://mention/{name} 点击时按名解析。
     /// 邮箱（@ 前是字母数字/./%）、行内代码、已有链接里的 @ 不误伤。
@@ -392,7 +428,7 @@ struct BlocksView: View {
             if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
             let start = attr.index(attr.startIndex, offsetByCharacters: lo)
             let end = attr.index(attr.startIndex, offsetByCharacters: hi)
-            attr[start..<end].foregroundColor = settings.accent
+            attr[start..<end].foregroundColor = .orange
             if let uid = byName[name.lowercased()] ?? nil {
                 var comps = URLComponents()
                 comps.scheme = "seekly"; comps.host = "user"; comps.path = "/\(uid)"

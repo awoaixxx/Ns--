@@ -215,14 +215,8 @@ struct ProfileView: View {
                                     Text(u.displayName)
                                         .font(settings.font(20, weight: .bold))
                                         .foregroundColor(.primary).lineLimit(1)
-                                    if let lv = u.level {
-                                        Text("Lv \(lv)")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(.orange)
-                                            .padding(.horizontal, 7).padding(.vertical, 2)
-                                            .background(Color.orange.opacity(0.14))
-                                            .cornerRadius(5)
-                                    }
+                                    LevelBadge(level: u.level ?? 0)
+                                    RoleBadges(roles: u.roles ?? [])
                                 }
                                 Text(metaLine(u)).font(.subheadline).foregroundColor(.secondary)
                             }
@@ -710,11 +704,8 @@ struct ConnectionsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(u.displayName).font(settings.font(15, weight: .semibold))
-                                    if let lv = u.level {
-                                        Text("Lv \(lv)").font(.caption2).foregroundColor(.orange)
-                                            .padding(.horizontal, 5).padding(.vertical, 1)
-                                            .background(Color.orange.opacity(0.14)).cornerRadius(4)
-                                    }
+                                    LevelBadge(level: u.level ?? 0)
+                                    RoleBadges(roles: u.roles ?? [])
                                 }
                                 if let bio = u.bio, !bio.isEmpty {
                                     Text(bio).font(.footnote).foregroundColor(.secondary).lineLimit(1)
@@ -1236,10 +1227,18 @@ struct EditProfileView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
-    @State private var bio = ""
-    @State private var signature = ""
-    @State private var readme = ""
+    @State private var bio: String
+    @State private var signature: String
+    @State private var readme: String
     @State private var loaded = false
+    @State private var loadFailed = false
+    init(user: NSUser, onSaved: @escaping () -> Void) {
+        self.user = user; self.onSaved = onSaved
+        // 先用已知的当前值预填，拉取失败也不会显示空、更不会保存时清掉
+        _bio = State(initialValue: user.bio ?? "")
+        _signature = State(initialValue: user.signature ?? "")
+        _readme = State(initialValue: user.readme ?? "")
+    }
     @State private var saving = false
     @State private var toast: String?
     @State private var photoItem: PhotosPickerItem?
@@ -1274,6 +1273,10 @@ struct EditProfileView: View {
                 field("签名", placeholder: "楼层下方显示，支持 Markdown", text: $signature, lines: 2...5)
                 field("Readme", placeholder: "主页里的自我介绍，支持 Markdown", text: $readme, lines: 4...10)
                 if !loaded { ProgressView().frame(maxWidth: .infinity).padding(16) }
+                if loadFailed {
+                    Text("资料拉取失败，已显示本地缓存；为避免清空已有签名，暂时不能保存，退出重进再试")
+                        .font(.footnote).foregroundColor(.red).padding(.vertical, 8)
+                }
             }
             .padding(.horizontal, 16)
         }
@@ -1289,7 +1292,7 @@ struct EditProfileView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button(saving ? "保存中…" : "保存") { Task { await save() } }
-                    .disabled(saving || !loaded)
+                    .disabled(saving || !loaded || loadFailed)
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
@@ -1319,13 +1322,19 @@ struct EditProfileView: View {
         .padding(.vertical, 12)
     }
     private func load() async {
-        // 回填当前值：getInfo?readme=1&signature=1 的 bio/signatureMarkdown/readme
+        // 回填当前值：getInfo?readme=1&signature=1 的 bio/signature_markdown/readme
+        // （签名键名是 signature_markdown，旧代码读 signatureMarkdown 导致回填为空）。
+        // 逐字段合并：拉到的非空值覆盖，拉到空但本地有值时保留本地，
+        // 避免保存时把已有签名/Bio/Readme 清空；拉取整体失败则禁止保存。
         if let full = try? await PostRepository().user(uid: user.uid) {
-            bio = full.bio ?? ""; signature = full.signature ?? ""; readme = full.readme ?? ""
+            if let v = full.bio, !v.isEmpty { bio = v }
+            if let v = full.signature, !v.isEmpty { signature = v }
+            if let v = full.readme, !v.isEmpty { readme = v }
+            loaded = true
         } else {
-            bio = user.bio ?? ""; signature = user.signature ?? ""; readme = user.readme ?? ""
+            loadFailed = true
+            loaded = true
         }
-        loaded = true
     }
     private func save() async {
         saving = true; defer { saving = false }

@@ -37,6 +37,17 @@ private func jsonStr(_ d: [String: Any], _ keys: [String]) -> String? {
     for k in keys { if let v = d[k] as? String, !v.isEmpty { return v } }
     return nil
 }
+/// getInfo detail.roles[].display_text（对照 NS Connect loadProfile：
+/// roleNames = roles.compactMap(\.displayText)，如交易中介/管理/服主）。
+func roleNames(from detail: [String: Any]) -> [String] {
+    let roles = detail["roles"] as? [[String: Any]] ?? []
+    var out: [String] = []
+    for r in roles {
+        if let t = jsonStr(r, ["display_text", "displayText", "name"]),
+           !out.contains(t) { out.append(t) }
+    }
+    return out
+}
 private func checkSuccess(_ obj: Any) throws {
     if let d = obj as? [String: Any], let ok = d["success"] as? Bool, !ok {
         throw NSErr.msg(jsonStr(d, ["message", "msg", "error"]) ?? "操作失败（服务端拒绝）")
@@ -112,55 +123,67 @@ struct PostRepository {
         return d
     }
 
-    /// 楼层作者等级专用请求，对照 NS Connect NodeSeekAuthorRankClient：
+    /// 楼层作者资料专用请求，对照 NS Connect NodeSeekAuthorRankClient：
     /// 裸 GET /api/account/getInfo/{uid}（不带 readme/signature 重参数），
-    /// Referer 为帖子页，取 detail.rank，rank 缺失时按 coin 官网算法兜底。
-    /// 上一版走 user(uid:) 的重请求（?readme=1&signature=1）并发拉十几个，
-    /// 失败又退回抓 /space 主页 HTML，真机整页等级全空；这里轻请求+
-    /// 限并发+重试一次，失败不抓主页。
-    func authorRank(uid: Int, postID: Int) async -> Int? {
+    /// Referer 为帖子页，一次取齐等级 detail.rank（缺失按 coin 官网算法）、
+    /// 加入天数（detail.created_at）、特殊标签（detail.roles[].display_text，
+    /// 对照 NodeSeekUserContentClient.loadProfile 的 roles 解析）。
+    func authorMeta(uid: Int, postID: Int) async -> AuthorMeta? {
         for attempt in 0..<2 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
             if let obj = try? await HTTPClient.shared.requestJSON(
                 "/api/account/getInfo/\(uid)",
                 extra: ["Referer": "\(NSConfig.base)/post-\(postID)-1"]),
                let d = obj as? [String: Any], (d["success"] as? Bool) == true,
-               let detail = d["detail"] as? [String: Any],
-               let lv = jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) {
-                return lv
+               let detail = d["detail"] as? [String: Any] {
+                return AuthorMeta(
+                    level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) ?? 0,
+                    joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
+                    roles: roleNames(from: detail))
             }
         }
         return nil
     }
 
-    /// 详情等级补齐：详情 HTML 与 __config__ 里都没有作者等级
-    /// （徽章只有楼主/Dev，poster 只有 uid/name），只能按 uid 调
-    /// getInfo 取 rank（对照 NS Connect NodeSeekAuthorRankClient）。
-    /// 结果按 uid 缓存（内存+磁盘 7 天），翻页/重复进帖不重复请求。
+    /// 详情作者资料补齐：详情 HTML 与 __config__ 里都没有作者等级/
+    /// 加入天数/特殊标签全集，只能按 uid 调 getInfo 一次取齐
+    /// （对照 NS Connect NodeSeekAuthorRankClient + loadProfile roles）。
+    /// 结果按 uid 缓存（内存+磁盘 7 天），翻页/重复进帖不重复请求，
+    /// 每楼不额外发请求。
     private func fillMissingLevels(_ d: inout PostDetail) async {
-        var missing = Set<Int>()
-        if d.level == nil, let u = d.authorUID { missing.insert(u) }
-        for c in d.comments where c.level == nil {
-            if let u = c.authorUID { missing.insert(u) }
-            for ch in c.children where ch.level == nil {
-                if let u = ch.authorUID { missing.insert(u) }
-            }
+        var uids = Set<Int>()
+        if let u = d.authorUID { uids.insert(u) }
+        for c in d.comments {
+            if let u = c.authorUID { uids.insert(u) }
+            for ch in c.children { if let u = ch.authorUID { uids.insert(u) } }
         }
-        guard !missing.isEmpty else { return }
+        guard !uids.isEmpty else { return }
         let postID = d.id
-        let levels = await LevelCache.shared.levels(for: Array(missing)) { uid in
-            await self.authorRank(uid: uid, postID: postID)
+        let metas = await AuthorMetaCache.shared.metas(for: Array(uids)) { uid in
+            await self.authorMeta(uid: uid, postID: postID)
         }
-        guard !levels.isEmpty else { return }
-        if d.level == nil, let u = d.authorUID { d.level = levels[u] }
+        guard !metas.isEmpty else { return }
+        func mergeRoles(_ existing: [String], _ extra: [String]) -> [String] {
+            var out = existing
+            for r in extra where !out.contains(r) { out.append(r) }
+            return out
+        }
+        if let u = d.authorUID, let m = metas[u] {
+            if d.level == nil { d.level = m.level }
+            if d.authorJoinedDays == nil { d.authorJoinedDays = m.joinedDays }
+            d.authorRoles = mergeRoles(d.authorRoles, m.roles)
+        }
         for i in d.comments.indices {
-            if d.comments[i].level == nil, let u = d.comments[i].authorUID {
-                d.comments[i].level = levels[u]
+            if let u = d.comments[i].authorUID, let m = metas[u] {
+                if d.comments[i].level == nil { d.comments[i].level = m.level }
+                if d.comments[i].joinedDays == nil { d.comments[i].joinedDays = m.joinedDays }
+                d.comments[i].roles = mergeRoles(d.comments[i].roles, m.roles)
             }
-            for j in d.comments[i].children.indices
-            where d.comments[i].children[j].level == nil {
-                if let u = d.comments[i].children[j].authorUID {
-                    d.comments[i].children[j].level = levels[u]
+            for j in d.comments[i].children.indices {
+                if let u = d.comments[i].children[j].authorUID, let m = metas[u] {
+                    if d.comments[i].children[j].level == nil { d.comments[i].children[j].level = m.level }
+                    if d.comments[i].children[j].joinedDays == nil { d.comments[i].children[j].joinedDays = m.joinedDays }
+                    d.comments[i].children[j].roles = mergeRoles(d.comments[i].children[j].roles, m.roles)
                 }
             }
         }
@@ -286,7 +309,8 @@ struct PostRepository {
         // 用户主页走 /api/account/getInfo/{uid}?readme=1&signature=1，失败再退回抓 /space/{uid}
         // detail 字段（对照 NS Connect NodeSeekUserContentClient.loadProfile）：
         // member_id/member_name/rank/coin/stardust/nPost/nComment/follows/fans/
-        // bio/readme/created_at/followed，签名在 signatureMarkdown。
+        // bio/readme/created_at/followed/roles，签名 Markdown 原文在 signature_markdown
+        // （对照 NS Connect NodeSeekProfileEditClient 的 CodingKeys，驼峰名对不上会回填为空）。
         if let obj = try? await HTTPClient.shared.requestJSON(
             "/api/account/getInfo/\(uid)?readme=1&signature=1",
             extra: ["Referer": "\(NSConfig.base)/space/\(uid)"]),
@@ -302,8 +326,8 @@ struct PostRepository {
             return NSUser(uid: realUID,
                           name: sanitizedDisplayName(resolvedName, uid: realUID),
                           avatarURL: "/avatar/\(realUID).png",
-                          level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])),
-                          signature: jsonStr(detail, ["signatureMarkdown", "signature"]),
+                          level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) ?? 0,
+                          signature: jsonStr(detail, ["signature_markdown", "signatureMarkdown", "signature"]),
                           following: (detail["followed"] as? Bool) ?? false,
                           coin: jsonInt(detail, ["coin"]),
                           stardust: jsonInt(detail, ["stardust"]),
@@ -313,7 +337,8 @@ struct PostRepository {
                           fans: jsonInt(detail, ["fans"]),
                           bio: jsonStr(detail, ["bio"]),
                           readme: jsonStr(detail, ["readme"]),
-                          joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])))
+                          joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
+                          roles: roleNames(from: detail))
         }
         let html = try await HTTPClient.shared.getHTML("/space/\(uid)")
         return await Task.detached { HTMLParse.parseUserPage(html, uid: uid) }.value
@@ -346,6 +371,11 @@ struct PostRepository {
             if merged.level == nil { merged.level = parsed?.level }
             if merged.coin == nil { merged.coin = parsed?.coin }
             if merged.stardust == nil { merged.stardust = parsed?.stardust }
+            if merged.signature == nil { merged.signature = known.cached?.signature }
+            if merged.readme == nil { merged.readme = known.cached?.readme }
+            if merged.bio == nil { merged.bio = known.cached?.bio ?? parsed?.bio }
+            if merged.joinedDays == nil { merged.joinedDays = known.cached?.joinedDays ?? parsed?.joinedDays }
+            if merged.roles == nil { merged.roles = known.cached?.roles }
             return merged
         }
         // getInfo 失败：首页解析结果 + 同 uid 缓存数据合并，数据行不消失
@@ -359,6 +389,9 @@ struct PostRepository {
                 if p.commentCount == nil { p.commentCount = c.commentCount }
                 if p.joinedDays == nil { p.joinedDays = c.joinedDays }
                 if p.bio == nil { p.bio = c.bio }
+                if p.signature == nil { p.signature = c.signature }
+                if p.readme == nil { p.readme = c.readme }
+                if p.roles == nil { p.roles = c.roles }
             }
             return p
         }
@@ -944,44 +977,57 @@ actor MentionUIDCache {
     func set(_ name: String, _ uid: Int) { cache[name.lowercased()] = uid }
 }
 
-/// uid → 等级缓存（详情补等级用）：内存 + UserDefaults 磁盘（7 天），
-/// 并发上限 4，避免十几个 getInfo 同时打出被限流整页全空。
-actor LevelCache {
-    static let shared = LevelCache()
-    private var cache: [Int: Int] = [:]
+/// 详情作者资料（等级+加入天数+特殊标签，同一 getInfo 请求取齐）。
+struct AuthorMeta: Codable, Hashable {
+    var level: Int
+    var joinedDays: Int? = nil
+    var roles: [String] = []
+}
+
+/// uid → 作者资料缓存（详情补等级/天数/标签用）：内存 + UserDefaults
+/// 磁盘（7 天），并发上限 4，避免十几个 getInfo 同时打出被限流整页全空。
+actor AuthorMetaCache {
+    static let shared = AuthorMetaCache()
+    private var cache: [Int: AuthorMeta] = [:]
     private var loaded = false
-    private let key = "authorLevelCacheV1"
+    private let key = "authorMetaCacheV1"
+    private struct Entry: Codable { var meta: AuthorMeta; var ts: Double }
     private func loadDisk() {
         guard !loaded else { return }
         loaded = true
-        guard let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [Double]] else { return }
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let raw = try? JSONDecoder().decode([String: Entry].self, from: data) else { return }
         let now = Date().timeIntervalSince1970
-        for (k, v) in raw where v.count == 2 {
-            if now - v[1] < 7 * 86400, let uid = Int(k) { cache[uid] = Int(v[0]) }
+        for (k, v) in raw where now - v.ts < 7 * 86400 {
+            if let uid = Int(k) { cache[uid] = v.meta }
         }
     }
     private func saveDisk() {
         let now = Date().timeIntervalSince1970
-        var raw: [String: [Double]] = [:]
-        for (uid, lv) in cache { raw[String(uid)] = [Double(lv), now] }
-        UserDefaults.standard.set(raw, forKey: key)
+        let raw = Dictionary(uniqueKeysWithValues: cache.map {
+            (String($0.key), Entry(meta: $0.value, ts: now))
+        })
+        if let data = try? JSONEncoder().encode(raw) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
-    func levels(for uids: [Int], fetch: @escaping @Sendable (Int) async -> Int?) async -> [Int: Int] {
+    func metas(for uids: [Int],
+               fetch: @escaping @Sendable (Int) async -> AuthorMeta?) async -> [Int: AuthorMeta] {
         loadDisk()
-        var out: [Int: Int] = [:]
+        var out: [Int: AuthorMeta] = [:]
         var todo: [Int] = []
         for u in uids {
             if let v = cache[u] { out[u] = v } else { todo.append(u) }
         }
         guard !todo.isEmpty else { return out }
-        var fetched: [Int: Int] = [:]
+        var fetched: [Int: AuthorMeta] = [:]
         var i = 0
         while i < todo.count {
             let chunk = Array(todo[i..<min(i + 4, todo.count)])
             i += chunk.count
-            let part = await withTaskGroup(of: (Int, Int?).self) { group in
+            let part = await withTaskGroup(of: (Int, AuthorMeta?).self) { group in
                 for u in chunk { group.addTask { (u, await fetch(u)) } }
-                var acc: [Int: Int] = [:]
+                var acc: [Int: AuthorMeta] = [:]
                 for await (u, v) in group { if let v { acc[u] = v } }
                 return acc
             }
