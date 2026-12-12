@@ -514,8 +514,8 @@ enum HTMLParse {
         // 1) 用户卡片 #nsk-right-panel-container .user-card
         if let card = sel(doc, "#nsk-right-panel-container .user-card, .user-card").first {
             let nameEl = sel(card, "a.Username, a[href*=/space/]").first
-            uid = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
-                ?? sel(card, "a[href*=/space/]").first.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
+            uid = nameEl.flatMap { Self.uid(from: (try? $0.attr("href")) ?? "") }
+                ?? sel(card, "a[href*=/space/]").first.flatMap { Self.uid(from: (try? $0.attr("href")) ?? "") }
             // 名字兜底照 NS Connect parseAccountFromUserCard：
             // 用户名节点文字 → title 属性 → 头像 alt
             let candidates = [text(nameEl),
