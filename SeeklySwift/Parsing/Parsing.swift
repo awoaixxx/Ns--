@@ -423,9 +423,9 @@ enum HTMLParse {
         if let card = sel(doc, "#nsk-right-panel-container .user-card, .user-card").first {
             let nameEl = sel(card, "a.Username, a[href*=/space/]").first
             let name = text(nameEl)
-            let uid: Int? = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
+            let userID: Int? = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
                 ?? sel(card, "a[href*=/space/]").first.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
-            if let uid {
+            if let uid = userID {
                 return NSUser(uid: uid, name: name.isEmpty ? "用户\(uid)" : name,
                               avatarURL: avatarSrc(in: card))
             }
