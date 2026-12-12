@@ -30,9 +30,10 @@ struct RootView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var tab: Tab = .home
-    @StateObject private var chrome = ScrollChromeController()
+    // Shared instance so hidesBottomBar() on pushed pages (other files)
+    // drives the same controller this root view renders from.
+    @StateObject private var chrome = ScrollChromeController.shared
     @State private var unread = 0
-    @State private var keyboardUp = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -48,18 +49,29 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(SwipeBackEnabler())
 
-            tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
-                .padding(.leading, 18 - 2 * chromeProgress)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 10)
+            // Bottom bar only on the five tab root pages: any pushed
+            // page (hidesBottomBar) removes it with a fade/slide, and
+            // popping back to the root restores it in its prior
+            // expanded/shrunk state.
+            if chrome.pushedDepth == 0 {
+                tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
+                    .padding(.leading, 18 - 2 * chromeProgress)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
         }
         .background(SwipeBackEnabler())
+        .animation(.easeInOut(duration: 0.25), value: chrome.pushedDepth)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardUp = true; chrome.keyboardUp = true; chrome.expand()
+            // Keyboard up: pause chrome accumulation only. Never expand
+            // a shrunk bottom bar (the keyboard covers it anyway, since
+            // the root ignores the keyboard safe area).
+            chrome.keyboardUp = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardUp = false; chrome.keyboardUp = false
+            chrome.keyboardUp = false
         }
         .task {
             unread = await MessageRepository().unreadCount()
@@ -73,7 +85,7 @@ struct RootView: View {
     /// Bottom shrink amount from the bottom bar's own offset
     /// (zhihu-minus-minus bottomOffset / bottomHideDistance), separate
     /// from the top bar's offset — no shared progress.
-    private var chromeProgress: CGFloat { keyboardUp ? 0 : chrome.bottomProgress }
+    private var chromeProgress: CGFloat { chrome.bottomProgress }
 
     private func tabBar(fullWidth: CGFloat) -> some View {
         let p: CGFloat = chromeProgress
@@ -87,15 +99,18 @@ struct RootView: View {
                 .foregroundColor(settings.accent)
                 .opacity(iconOpacity)
             if p > 0.85 {
-                Button { chrome.expand(suppressShrink: true) } label: {
+                Button { chrome.expandBottomBar() } label: {
                     Color.clear.frame(width: width, height: height)
                         .contentShape(Capsule())
                 }
             }
         }
         .frame(width: width, height: height)
-        .glassCapsule(radius: 34 - 8 * p)
-        .clipped()
+        // Radius = half the height (zhihu-minus-minus bottom bar:
+        // borderRadius 32 at height 64), masked to the capsule inside
+        // glassCapsule. No rectangular .clipped() and no shadow: that
+        // combination was the grey square backing at the corners.
+        .glassCapsule(radius: height / 2)
     }
 
     private func tabRow(p: CGFloat, height: CGFloat) -> some View {
@@ -112,7 +127,8 @@ struct RootView: View {
         let selected: Bool = tab == t
         return Button {
             if p > 0.5 {
-                chrome.expand(suppressShrink: true)
+                // Tapping the shrunk bar is the manual expand.
+                chrome.expandBottomBar()
             } else {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
             }

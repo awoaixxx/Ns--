@@ -455,8 +455,13 @@ enum HTMLParse {
             let userID: Int? = nameEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
                 ?? sel(card, "a[href*=/space/]").first.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
             if let uid = userID {
-                return NSUser(uid: uid, name: name.isEmpty ? "用户\(uid)" : name,
-                              avatarURL: avatarSrc(in: card))
+                // 名字只认用户名；卡片文字若是邮箱形态不采信，退到下面的 __config__。
+                if !name.isEmpty, !name.contains("@") {
+                    return NSUser(uid: uid, name: name, avatarURL: avatarSrc(in: card))
+                }
+                if configRoot(doc) == nil {
+                    return NSUser(uid: uid, name: "用户\(uid)", avatarURL: avatarSrc(in: card))
+                }
             }
         }
         // 2) temp-script / captured __config__ user{member_id,member_name,rank,avatar}
@@ -465,11 +470,16 @@ enum HTMLParse {
            let user = (["user", "currentUser", "current_user", "member"]
                .compactMap { root[$0] as? [String: Any] }.first ?? root) as [String: Any]?,
            let uid = cfgInt(user, ["member_id", "memberID", "uid", "id"]), uid > 0,
-           let name = cfgStr(user, ["member_name", "memberName", "name", "username"]) {
+           let name = cfgStr(user, ["member_name", "memberName", "name", "username"]),
+           !name.contains("@") {
             return NSUser(uid: uid, name: name,
                           avatarURL: cfgStr(user, ["avatar"]) ?? "/avatar/\(uid).png",
                           level: cfgInt(user, ["rank"]),
-                          coin: cfgInt(user, ["coin"]), stardust: cfgInt(user, ["stardust"]))
+                          coin: cfgInt(user, ["coin"]), stardust: cfgInt(user, ["stardust"]),
+                          postCount: cfgInt(user, ["nPost"]), commentCount: cfgInt(user, ["nComment"]),
+                          follows: cfgInt(user, ["follows"]), fans: cfgInt(user, ["fans"]),
+                          bio: cfgStr(user, ["bio"]),
+                          joinedDays: joinedDays(fromCreatedAt: cfgStr(user, ["created_at", "createdAt"])))
         }
         return nil
     }
@@ -523,9 +533,21 @@ enum HTMLParse {
         if let s = sel(doc, ".signature, [class*=signature]").first {
             sig = text(s); if sig?.isEmpty == true { sig = nil }
         }
-        return NSUser(uid: uid, name: name.isEmpty ? "用户\(uid)" : name,
+        var bio: String?
+        for css in [".bio", "[class*=bio]", ".readme", "[class*=readme]"] {
+            if let el = sel(doc, css).first {
+                let t = text(el)
+                if !t.isEmpty { bio = t; break }
+            }
+        }
+        var joined: Int?
+        if let re = try? NSRegularExpression(pattern: #"加入\s*(\d+)\s*天"#),
+           let m = re.firstMatch(in: textAll, range: NSRange(textAll.startIndex..., in: textAll)),
+           let r = Range(m.range(at: 1), in: textAll) { joined = Int(textAll[r]) }
+        return NSUser(uid: uid, name: sanitizedDisplayName(name, uid: uid),
                       avatarURL: avatarSrc(in: doc.body() ?? doc),
                       level: level(in: textAll), signature: sig,
-                      following: textAll.contains("已关注") || textAll.contains("取消关注"))
+                      following: textAll.contains("已关注") || textAll.contains("取消关注"),
+                      bio: bio, joinedDays: joined)
     }
 }

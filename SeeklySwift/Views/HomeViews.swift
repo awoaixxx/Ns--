@@ -129,7 +129,6 @@ struct HomeView: View {
             .navigationDestination(item: $selected) { post in
                 PostDetailView(summary: post)
             }
-            .onChange(of: selected?.id) { _, id in if id != nil { chrome.expand() } }
             .sheet(isPresented: $showEditor) {
                 EditorSheet(mode: .newPost) { Task { await vm.load() } }
             }

@@ -82,6 +82,79 @@ struct NSUser: Identifiable, Hashable, Codable {
     var commentCount: Int? = nil
     var follows: Int? = nil
     var fans: Int? = nil
+    /// 个人介绍（getInfo detail.bio），与签名 signature 分开；旧缓存无此键可解码。
+    var bio: String? = nil
+    /// 加入天数（由 getInfo detail.created_at 计算），拿不到为 nil，界面隐藏该项。
+    var joinedDays: Int? = nil
+
+    /// 界面显示名：一律用户名。旧缓存里 name 若存成了邮箱，不把邮箱当名字显示。
+    var displayName: String { sanitizedDisplayName(name, uid: uid) }
+}
+
+/// 显示名清洗：空或邮箱形态（旧缓存/接口异常）时不显示邮箱本身，
+/// 有 uid 显示「用户{uid}」，否则只显示 @ 前部分。
+func sanitizedDisplayName(_ raw: String, uid: Int?) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty { return uid.map { "用户\($0)" } ?? "" }
+    if s.contains("@") {
+        if let uid, uid > 0 { return "用户\(uid)" }
+        return String(s.split(separator: "@").first ?? "")
+    }
+    return s
+}
+
+/// 由注册时间字符串算加入天数（getInfo created_at：ISO8601 / yyyy-MM-dd HH:mm:ss / 时间戳）。
+func joinedDays(fromCreatedAt raw: String?) -> Int? {
+    guard let raw, !raw.isEmpty else { return nil }
+    var date: Date?
+    if let ts = Double(raw), ts > 1_000_000_000 {
+        date = Date(timeIntervalSince1970: ts > 10_000_000_000 ? ts / 1000 : ts)
+    } else {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        date = iso.date(from: raw)
+        if date == nil {
+            iso.formatOptions = [.withInternetDateTime]
+            date = iso.date(from: raw)
+        }
+        if date == nil {
+            for f in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+                let df = DateFormatter()
+                df.dateFormat = f
+                df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+                if let d = df.date(from: String(raw.prefix(19))) { date = d; break }
+            }
+        }
+    }
+    guard let date else { return nil }
+    let days = Calendar.current.dateComponents([.day], from: date, to: Date()).day ?? 0
+    return max(days, 0)
+}
+
+/// 屏蔽名单成员（/api/block-list/list 的 data 项）。
+struct BlockedMember: Identifiable, Hashable {
+    var id: Int
+    var name: String
+    var displayName: String { sanitizedDisplayName(name, uid: id) }
+}
+
+/// seek.li 邮箱（邮箱宫格）：邮箱与邮件，接口见 Repositories.SeekMailRepository。
+struct SeekMailbox: Identifiable, Hashable {
+    var id: Int64
+    var address: String
+}
+
+struct SeekMailItem: Identifiable, Hashable {
+    var id: Int64
+    var mailboxID: Int64
+    var fromAddress: String
+    var fromName: String?
+    var toAddress: String?
+    var subject: String
+    var bodyText: String
+    var verificationCode: String?
+    var isRead: Bool
+    var receivedAtText: String
 }
 
 struct NoticeItem: Identifiable, Hashable {

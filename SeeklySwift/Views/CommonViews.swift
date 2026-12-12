@@ -2,6 +2,38 @@ import SwiftUI
 import UIKit
 
 // MARK: - Liquid glass background (iOS 26 UIGlassEffect, fallback frosted)
+//
+// Material parameters follow huamurui/zhihu-minus-minus:
+// - iOS 26+: system Liquid Glass, style "regular", no tint, no shadow
+//   (src/components/home/GlassTopNavigation.tsx GlassView
+//   glassEffectStyle="regular"; src/components/surfaces/
+//   FloatingSurface.tsx glassStyle default 'regular'; the native bottom
+//   bar in src/app/(tabs)/_layout.ios.tsx is the system tab bar with
+//   minimizeBehavior onScrollDown and shadowColor = contentBorder).
+// - Border: hairline in the theme border colour (GlassTopNavigation /
+//   custom bottom bar: borderWidth StyleSheet.hairlineWidth,
+//   borderColor contentBorder), drawn as a capsule stroke below.
+// - Shape: borderRadius = half the height (top track 24/48, custom
+//   bottom bar 32/64) with overflow 'hidden' on the wrapper
+//   (tabsTrackWrapper / bottomBlur). Here: clipShape capsule, so the
+//   glass, its corners and the content are all masked to the capsule.
+// - Fallback (no Liquid Glass): BlurView over a tinted ground,
+//   intensity 130 for the bottom bar / 100 for the top track, tint
+//   light/dark, backgroundColor rgba(255,255,255,0.85) in light mode
+//   and rgba(0,0,0,0.7) in dark mode (src/app/(tabs)/index.tsx custom
+//   bottom bar; GlassTopNavigation fallback). Mapped to
+//   systemUltraThinMaterial + the same tint colours on contentView.
+//
+// Grey square backing (1.0.5 screenshot) root cause: glassCapsule put a
+// SwiftUI .shadow (black 0.12, radius 14) on the rectangular frame and
+// the tab bar then applied .clipped(), which clipped that shadow to
+// the frame rectangle — a grey plate exactly the size of the bar,
+// visible at the capsule's corners. The glass view itself was already
+// corner-clipped. Fix, matching the reference (which has no shadow at
+// all): drop the shadow, drop the rectangular clip, mask everything
+// to the capsule shape, and move the border off the UIKit layer (it
+// was white 0.45 in makeUIView but label 0.12 in updateUIView) onto a
+// single hairline capsule stroke.
 struct GlassBackground: UIViewRepresentable {
     var cornerRadius: CGFloat = 28
     func makeUIView(context: Context) -> UIVisualEffectView {
@@ -9,29 +41,46 @@ struct GlassBackground: UIViewRepresentable {
         if #available(iOS 26.0, *),
            let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
             // Runtime lookup: UIGlassEffect exists on iOS 26+ devices even when
-            // built with an older SDK that doesn't declare it.
+            // built with an older SDK that doesn't declare it. Default
+            // initialiser = regular style, no tint (GlassView "regular").
             v = UIVisualEffectView(effect: glassClass.init())
+            v.contentView.backgroundColor = .clear
         } else {
             v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            // zhihu-minus-minus fallback ground tint (see header note).
+            v.contentView.backgroundColor = UIColor { trait in
+                trait.userInterfaceStyle == .dark
+                    ? UIColor.black.withAlphaComponent(0.7)
+                    : UIColor.white.withAlphaComponent(0.85)
+            }
         }
+        v.backgroundColor = .clear
         v.layer.cornerRadius = cornerRadius
         v.layer.cornerCurve = .continuous
         v.clipsToBounds = true
-        v.layer.borderWidth = 0.6
-        v.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
+        v.layer.masksToBounds = true
         v.isUserInteractionEnabled = false
         return v
     }
     func updateUIView(_ v: UIVisualEffectView, context: Context) {
         v.layer.cornerRadius = cornerRadius
-        v.layer.borderColor = UIColor.label.withAlphaComponent(0.12).cgColor
+        v.layer.cornerCurve = .continuous
+        v.clipsToBounds = true
+        v.layer.masksToBounds = true
     }
 }
 
 extension View {
+    /// Transparent liquid-glass capsule: glass background masked to the
+    /// capsule shape plus a hairline border stroke following the same
+    /// shape. No shadow and no solid backing, so content underneath
+    /// stays visible through the glass and nothing rectangular can
+    /// show at the corners.
     func glassCapsule(radius: CGFloat = 28) -> some View {
-        background(GlassBackground(cornerRadius: radius))
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(GlassBackground(cornerRadius: radius))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false))
     }
 }
 

@@ -150,10 +150,10 @@ struct MessagesView: View {
                             ForEach(threads) { t in
                                 NavigationLink { ChatView(thread: t) } label: {
                                     HStack(spacing: 12) {
-                                        AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: t.name)
+                                        AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: sanitizedDisplayName(t.name, uid: t.uid))
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack {
-                                                Text(t.name).font(settings.font(15, weight: .semibold))
+                                                Text(sanitizedDisplayName(t.name, uid: t.uid)).font(settings.font(15, weight: .semibold))
                                                 Spacer()
                                                 Text(t.timeText).font(.footnote).foregroundColor(.secondary)
                                             }
@@ -259,7 +259,8 @@ struct ChatView: View {
                     .foregroundColor(settings.accent)
             }.padding(12)
         }
-        .navigationTitle(thread.name).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(sanitizedDisplayName(thread.name, uid: thread.uid)).navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
         .task { await load() }
     }
     private func load() async {
@@ -287,18 +288,25 @@ struct UserProfileView: View {
     @State private var error: String?
     @State private var toast: String?
     @State private var selected: PostSummary?
+    /// 标题与头部一律显示用户名（传入 name 可能是旧缓存/邮箱时清洗掉）。
+    private var displayName: String { user?.displayName ?? sanitizedDisplayName(name, uid: uid) }
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 VStack(spacing: 10) {
-                    AvatarView(uid: uid, pageURL: user?.avatarURL, size: 76, name: user?.name ?? name)
+                    AvatarView(uid: uid, pageURL: user?.avatarURL, size: 76, name: displayName)
                     HStack(spacing: 6) {
-                        Text(user?.name ?? name).font(settings.font(19, weight: .bold))
+                        Text(displayName).font(settings.font(19, weight: .bold))
                         if let lv = user?.level {
                             Text("Lv \(lv)").font(.system(size: 11)).foregroundColor(.secondary)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Color.secondary.opacity(0.14)).cornerRadius(5)
                         }
+                    }
+                    Text(metaLine).font(.footnote).foregroundColor(.secondary)
+                    if let bio = user?.bio, !bio.isEmpty {
+                        Text(bio).font(settings.font(14)).foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
                     }
                     if let sig = user?.signature, !sig.isEmpty {
                         Text(sig).font(settings.font(14)).foregroundColor(settings.accent)
@@ -308,7 +316,7 @@ struct UserProfileView: View {
                             .padding(.horizontal, 22).padding(.vertical, 8)
                             .background(settings.accent).foregroundColor(.white).cornerRadius(20)
                         NavigationLink {
-                            ChatView(thread: MessageThread(uid: uid, name: user?.name ?? name,
+                            ChatView(thread: MessageThread(uid: uid, name: displayName,
                                                            avatarURL: user?.avatarURL, lastText: "", timeText: ""))
                         } label: {
                             Text("私信").padding(.horizontal, 22).padding(.vertical, 8)
@@ -331,12 +339,20 @@ struct UserProfileView: View {
                 if posts.isEmpty && error == nil { Text("暂无内容").foregroundColor(.secondary).padding(24) }
             }
         }
-        .navigationTitle("用户主页").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(displayName).navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
             message: { Text(toast ?? "") }
         .task { await loadUser() }
         .task(id: tab) { await loadPosts() }
+    }
+    private var metaLine: String {
+        var parts = ["UID \(uid)"]
+        if let d = user?.joinedDays { parts.append("加入 \(d) 天") }
+        if let f = user?.follows { parts.append("关注 \(f)") }
+        if let f = user?.fans { parts.append("粉丝 \(f)") }
+        return parts.joined(separator: " · ")
     }
     private func loadUser() async {
         do { user = try await PostRepository().user(uid: uid) }

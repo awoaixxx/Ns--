@@ -76,6 +76,7 @@ struct PostDetailView: View {
             .refreshable { await vm.load() }
             replyBar
         }
+        .hidesBottomBar()
         .navigationBarHidden(true)
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])

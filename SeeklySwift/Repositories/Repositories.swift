@@ -183,25 +183,30 @@ struct PostRepository {
     }
 
     func user(uid: Int) async throws -> NSUser {
-        // 用户主页走 /api/account/getInfo/{uid}?readme=1，失败再退回抓 /space/{uid}
+        // 用户主页走 /api/account/getInfo/{uid}?readme=1&signature=1，失败再退回抓 /space/{uid}
+        // detail 字段（对照 NS Connect NodeSeekUserContentClient.loadProfile）：
+        // member_id/member_name/rank/coin/stardust/nPost/nComment/follows/fans/
+        // bio/readme/created_at/followed，签名在 signatureMarkdown。
         if let obj = try? await HTTPClient.shared.requestJSON(
-            "/api/account/getInfo/\(uid)?readme=1",
+            "/api/account/getInfo/\(uid)?readme=1&signature=1",
             extra: ["Referer": "\(NSConfig.base)/space/\(uid)"]),
            let d = obj as? [String: Any], (d["success"] as? Bool) == true,
            let detail = d["detail"] as? [String: Any] {
-            let bio = jsonStr(detail, ["bio"])
-            return NSUser(uid: jsonInt(detail, ["member_id"]) ?? uid,
-                          name: jsonStr(detail, ["member_name"]) ?? "用户\(uid)",
-                          avatarURL: "/avatar/\(uid).png",
+            let realUID = jsonInt(detail, ["member_id"]) ?? uid
+            return NSUser(uid: realUID,
+                          name: sanitizedDisplayName(jsonStr(detail, ["member_name"]) ?? "", uid: realUID),
+                          avatarURL: "/avatar/\(realUID).png",
                           level: jsonInt(detail, ["rank"]),
-                          signature: bio ?? jsonStr(detail, ["readme"]),
+                          signature: jsonStr(detail, ["signatureMarkdown", "signature"]),
                           following: (detail["followed"] as? Bool) ?? false,
                           coin: jsonInt(detail, ["coin"]),
                           stardust: jsonInt(detail, ["stardust"]),
                           postCount: jsonInt(detail, ["nPost"]),
                           commentCount: jsonInt(detail, ["nComment"]),
                           follows: jsonInt(detail, ["follows"]),
-                          fans: jsonInt(detail, ["fans"]))
+                          fans: jsonInt(detail, ["fans"]),
+                          bio: jsonStr(detail, ["bio"]),
+                          joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])))
         }
         let html = try await HTTPClient.shared.getHTML("/space/\(uid)")
         return await Task.detached { HTMLParse.parseUserPage(html, uid: uid) }.value
@@ -209,7 +214,68 @@ struct PostRepository {
 
     func currentUser() async throws -> NSUser? {
         let html = try await HTTPClient.shared.getHTML("/")
-        return await Task.detached { HTMLParse.parseCurrentUser(html) }.value
+        guard let parsed = await Task.detached({ HTMLParse.parseCurrentUser(html) }).value
+        else { return nil }
+        // 首页解析只有用户名/头像（__config__ 偶带 coin），「我的」头部数据
+        // （鸡腿/星辰/主题帖/评论/等级/介绍/加入天数）用 getInfo 补齐；
+        // getInfo 失败时保留首页解析结果，缺项界面隐藏，不编造数字。
+        if let full = try? await user(uid: parsed.uid), full.uid == parsed.uid {
+            var merged = full
+            if merged.name.hasPrefix("用户"), !parsed.name.hasPrefix("用户") { merged.name = parsed.name }
+            if merged.avatarURL == nil { merged.avatarURL = parsed.avatarURL }
+            if merged.coin == nil { merged.coin = parsed.coin }
+            if merged.stardust == nil { merged.stardust = parsed.stardust }
+            return merged
+        }
+        return parsed
+    }
+
+    /// 关注/粉丝名单：GET /api/fans/follow | /api/fans/fans，只返回当前账号名单
+    /// （对照 NS Connect loadConnections，响应 {success, memberList:[...]}）。
+    func connections(kind: String) async throws -> [NSUser] {
+        let path = kind == "fans" ? "/api/fans/fans" : "/api/fans/follow"
+        let obj = try await HTTPClient.shared.requestJSON(
+            path, extra: ["Referer": "\(NSConfig.base)/fans?type=\(kind == "fans" ? "fans" : "follow")"])
+        try checkSuccess(obj)
+        let items = (obj as? [String: Any])?["memberList"] as? [[String: Any]] ?? []
+        return items.compactMap { d in
+            guard let uid = jsonInt(d, ["member_id"]), uid > 0 else { return nil }
+            return NSUser(uid: uid,
+                          name: sanitizedDisplayName(jsonStr(d, ["member_name"]) ?? "", uid: uid),
+                          avatarURL: "/avatar/\(uid).png",
+                          level: jsonInt(d, ["rank"]),
+                          following: (d["followed"] as? Bool) ?? (kind != "fans"),
+                          coin: jsonInt(d, ["coin"]), stardust: jsonInt(d, ["stardust"]),
+                          postCount: jsonInt(d, ["nPost"]), commentCount: jsonInt(d, ["nComment"]),
+                          fans: jsonInt(d, ["fans"]), bio: jsonStr(d, ["bio"]))
+        }
+    }
+
+    /// 屏蔽名单：GET /api/block-list/list（对照 NS Connect blockListRequest，
+    /// 响应 {success, data:[{block_member_id, block_member_name}]}）。
+    func blockedMembers() async throws -> [BlockedMember] {
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/block-list/list", extra: ["Referer": "\(NSConfig.base)/setting"])
+        try checkSuccess(obj)
+        let items = (obj as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        return items.compactMap { d in
+            guard let uid = jsonInt(d, ["block_member_id"]), uid > 0 else { return nil }
+            return BlockedMember(id: uid, name: jsonStr(d, ["block_member_name"]) ?? "用户\(uid)")
+        }
+    }
+    /// 添加屏蔽按用户名（POST /api/block-list/add {block_member_name}）。
+    func blockMember(name: String) async throws {
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/block-list/add", method: "POST", body: ["block_member_name": name],
+            extra: ["Referer": "\(NSConfig.base)/setting", "Origin": NSConfig.base])
+        try checkSuccess(obj)
+    }
+    /// 解除屏蔽按 uid（POST /api/block-list/del {block_member_id}）。
+    func unblockMember(uid: Int) async throws {
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/block-list/del", method: "POST", body: ["block_member_id": uid],
+            extra: ["Referer": "\(NSConfig.base)/setting", "Origin": NSConfig.base])
+        try checkSuccess(obj)
     }
 }
 
@@ -470,7 +536,9 @@ struct MessageRepository {
             guard peer > 0 else { return nil }
             return MessageThread(
                 uid: peer,
-                name: (mine ? jsonStr(d, ["receiver_name"]) : jsonStr(d, ["sender_name"])) ?? "用户\(peer)",
+                name: sanitizedDisplayName(
+                    (mine ? jsonStr(d, ["receiver_name"]) : jsonStr(d, ["sender_name"])) ?? "",
+                    uid: peer),
                 avatarURL: "/avatar/\(peer).png",
                 lastText: jsonStr(d, ["content"]) ?? "",
                 timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""),
@@ -525,5 +593,80 @@ struct TranslateService {
         }
         if out.isEmpty { throw NSErr.msg("没有可翻译的内容") }
         return out.joined(separator: "\n")
+    }
+}
+
+/// seek.li 邮箱（「我的」邮箱宫格，对照 NS Connect Features/Mail）：
+/// 独立服务 https://seek.li/openapi/v1，Bearer API Key（在 seek.li 控制台创建，
+/// 只存本机 Keychain）。绑定时先请求邮箱列表验证，成功才保存。
+enum SeekMailKey {
+    private static let keychainKey = "seekmail.apiKey"
+    static func load() -> String? {
+        guard let d = Keychain.load(key: keychainKey),
+              let s = String(data: d, encoding: .utf8), !s.isEmpty else { return nil }
+        return s
+    }
+    static func save(_ key: String) { Keychain.save(Data(key.utf8), key: keychainKey) }
+    static func clear() { Keychain.delete(key: keychainKey) }
+    static var isBound: Bool { load() != nil }
+}
+
+struct SeekMailRepository {
+    private func request(_ path: String, key: String) async throws -> Any {
+        let url = URL(string: "https://seek.li/openapi/v1" + path)!
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = try? JSONSerialization.jsonObject(with: data)
+        guard (200..<300).contains(status) else {
+            let m = (obj as? [String: Any]).flatMap {
+                jsonStr($0, ["message", "msg", "error"])
+            } ?? String(decoding: data, as: UTF8.self)
+            throw NSErr.http(status, m)
+        }
+        guard let obj else { throw NSErr.msg("seek.li 返回非 JSON") }
+        return obj
+    }
+    private func mailItem(_ d: [String: Any]) -> SeekMailItem? {
+        guard let id = jsonInt(d, ["id"]) else { return nil }
+        return SeekMailItem(
+            id: Int64(id),
+            mailboxID: Int64(jsonInt(d, ["mailboxId"]) ?? 0),
+            fromAddress: jsonStr(d, ["fromAddress"]) ?? "",
+            fromName: jsonStr(d, ["fromName"]),
+            toAddress: jsonStr(d, ["toAddress"]),
+            subject: jsonStr(d, ["subject"]) ?? "(无主题)",
+            bodyText: jsonStr(d, ["bodyText"]) ?? "",
+            verificationCode: jsonStr(d, ["verificationCode"]),
+            isRead: (d["isRead"] as? Bool) ?? false,
+            receivedAtText: englishRelative(jsonStr(d, ["receivedAt"]) ?? ""))
+    }
+    /// GET /mailboxes → {data:[{id,address,...}]}；绑定验证也用它。
+    func mailboxes(key: String) async throws -> [SeekMailbox] {
+        let obj = try await request("/mailboxes", key: key)
+        let items = (obj as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        return items.compactMap { d in
+            guard let id = jsonInt(d, ["id"]), let addr = jsonStr(d, ["address"]) else { return nil }
+            return SeekMailbox(id: Int64(id), address: addr)
+        }
+    }
+    /// GET /mails?mailbox_id=&limit=50 → {data:[...], pagination}（列表 bodyText 为摘要）。
+    func mails(key: String, mailboxID: Int64?) async throws -> [SeekMailItem] {
+        var path = "/mails?limit=50"
+        if let mailboxID { path += "&mailbox_id=\(mailboxID)" }
+        let obj = try await request(path, key: key)
+        let items = (obj as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        return items.compactMap(mailItem)
+    }
+    /// GET /mails/{id} → {data:{mail:{...}, tags:[...]}}（bodyText 为全文）。
+    func mail(key: String, id: Int64) async throws -> SeekMailItem {
+        let obj = try await request("/mails/\(id)", key: key)
+        let data = (obj as? [String: Any])?["data"] as? [String: Any]
+        let mail = (data?["mail"] as? [String: Any]) ?? data
+        guard let mail, let item = mailItem(mail) else { throw NSErr.parse }
+        return item
     }
 }

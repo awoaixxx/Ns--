@@ -132,7 +132,7 @@ struct LoginSheet: View {
     }
 }
 
-// MARK: - Me + Settings (screenshot layout)
+// MARK: - Me（截图版式：头部/数据行/介绍/八宫格/设置列表，ScrollView 分区）
 struct ProfileView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
@@ -140,152 +140,35 @@ struct ProfileView: View {
     @State private var showLogin = false
     @State private var toast: String?
     @State private var showInvite = false
-    @State private var newSticker = ""
     @State private var showNodeImageAuth = false
     @State private var nodeImageAuthorized = NodeImageKey.isAuthorized
+    @State private var checkingIn = false
+
+    private var user: NSUser? { session.currentUser }
+    private var loggedIn: Bool { user != nil && session.isLoggedIn }
+
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if let u = session.currentUser {
-                        NavigationLink { UserProfileView(uid: u.uid, name: u.name) } label: {
-                            HStack(spacing: 14) {
-                                AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 52, name: u.name)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(u.name).font(settings.font(17, weight: .semibold))
-                                    if let lv = u.level {
-                                        Text("Lv \(lv)").font(.footnote).foregroundColor(.secondary)
-                                    }
-                                }
-                            }.padding(.vertical, 4)
-                        }
-                    } else {
-                        Button { showLogin = true } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: "person.crop.circle.badge.plus")
-                                    .font(.system(size: 34)).foregroundColor(settings.accent)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(settings.t("登录")).font(settings.font(17, weight: .semibold))
-                                    Text(session.sessionExpired ? "登录已过期，点击重新登录" : "登录后可发帖、回复、私信")
-                                        .font(.footnote).foregroundColor(.secondary)
-                                }
-                            }.foregroundColor(.primary)
-                        }
-                    }
-                    NavigationLink { AccountsView(showLogin: $showLogin) } label: {
-                        rowIcon("person.badge.plus", .blue); Text("添加账号")
-                    }
-                    if session.currentUser != nil {
-                        Button { Task { await checkIn() } } label: {
-                            HStack { rowIcon("calendar.badge.checkmark", .green); Text("签到") }
-                        }.foregroundColor(.primary)
-                    }
-                }
-                Section {
-                    settingPicker("日夜模式", icon: "circle.lefthalf.filled", color: .purple,
-                                  selection: $settings.appearance,
-                                  options: [("system", "随系统"), ("light", "浅色"), ("dark", "深色")])
-                    HStack {
-                        rowIcon("paintpalette.fill", .orange); Text("配色")
-                        Spacer()
-                        ForEach(Array(AppSettings.accents.enumerated()), id: \.offset) { i, item in
-                            Button {
-                                settings.accentIndex = i
-                            } label: {
-                                Circle().fill(item.1).frame(width: 24, height: 24)
-                                    .overlay(Circle().stroke(Color.primary,
-                                                             lineWidth: settings.accentIndex == i ? 2 : 0))
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                    settingPicker("字体", icon: "textformat", color: .indigo,
-                                  selection: $settings.fontName,
-                                  options: [("system", "系统"), ("rounded", "圆体"), ("serif", "衬线"), ("mono", "等宽")])
-                    HStack {
-                        rowIcon("textformat.size", .cyan); Text("字体大小")
-                        Spacer()
-                        Picker("", selection: $settings.fontSize) {
-                            Text("小").tag(0); Text("中").tag(1); Text("大").tag(2); Text("特大").tag(3)
-                        }.pickerStyle(.segmented).frame(width: 190)
-                    }
-                    Toggle(isOn: $settings.compact) {
-                        HStack { rowIcon("arrow.up.and.down.text.horizontal", .teal); Text("紧凑布局") }
-                    }
-                    settingPicker("评论浏览方式", icon: "text.justify", color: .brown,
-                                  selection: $settings.commentMode,
-                                  options: [("scroll", "连续滚动"), ("page", "翻页")],
-                                  subtitle: "滚到底自动加载下一页")
-                    Toggle(isOn: $settings.autoExpand) {
-                        HStack { rowIcon("rectangle.expand.vertical", .blue); Text("自动展开楼中楼") }
-                    }
-                    Toggle(isOn: $settings.showSignature) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack { rowIcon("signature", .pink); Text("显示签名") }
-                            Text("楼层下方显示作者的签名").font(.footnote).foregroundColor(.secondary)
-                                .padding(.leading, 42)
-                        }
-                    }
-                    Toggle(isOn: $settings.translateEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack { rowIcon("character.bubble.fill", .green); Text("帖子翻译") }
-                            Text("在帖子顶栏显示翻译按钮").font(.footnote).foregroundColor(.secondary)
-                                .padding(.leading, 42)
-                        }
-                    }
-                    settingPicker("界面语言", icon: "globe", color: .teal,
-                                  selection: $settings.language,
-                                  options: [("system", "跟随系统"), ("zh-Hans", "简体中文"),
-                                            ("zh-Hant", "繁體中文"), ("en", "English")],
-                                  subtitle: "覆盖主要界面文案，帖子内容不变")
-                    Toggle(isOn: $settings.dnd) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack { rowIcon("moon.zzz.fill", .indigo); Text("夜间免打扰") }
-                            Text("23:00–07:00 不推送本地通知").font(.footnote).foregroundColor(.secondary)
-                                .padding(.leading, 42)
-                        }
-                    }
-                }
-                Section {
-                    Button { showInvite = true } label: {
-                        HStack { rowIcon("person.2.fill", .pink); Text("邀请好友"); Spacer()
-                            Image(systemName: "chevron.right").font(.footnote).foregroundColor(.secondary) }
-                    }.foregroundColor(.primary)
-                    NavigationLink { StickerManageView() } label: {
-                        rowIcon("face.smiling.fill", .orange); Text("表情包")
-                    }
-                    NavigationLink { NotifySettingsView() } label: {
-                        rowIcon("bell.fill", .purple); Text("通知提醒")
-                    }
-                    Button {
-                        Task { await ImageLoader.shared.clearDisk(); toast = "图片与头像缓存已清理" }
-                    } label: {
-                        HStack { rowIcon("trash", .gray); Text("清理图片缓存（含头像）") }
-                    }.foregroundColor(.primary)
-                }
-                Section {
-                    HStack {
-                        rowIcon("photo.on.rectangle.angled", .teal)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("NodeImage 图床")
-                            Text(nodeImageAuthorized ? "已授权，发帖/回复可直接传图" : "未授权，传图前需用 NodeSeek 账号授权")
-                                .font(.footnote).foregroundColor(.secondary)
-                        }
-                        Spacer()
-                        if nodeImageAuthorized {
-                            Button("取消授权", role: .destructive) {
-                                NodeImageKey.clear(); nodeImageAuthorized = false
-                            }.font(.footnote)
-                        } else {
-                            Button("授权") { showNodeImageAuth = true }.font(.footnote)
-                        }
-                    }
-                }
-                Section {
-                    Text("Seekly 1.0 · 自己写的 SwiftUI 客户端，非官方应用")
+            ScrollView {
+                VStack(spacing: 0) {
+                    headerSection
+                    separator
+                    introSection
+                    separator
+                    gridSection
+                    separator
+                    settingsSection
+                    Text("Seekly · 自己写的 SwiftUI 客户端，非官方应用")
                         .font(.footnote).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                    Color.clear.frame(height: 110)
                 }
             }
-            .navigationTitle(settings.t("我的"))
+            .background(Color(.systemGroupedBackground))
+            // 顶栏标题是用户名，未登录显示「我的」
+            .navigationTitle(user?.displayName ?? settings.t("我的"))
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showLogin) { LoginSheet() }
             .sheet(isPresented: $showNodeImageAuth) {
                 NodeImageAuthSheet { nodeImageAuthorized = true }
@@ -293,33 +176,350 @@ struct ProfileView: View {
             .sheet(isPresented: $showInvite) {
                 ShareSheet(items: ["来 NodeSeek 一起玩：\(NSConfig.base)"])
             }
-            .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
-                message: { Text(toast ?? "") }
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    Text(toast).font(.footnote)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.ultraThinMaterial).cornerRadius(20)
+                        .padding(.bottom, 120)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: toast)
             .task { await refreshUser() }
+            .refreshable { await refreshUser() }
         }
     }
+
+    private var separator: some View {
+        Color(.systemGroupedBackground).frame(height: 10)
+    }
+    private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.systemBackground))
+    }
+
+    // MARK: 头部：大头像+用户名+Lv徽标+UID/加入天数+齿轮，下方数据行
+    private var headerSection: some View {
+        section {
+            if let u = user {
+                HStack(spacing: 14) {
+                    NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
+                        HStack(spacing: 14) {
+                            AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 68, name: u.displayName)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(u.displayName)
+                                        .font(settings.font(20, weight: .bold))
+                                        .foregroundColor(.primary).lineLimit(1)
+                                    if let lv = u.level {
+                                        Text("Lv \(lv)")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(.orange)
+                                            .padding(.horizontal, 7).padding(.vertical, 2)
+                                            .background(Color.orange.opacity(0.14))
+                                            .cornerRadius(5)
+                                    }
+                                }
+                                Text(metaLine(u)).font(.subheadline).foregroundColor(.secondary)
+                            }
+                        }
+                    }.buttonStyle(.plain)
+                    Spacer()
+                    NavigationLink { AccountsView(showLogin: $showLogin) } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 20)).foregroundColor(.secondary)
+                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 16)
+                statsRow(u)
+            } else {
+                Button { showLogin = true } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 44)).foregroundColor(settings.accent)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(settings.t("登录")).font(settings.font(18, weight: .semibold))
+                            Text(session.sessionExpired ? "登录已过期，点击重新登录" : "登录后可发帖、回复、私信")
+                                .font(.footnote).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }.foregroundColor(.primary).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(16)
+            }
+        }
+    }
+    private func metaLine(_ u: NSUser) -> String {
+        var parts = ["UID \(u.uid)"]
+        if let d = u.joinedDays { parts.append("加入 \(d) 天") }
+        return parts.joined(separator: " · ")
+    }
+    @ViewBuilder private func statsRow(_ u: NSUser) -> some View {
+        let items: [(Int?, String)] = [(u.coin, "鸡腿"), (u.stardust, "星辰"),
+                                       (u.postCount, "主题帖"), (u.commentCount, "评论")]
+        let shown = items.compactMap { v, label in v.map { ($0, label) } }
+        if !shown.isEmpty {
+            HStack(spacing: 22) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 5) {
+                        Text("\(item.0)").font(settings.font(17, weight: .bold))
+                        Text(item.1).font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
+        } else {
+            Color.clear.frame(height: 16)
+        }
+    }
+
+    // MARK: 介绍
+    private var introSection: some View {
+        section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("介绍").font(settings.font(16, weight: .semibold))
+                if let bio = user?.bio, !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(bio).font(settings.font(15)).foregroundColor(.secondary)
+                } else if user != nil {
+                    Text("你还没有填写介绍，去「我的设置」里写点什么吧")
+                        .font(settings.font(15)).foregroundColor(.secondary)
+                } else {
+                    Text("登录后这里显示你的介绍")
+                        .font(settings.font(15)).foregroundColor(.secondary)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+        }
+    }
+
+    // MARK: 八宫格
+    private var gridSection: some View {
+        section {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
+                Button { requireLogin { Task { await checkIn() } } } label: {
+                    gridCell("calendar.badge.checkmark", "签到", .orange)
+                }.buttonStyle(.plain).disabled(checkingIn)
+                gridLink("hand.raised", "屏蔽", .orange) { BlockedListView() }
+                gridLink("star", "收藏", .yellow) { FavoritesView() }
+                gridLink("gift", "抽奖", .red) {
+                    SiteWebPageView(title: "抽奖", url: URL(string: NSConfig.base + "/lucky")!)
+                }
+                gridLink("person.badge.plus", "关注", .green) { ConnectionsView(kind: "follow") }
+                gridLink("heart", "粉丝", .red) { ConnectionsView(kind: "fans") }
+                gridLink("envelope", "邮箱", .teal) { MailboxView() }
+                gridLink("photo.on.rectangle", "图床", .purple) { NodeImageManageView() }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 18)
+        }
+    }
+    private func gridCell(_ icon: String, _ title: String, _ color: Color) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 22)).foregroundColor(color)
+                .frame(width: 56, height: 56)
+                .background(color.opacity(0.13)).clipShape(Circle())
+            Text(title).font(settings.font(14)).foregroundColor(.primary)
+        }
+        .frame(maxWidth: .infinity).contentShape(Rectangle())
+    }
+    @ViewBuilder private func gridLink<Dest: View>(_ icon: String, _ title: String,
+                                                   _ color: Color,
+                                                   @ViewBuilder dest: () -> Dest) -> some View {
+        if loggedIn {
+            NavigationLink { dest() } label: { gridCell(icon, title, color) }.buttonStyle(.plain)
+        } else {
+            Button { showLogin = true } label: { gridCell(icon, title, color) }.buttonStyle(.plain)
+        }
+    }
+    private func requireLogin(_ action: () -> Void) {
+        if loggedIn { action() } else { showLogin = true }
+    }
+
+    // MARK: 设置列表（彩色浅底小图标+名称+右侧值/开关）
+    private var settingsSection: some View {
+        section {
+            settingPicker("日夜模式", icon: "circle.lefthalf.filled", color: .purple,
+                          selection: $settings.appearance,
+                          options: [("system", "随系统"), ("light", "浅色"), ("dark", "深色")])
+            rowDivider
+            HStack(spacing: 12) {
+                rowIcon("paintpalette.fill", .orange); Text("配色")
+                Spacer()
+                ForEach(Array(AppSettings.accents.enumerated()), id: \.offset) { i, item in
+                    Button { settings.accentIndex = i } label: {
+                        Circle().fill(item.1).frame(width: 24, height: 24)
+                            .overlay(Circle().stroke(Color.primary,
+                                                     lineWidth: settings.accentIndex == i ? 2 : 0))
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.horizontal, 16).padding(.vertical, 11)
+            rowDivider
+            settingPicker("字体", icon: "textformat", color: .indigo,
+                          selection: $settings.fontName,
+                          options: [("system", "系统"), ("rounded", "圆体"), ("serif", "衬线"), ("mono", "等宽")])
+            rowDivider
+            HStack(spacing: 12) {
+                rowIcon("textformat.size", .cyan); Text("字体大小")
+                Spacer()
+                Menu {
+                    ForEach(Array(["小", "中", "大", "特大"].enumerated()), id: \.offset) { i, label in
+                        Button { settings.fontSize = i } label: {
+                            if settings.fontSize == i { Label(label, systemImage: "checkmark") }
+                            else { Text(label) }
+                        }
+                    }
+                } label: { valueLabel(["小", "中", "大", "特大"][min(max(settings.fontSize, 0), 3)]) }
+            }.padding(.horizontal, 16).padding(.vertical, 11)
+            rowDivider
+            settingToggle("紧凑布局", icon: "rectangle.compress.vertical", color: .teal,
+                          isOn: $settings.compact)
+            rowDivider
+            settingPicker("评论浏览方式", icon: "text.justify.left", color: .brown,
+                          selection: $settings.commentMode,
+                          options: [("scroll", "连续滚动"), ("page", "翻页")],
+                          subtitle: "滚到底自动加载下一页")
+            rowDivider
+            settingToggle("自动展开楼中楼", icon: "rectangle.expand.vertical", color: .blue,
+                          isOn: $settings.autoExpand)
+            rowDivider
+            settingToggle("显示签名", icon: "signature", color: .purple,
+                          isOn: $settings.showSignature, subtitle: "楼层下方显示作者的签名")
+            rowDivider
+            settingToggle("帖子翻译", icon: "character.bubble.fill", color: .green,
+                          isOn: $settings.translateEnabled, subtitle: "在帖子顶栏显示翻译按钮")
+            rowDivider
+            settingPicker("界面语言", icon: "globe", color: .teal,
+                          selection: $settings.language,
+                          options: [("system", "跟随系统"), ("zh-Hans", "简体中文"),
+                                    ("zh-Hant", "繁體中文"), ("en", "English")],
+                          subtitle: "覆盖主要界面文案，帖子内容不变")
+            rowDivider
+            settingToggle("夜间免打扰", icon: "moon.zzz.fill", color: .indigo,
+                          isOn: $settings.dnd, subtitle: "23:00–07:00 不推送本地通知")
+            rowDivider
+            navRow("邀请好友", icon: "person.2.fill", color: .pink) { showInvite = true }
+            rowDivider
+            NavigationLink { StickerManageView() } label: {
+                rowLabel("表情包", icon: "face.smiling.fill", color: .orange, chevron: true)
+            }.buttonStyle(.plain)
+            rowDivider
+            NavigationLink { NotifySettingsView() } label: {
+                rowLabel("通知提醒", icon: "bell.fill", color: .purple, chevron: true)
+            }.buttonStyle(.plain)
+            rowDivider
+            navRow("清理图片缓存（含头像）", icon: "trash", color: .gray) {
+                Task { await ImageLoader.shared.clearDisk(); showToast("图片与头像缓存已清理") }
+            }
+            rowDivider
+            HStack(spacing: 12) {
+                rowIcon("photo.on.rectangle.angled", .teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NodeImage 图床")
+                    Text(nodeImageAuthorized ? "已授权，发帖/回复可直接传图" : "未授权，传图前需用 NodeSeek 账号授权")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                Spacer()
+                if nodeImageAuthorized {
+                    Button("取消授权", role: .destructive) {
+                        NodeImageKey.clear(); nodeImageAuthorized = false
+                    }.font(.footnote)
+                } else {
+                    Button("授权") { showNodeImageAuth = true }.font(.footnote)
+                }
+            }.padding(.horizontal, 16).padding(.vertical, 11)
+            rowDivider
+            NavigationLink { AccountsView(showLogin: $showLogin) } label: {
+                rowLabel("添加账号", icon: "person.badge.plus", color: .blue, chevron: true)
+            }.buttonStyle(.plain)
+        }
+    }
+    private var rowDivider: some View { Divider().padding(.leading, 60) }
     private func rowIcon(_ icon: String, _ color: Color) -> some View {
-        Image(systemName: icon).font(.system(size: 15)).foregroundColor(.white)
-            .frame(width: 30, height: 30).background(color.opacity(0.85)).cornerRadius(8)
+        Image(systemName: icon).font(.system(size: 15)).foregroundColor(color)
+            .frame(width: 32, height: 32).background(color.opacity(0.13)).cornerRadius(8)
+    }
+    private func rowLabel(_ title: String, icon: String, color: Color,
+                          subtitle: String? = nil, chevron: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            rowIcon(icon, color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundColor(.primary)
+                if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary) }
+            }
+            Spacer()
+            if chevron {
+                Image(systemName: "chevron.right").font(.footnote).foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11).contentShape(Rectangle())
+    }
+    private func navRow(_ title: String, icon: String, color: Color,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) { rowLabel(title, icon: icon, color: color, chevron: true) }
+            .buttonStyle(.plain)
+    }
+    private func valueLabel(_ text: String) -> some View {
+        HStack(spacing: 4) {
+            Text(text).foregroundColor(.secondary)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 11)).foregroundColor(.secondary)
+        }.contentShape(Rectangle())
     }
     private func settingPicker(_ title: String, icon: String, color: Color,
                                selection: Binding<String>, options: [(String, String)],
                                subtitle: String? = nil) -> some View {
-        HStack {
+        HStack(spacing: 12) {
             rowIcon(icon, color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary) }
             }
             Spacer()
-            Picker("", selection: selection) {
-                ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
-            }.pickerStyle(.menu).labelsHidden()
+            Menu {
+                ForEach(options, id: \.0) { opt in
+                    Button { selection.wrappedValue = opt.0 } label: {
+                        if selection.wrappedValue == opt.0 { Label(opt.1, systemImage: "checkmark") }
+                        else { Text(opt.1) }
+                    }
+                }
+            } label: {
+                valueLabel(options.first { $0.0 == selection.wrappedValue }?.1 ?? "")
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 11)
+    }
+    private func settingToggle(_ title: String, icon: String, color: Color,
+                               isOn: Binding<Bool>, subtitle: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            rowIcon(icon, color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary) }
+            }
+            Spacer()
+            Toggle("", isOn: isOn).labelsHidden().tint(.orange)
+        }.padding(.horizontal, 16).padding(.vertical, 11)
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if toast == text { toast = nil }
         }
     }
     private func checkIn() async {
-        do { toast = try await ActionRepository().checkIn() }
-        catch { toast = "签到失败：\(error.localizedDescription)" }
+        checkingIn = true; defer { checkingIn = false }
+        do {
+            showToast(try await ActionRepository().checkIn())
+            await refreshUser()
+        } catch { showToast("签到失败：\(error.localizedDescription)") }
     }
     private func refreshUser() async {
         guard session.isLoggedIn || session.currentUser != nil else { return }
@@ -331,6 +531,428 @@ struct ProfileView: View {
     }
 }
 
+// MARK: - 站点页面（已登录 WKWebView，抽奖 /lucky 等原生无接口的页面）
+struct SiteWebView: UIViewRepresentable {
+    var url: URL
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.customUserAgent = NSConfig.userAgent
+        Task { @MainActor in
+            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
+            wv.load(URLRequest(url: url))
+        }
+        return wv
+    }
+    func updateUIView(_ wv: WKWebView, context: Context) {}
+}
+struct SiteWebPageView: View {
+    var title: String
+    var url: URL
+    var body: some View {
+        SiteWebView(url: url)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .hidesBottomBar()
+    }
+}
+
+// MARK: - 屏蔽名单
+struct BlockedListView: View {
+    @EnvironmentObject var settings: AppSettings
+    @State private var members: [BlockedMember] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var showAdd = false
+    @State private var newName = ""
+    @State private var toast: String?
+    var body: some View {
+        List {
+            if loading { HStack { Spacer(); ProgressView(); Spacer() } }
+            if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+            ForEach(members) { m in
+                NavigationLink { UserProfileView(uid: m.id, name: m.displayName) } label: {
+                    HStack(spacing: 12) {
+                        AvatarView(uid: m.id, pageURL: nil, size: 40, name: m.displayName)
+                        Text(m.displayName)
+                    }
+                }
+                .swipeActions {
+                    Button("解除屏蔽", role: .destructive) { Task { await unblock(m) } }
+                }
+            }
+            if members.isEmpty && !loading && error == nil {
+                Text("屏蔽名单为空").foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("屏蔽").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showAdd = true } label: { Image(systemName: "plus") }
+            }
+        }
+        .alert("添加屏蔽", isPresented: $showAdd) {
+            TextField("对方用户名", text: $newName)
+            Button("取消", role: .cancel) { newName = "" }
+            Button("屏蔽", role: .destructive) { Task { await add() } }
+        } message: { Text("屏蔽后帖子列表与评论区会隐藏对方内容") }
+        .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
+            message: { Text(toast ?? "") }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+    private func load() async {
+        loading = true; defer { loading = false }
+        do { members = try await PostRepository().blockedMembers(); error = nil }
+        catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+    private func add() async {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        newName = ""
+        guard !name.isEmpty else { return }
+        do { try await PostRepository().blockMember(name: name); toast = "已屏蔽 \(name)"; await load() }
+        catch { toast = "屏蔽失败：\(error.localizedDescription)" }
+    }
+    private func unblock(_ m: BlockedMember) async {
+        do {
+            try await PostRepository().unblockMember(uid: m.id)
+            members.removeAll { $0.id == m.id }
+            toast = "已解除屏蔽 \(m.displayName)"
+        } catch { toast = "解除失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 收藏
+struct FavoritesView: View {
+    @EnvironmentObject var local: LocalStore
+    @State private var posts: [PostSummary] = []
+    @State private var page = 1
+    @State private var loading = false
+    @State private var error: String?
+    @State private var selected: PostSummary?
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if loading && posts.isEmpty { ProgressView().padding(30) }
+                if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
+                ForEach(posts) { post in
+                    Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
+                        .buttonStyle(.plain)
+                    Divider().padding(.leading, 72)
+                }
+                if posts.isEmpty && !loading && error == nil {
+                    Text("暂无收藏").foregroundColor(.secondary).padding(30)
+                }
+                if !posts.isEmpty {
+                    Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
+                        .font(.footnote).padding(16).disabled(loading)
+                }
+            }
+        }
+        .navigationTitle("收藏").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .task { await loadMore() }
+        .refreshable { page = 1; posts = []; await loadMore() }
+    }
+    private func loadMore() async {
+        guard !loading else { return }
+        loading = true; defer { loading = false }
+        do {
+            let more = try await PostRepository().userPosts(uid: 0, tab: "favorites", page: page)
+            let seen = Set(posts.map { $0.id })
+            posts += more.filter { !seen.contains($0.id) }
+            if !more.isEmpty { page += 1 }
+            error = nil
+        } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 关注 / 粉丝
+struct ConnectionsView: View {
+    var kind: String // follow / fans
+    @EnvironmentObject var settings: AppSettings
+    @State private var users: [NSUser] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var toast: String?
+    var body: some View {
+        List {
+            if loading { HStack { Spacer(); ProgressView(); Spacer() } }
+            if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+            ForEach(users) { u in
+                HStack(spacing: 12) {
+                    NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
+                        HStack(spacing: 12) {
+                            AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 44, name: u.displayName)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(u.displayName).font(settings.font(15, weight: .semibold))
+                                    if let lv = u.level {
+                                        Text("Lv \(lv)").font(.caption2).foregroundColor(.orange)
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Color.orange.opacity(0.14)).cornerRadius(4)
+                                    }
+                                }
+                                if let bio = u.bio, !bio.isEmpty {
+                                    Text(bio).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                    Spacer()
+                    Button(u.following ? "已关注" : (kind == "fans" ? "回关" : "关注")) {
+                        Task { await toggleFollow(u) }
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(u.following ? Color.secondary.opacity(0.14) : settings.accent)
+                    .foregroundColor(u.following ? .secondary : .white)
+                    .cornerRadius(16)
+                    .buttonStyle(.plain)
+                }
+            }
+            if users.isEmpty && !loading && error == nil {
+                Text(kind == "fans" ? "暂无粉丝" : "还没有关注任何人").foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle(kind == "fans" ? "粉丝" : "关注").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
+            message: { Text(toast ?? "") }
+        .task { await load() }
+        .refreshable { await load() }
+    }
+    private func load() async {
+        loading = true; defer { loading = false }
+        do { users = try await PostRepository().connections(kind: kind); error = nil }
+        catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+    private func toggleFollow(_ u: NSUser) async {
+        do {
+            try await ActionRepository().follow(uid: u.uid)
+            if let i = users.firstIndex(where: { $0.uid == u.uid }) {
+                users[i].following.toggle()
+            }
+        } catch { toast = "操作失败：\(error.localizedDescription)" }
+    }
+}
+
+// MARK: - 邮箱（seek.li，API Key 绑定后原生收件箱）
+struct MailboxView: View {
+    @EnvironmentObject var settings: AppSettings
+    @State private var bound = SeekMailKey.isBound
+    @State private var keyInput = ""
+    @State private var binding = false
+    @State private var mailboxes: [SeekMailbox] = []
+    @State private var selectedMailbox: Int64?
+    @State private var mails: [SeekMailItem] = []
+    @State private var loading = false
+    @State private var error: String?
+    var body: some View {
+        Group {
+            if bound { inbox } else { bindForm }
+        }
+        .navigationTitle("邮箱").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .toolbar {
+            if bound {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("解除绑定", role: .destructive) {
+                            SeekMailKey.clear(); bound = false; mails = []; mailboxes = []
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+        }
+        .task { if bound { await loadAll() } }
+    }
+    private var bindForm: some View {
+        Form {
+            Section {
+                Text("邮箱由 seek.li 提供。用 seek.li 控制台创建的 API Key 绑定后，可在 App 里收信、看验证码。Key 只保存在本机钥匙串。")
+                    .font(.footnote).foregroundColor(.secondary)
+                SecureField("粘贴 seek.li API Key", text: $keyInput)
+                Button(binding ? "验证中…" : "绑定") { Task { await bind() } }
+                    .disabled(binding || keyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                if let error { Text(error).font(.footnote).foregroundColor(.red) }
+            }
+            Section {
+                NavigationLink {
+                    SiteWebPageView(title: "seek.li 控制台",
+                                    url: URL(string: "https://seek.li/manage/developer")!)
+                } label: { Text("去 seek.li 创建 Key") }
+            } footer: {
+                Text("创建 Key 时至少勾选 mailbox:read 与 mail:read 权限。")
+            }
+        }
+    }
+    private var inbox: some View {
+        VStack(spacing: 0) {
+            if !mailboxes.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        mailboxChip(nil, "全部")
+                        ForEach(mailboxes) { box in mailboxChip(box.id, box.address) }
+                    }.padding(.horizontal, 16).padding(.vertical, 10)
+                }
+                Divider()
+            }
+            List {
+                if loading { HStack { Spacer(); ProgressView(); Spacer() } }
+                if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+                ForEach(mails) { mail in
+                    NavigationLink { MailDetailView(mail: mail) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                if !mail.isRead { Circle().fill(Color.orange).frame(width: 7, height: 7) }
+                                Text(mail.fromName ?? mail.fromAddress)
+                                    .font(settings.font(15, weight: mail.isRead ? .regular : .semibold))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(mail.receivedAtText).font(.footnote).foregroundColor(.secondary)
+                            }
+                            Text(mail.subject).font(settings.font(14)).lineLimit(1)
+                            if let code = mail.verificationCode {
+                                Text("验证码 \(code)").font(.footnote).foregroundColor(.orange)
+                            } else if !mail.bodyText.isEmpty {
+                                Text(mail.bodyText).font(.footnote)
+                                    .foregroundColor(.secondary).lineLimit(1)
+                            }
+                        }.padding(.vertical, 2)
+                    }
+                }
+                if mails.isEmpty && !loading && error == nil {
+                    Text("暂无邮件").foregroundColor(.secondary)
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await loadMails() }
+        }
+    }
+    private func mailboxChip(_ id: Int64?, _ label: String) -> some View {
+        Button {
+            selectedMailbox = id
+            Task { await loadMails() }
+        } label: {
+            Text(label).font(.footnote)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(selectedMailbox == id ? settings.accent : Color.secondary.opacity(0.12))
+                .foregroundColor(selectedMailbox == id ? .white : .primary)
+                .cornerRadius(16)
+        }.buttonStyle(.plain)
+    }
+    private func bind() async {
+        let key = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        binding = true; error = nil; defer { binding = false }
+        do {
+            // 先验证 Key 能读邮箱列表，成功才保存
+            let boxes = try await SeekMailRepository().mailboxes(key: key)
+            SeekMailKey.save(key)
+            mailboxes = boxes; bound = true; keyInput = ""
+            await loadMails()
+        } catch { self.error = "绑定失败：\(error.localizedDescription)" }
+    }
+    private func loadAll() async {
+        guard let key = SeekMailKey.load() else { bound = false; return }
+        mailboxes = (try? await SeekMailRepository().mailboxes(key: key)) ?? []
+        await loadMails()
+    }
+    private func loadMails() async {
+        guard let key = SeekMailKey.load() else { return }
+        loading = true; defer { loading = false }
+        do {
+            mails = try await SeekMailRepository().mails(key: key, mailboxID: selectedMailbox)
+            error = nil
+        } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+}
+
+struct MailDetailView: View {
+    var mail: SeekMailItem
+    @EnvironmentObject var settings: AppSettings
+    @State private var detail: SeekMailItem?
+    @State private var error: String?
+    private var shown: SeekMailItem { detail ?? mail }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(shown.subject).font(settings.font(18, weight: .bold))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("发件人：\(shown.fromName.map { "\($0) <\(shown.fromAddress)>" } ?? shown.fromAddress)")
+                    if let to = shown.toAddress { Text("收件人：\(to)") }
+                    if !shown.receivedAtText.isEmpty { Text(shown.receivedAtText) }
+                }.font(.footnote).foregroundColor(.secondary)
+                if let code = shown.verificationCode {
+                    HStack {
+                        Text("验证码").font(.footnote).foregroundColor(.secondary)
+                        Text(code).font(.system(size: 20, weight: .bold, design: .monospaced))
+                            .foregroundColor(.orange).textSelection(.enabled)
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.1)).cornerRadius(10)
+                }
+                Divider()
+                if let error { Text(error).font(.footnote).foregroundColor(.secondary) }
+                Text(shown.bodyText.isEmpty ? "（无正文）" : shown.bodyText)
+                    .font(settings.font(15)).textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .navigationTitle("邮件").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .task {
+            guard let key = SeekMailKey.load() else { return }
+            do { detail = try await SeekMailRepository().mail(key: key, id: mail.id) }
+            catch { self.error = "正文加载失败，以下为摘要：\(error.localizedDescription)" }
+        }
+    }
+}
+
+// MARK: - 图床（NodeImage 授权管理）
+struct NodeImageManageView: View {
+    @State private var authorized = NodeImageKey.isAuthorized
+    @State private var showAuth = false
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 15)).foregroundColor(.purple)
+                        .frame(width: 32, height: 32)
+                        .background(Color.purple.opacity(0.13)).cornerRadius(8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("NodeImage 图床")
+                        Text(authorized ? "已授权，发帖/回复可直接传图" : "未授权，传图前需用 NodeSeek 账号授权")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if authorized {
+                        Button("取消授权", role: .destructive) {
+                            NodeImageKey.clear(); authorized = false
+                        }.font(.footnote)
+                    } else {
+                        Button("授权") { showAuth = true }.font(.footnote)
+                    }
+                }
+            }
+            Section {
+                NavigationLink {
+                    SiteWebPageView(title: "NodeImage",
+                                    url: URL(string: "https://www.nodeimage.com")!)
+                } label: { Text("打开 NodeImage 管理我的图片") }
+            }
+        }
+        .navigationTitle("图床").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .sheet(isPresented: $showAuth) { NodeImageAuthSheet { authorized = true } }
+    }
+}
+
 struct AccountsView: View {
     @Binding var showLogin: Bool
     @EnvironmentObject var session: SessionStore
@@ -339,8 +961,8 @@ struct AccountsView: View {
         List {
             ForEach(session.accounts) { a in
                 HStack(spacing: 12) {
-                    AvatarView(uid: a.uid, pageURL: nil, size: 40, name: a.name)
-                    Text(a.name)
+                    AvatarView(uid: a.uid, pageURL: nil, size: 40, name: accountDisplayName(a))
+                    Text(accountDisplayName(a))
                     Spacer()
                     if a.id == session.currentID {
                         Image(systemName: "checkmark.circle.fill").foregroundColor(.orange)
@@ -365,6 +987,13 @@ struct AccountsView: View {
             } label: { Label("添加账号", systemImage: "plus.circle") }
         }
         .navigationTitle("账号管理").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+    }
+    /// 账号显示名一律用户名：当前账号优先用已刷新的 currentUser.name，
+    /// 旧快照里若存了邮箱也不显示邮箱。
+    private func accountDisplayName(_ a: AccountSnapshot) -> String {
+        if a.id == session.currentID, let u = session.currentUser { return u.displayName }
+        return sanitizedDisplayName(a.name, uid: a.uid)
     }
 }
 
@@ -394,6 +1023,7 @@ struct StickerManageView: View {
             }
         }
         .navigationTitle("表情包").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
         .toolbar { EditButton() }
     }
 }
@@ -417,6 +1047,7 @@ struct NotifySettingsView: View {
             }
         }
         .navigationTitle("通知提醒").navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
         .onChange(of: settings.notifyInbox) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
         .onChange(of: settings.notifyKeyword) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
     }
