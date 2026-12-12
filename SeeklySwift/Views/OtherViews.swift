@@ -213,15 +213,6 @@ struct MessagesView: View {
             .task(id: tab) { await load() }
         }
     }
-    /// 主题帖行补作者 meta（list-discussions 不回作者/时间，框内只有
-    /// 标题撑大框；作者用主页用户名，时间字段接口有则已在仓库层填）。
-    private func withAuthor(_ post: PostSummary) -> PostSummary {
-        var p = post
-        if p.author.isEmpty { p.author = displayName }
-        if p.authorUID == nil { p.authorUID = uid }
-        if p.avatarURL == nil { p.avatarURL = "/avatar/\(uid).png" }
-        return p
-    }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
         do {
@@ -588,6 +579,15 @@ struct UserProfileView: View {
         .background(Color(.systemBackground))
         .cornerRadius(16)
         .padding(.horizontal, 12)
+    }
+    /// 主题帖行补作者 meta（list-discussions 不回作者/时间，框内只有
+    /// 标题撑大框；作者用主页用户名，时间字段接口有则已在仓库层填）。
+    private func withAuthor(_ post: PostSummary) -> PostSummary {
+        var p = post
+        if p.author.isEmpty { p.author = displayName }
+        if p.authorUID == nil { p.authorUID = uid }
+        if p.avatarURL == nil { p.avatarURL = "/avatar/\(uid).png" }
+        return p
     }
     private func showToast(_ text: String) {
         toast = text
