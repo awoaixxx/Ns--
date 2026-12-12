@@ -437,7 +437,7 @@ actor ImageLoader {
         let file = diskDir.appendingPathComponent(
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file) {
-            if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel),
+            if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true),
                img.size.width >= 8 {
                 memory[key] = img; return img
             }
@@ -445,7 +445,7 @@ actor ImageLoader {
         }
         for url in candidates {
             if let data = await fetchImageData(url),
-               let img = await Self.decode(data, maxPixel: maxPixel), img.size.width >= 8 {
+               let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true), img.size.width >= 8 {
                 try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
                 // SVG default avatars are cached as rendered PNG so a
                 // relaunch shows them instantly without re-rendering.
@@ -508,9 +508,12 @@ actor ImageLoader {
         return low.contains("<svg") || (low.contains("<?xml") && low.contains("svg"))
     }
 
-    static func decode(_ data: Data, maxPixel: CGFloat) async -> UIImage? {
+    /// forceSquare: 头像 true（正方形渲染不变）；正文图 false，
+    /// SVG 徽章/统计图按原始宽高比渲染，不再拉成正方形
+    /// （sry 2026-12-12 SVG 徽章修复说明）。
+    static func decode(_ data: Data, maxPixel: CGFloat, forceSquare: Bool = false) async -> UIImage? {
         if isSVG(data) {
-            return await SVGAvatarRenderer.render(data, side: max(256, maxPixel))
+            return await SVGAvatarRenderer.render(data, maxSide: maxPixel, forceSquare: forceSquare)
         }
         return downsample(data, maxPixel: maxPixel)
     }
@@ -608,32 +611,60 @@ func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
 }
 
 
-// MARK: - SVG avatar rendering (default avatars are SVG-as-.png)
+// MARK: - SVG rendering (avatars + inline badges/diagrams)
 // NS Connect renders these with SVGKit; we render with an offscreen
 // WKWebView snapshot instead (no extra dependency) and cache the PNG.
+// 头像 forceSquare 正方形；正文 SVG（徽章约 120x20、统计图）先解析
+// width/height/viewBox、没有则 JS 读 naturalWidth/Height，按真实
+// 宽高比截图，Retina 倍率渲染（sry 2026-12-12 SVG 修复说明）。
 @MainActor
 final class SVGAvatarRenderer: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var continuation: CheckedContinuation<UIImage?, Never>?
     private var finished = false
+    private var forceSquare = false
+    private var maxSide: CGFloat = 512
+    private var knownSize: CGSize?
 
-    static func render(_ data: Data, side: CGFloat) async -> UIImage? {
+    static func render(_ data: Data, maxSide: CGFloat, forceSquare: Bool = false) async -> UIImage? {
         let renderer = SVGAvatarRenderer()
-        return await renderer.render(data, side: side)
+        return await renderer.render(data, maxSide: maxSide, forceSquare: forceSquare)
     }
 
-    private func render(_ data: Data, side: CGFloat) async -> UIImage? {
-        let px = min(512, max(128, side))
+    private func render(_ data: Data, maxSide: CGFloat, forceSquare: Bool) async -> UIImage? {
+        self.forceSquare = forceSquare
+        self.maxSide = min(1200, max(128, maxSide))
+        self.knownSize = forceSquare ? nil : Self.parseIntrinsicSize(data)
+
+        let targetSize: CGSize
+        if forceSquare {
+            let s = min(512, max(256, maxSide))
+            targetSize = CGSize(width: s, height: s)
+        } else if let intrinsic = knownSize {
+            targetSize = Self.clampedSize(intrinsic, maxSide: self.maxSide)
+        } else {
+            // 未声明宽高/viewBox 时先用临时画布加载，didFinish 时按 naturalWidth/Height 调整
+            targetSize = CGSize(width: 300, height: 150)
+        }
+
         let b64 = data.base64EncodedString()
+        let imgStyle: String
+        if forceSquare || knownSize != nil {
+            imgStyle = "display:block;width:\(Int(targetSize.width))px;height:\(Int(targetSize.height))px;"
+        } else {
+            imgStyle = "display:block;"
+        }
+
         let html = """
-        <html><head><meta name="viewport" content="width=\(Int(px)),initial-scale=1"></head>
+        <html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
         <body style="margin:0;padding:0;background:transparent">
-        <img src="data:image/svg+xml;base64,\(b64)" width="\(Int(px))" height="\(Int(px))" style="display:block">
+        <img id="svgimg" src="data:image/svg+xml;base64,\(b64)" style="\(imgStyle)">
         </body></html>
         """
+
         return await withCheckedContinuation { cont in
             continuation = cont
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: px, height: px))
+            let wv = WKWebView(frame: CGRect(origin: .zero, size: targetSize))
             wv.isOpaque = false
             wv.backgroundColor = .clear
             wv.scrollView.isScrollEnabled = false
@@ -657,9 +688,26 @@ final class SVGAvatarRenderer: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // One beat for the SVG img to paint before snapshotting.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, let wv = self.webView else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard let wv = self.webView, !self.finished else { return }
+
+            if !self.forceSquare && self.knownSize == nil {
+                // 兜底：从浏览器实际解码结果读取原始宽高，按比例调整画布
+                let js = "(() => { const i = document.getElementById('svgimg'); return i ? [i.naturalWidth, i.naturalHeight] : [0, 0]; })()"
+                if let arr = (try? await wv.evaluateJavaScript(js)) as? [NSNumber],
+                   arr.count == 2,
+                   arr[0].doubleValue > 0, arr[1].doubleValue > 0 {
+                    let nat = CGSize(width: arr[0].doubleValue, height: arr[1].doubleValue)
+                    let clamped = Self.clampedSize(nat, maxSide: self.maxSide)
+                    wv.frame = CGRect(origin: .zero, size: clamped)
+                    _ = try? await wv.evaluateJavaScript(
+                        "(() => { const i = document.getElementById('svgimg'); if (i) { i.style.width='\(Int(clamped.width))px'; i.style.height='\(Int(clamped.height))px'; } })()"
+                    )
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                }
+            }
+
             let config = WKSnapshotConfiguration()
             config.rect = wv.bounds
             wv.takeSnapshot(with: config) { [weak self] image, _ in
@@ -667,10 +715,64 @@ final class SVGAvatarRenderer: NSObject, WKNavigationDelegate {
             }
         }
     }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         finish(nil)
     }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         finish(nil)
+    }
+
+    /// 保持原尺寸不放大，超过 maxSide 时等比缩小
+    private static func clampedSize(_ size: CGSize, maxSide: CGFloat) -> CGSize {
+        let w = max(size.width, 1)
+        let h = max(size.height, 1)
+        let longest = max(w, h)
+        let scale = longest > maxSide ? (maxSide / longest) : 1.0
+        return CGSize(width: max(1, ceil(w * scale)), height: max(1, ceil(h * scale)))
+    }
+
+    /// 从 <svg> 根标签解析 width/height 或 viewBox
+    private static func parseIntrinsicSize(_ data: Data) -> CGSize? {
+        guard let head = String(data: data.prefix(2048), encoding: .utf8),
+              let svgRegex = try? NSRegularExpression(pattern: "<svg\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
+              let match = svgRegex.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+              let range = Range(match.range, in: head)
+        else { return nil }
+
+        let tag = String(head[range])
+
+        func attrNumber(_ name: String) -> CGFloat? {
+            // (?<![A-Za-z-]) 避免 stroke-width 之类误匹配 width
+            let p = "(?<![A-Za-z-])\(name)\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)(?:px)?\\s*[\"']"
+            guard let r = try? NSRegularExpression(pattern: p, options: .caseInsensitive),
+                  let m = r.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+                  let vr = Range(m.range(at: 1), in: tag),
+                  let val = Double(tag[vr]), val > 0
+            else { return nil }
+            return CGFloat(val)
+        }
+
+        if let w = attrNumber("width"), let h = attrNumber("height") {
+            return CGSize(width: w, height: h)
+        }
+
+        // 只取 viewBox 属性值本身解析，避免 xmlns 等其它属性里的数字混入
+        let vbPattern = "(?<![A-Za-z-])viewBox\\s*=\\s*[\"']\\s*([-0-9.]+(?:[\\s,]+[-0-9.]+){3})\\s*[\"']"
+        if let r = try? NSRegularExpression(pattern: vbPattern, options: .caseInsensitive),
+           let m = r.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+           let vr = Range(m.range(at: 1), in: tag) {
+            let nums = tag[vr]
+                .components(separatedBy: CharacterSet(charactersIn: " ,"))
+                .compactMap { Double($0) }
+            if nums.count == 4, nums[2] > 0, nums[3] > 0 {
+                let vbW = CGFloat(nums[2]), vbH = CGFloat(nums[3])
+                if let w = attrNumber("width") { return CGSize(width: w, height: w * vbH / vbW) }
+                if let h = attrNumber("height") { return CGSize(width: h * vbW / vbH, height: h) }
+                return CGSize(width: vbW, height: vbH)
+            }
+        }
+        return nil
     }
 }

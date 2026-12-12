@@ -244,20 +244,17 @@ struct RemoteImageView: View {
             if let image {
                 // 普通图不放大：照 NS Connect scaledSize scale=min(1,…)
                 // 显示宽不超过原图宽（声明宽优先），小图不再撑满整宽；
-                // 大图整宽、高上限 420 等比缩小。
+                // 大图整宽、高上限 420 等比缩小。SVG 徽章按原始宽高比
+                // 显示，scaledToFit 不裁边、小高度圆角收敛不裁成胶囊
+                // （sry 2026-12-12 SVG 徽章修复说明）。
                 GeometryReader { geo in
-                    let natural = declaredWidth.map { CGFloat($0) } ?? image.size.width
-                    let w = sticker
-                        ? min(geo.size.width, 65 * image.size.width / max(image.size.height, 1))
-                        : min(geo.size.width, max(natural, 1))
-                    let h = sticker ? 65
-                        : min(maxHeight, w * image.size.height / max(image.size.width, 1))
-                    Image(uiImage: image).resizable().scaledToFill()
-                        .frame(width: w, height: h)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: sticker ? 6 : 10))
+                    let size = resolvedSize(for: image, maxWidth: geo.size.width)
+                    let corner: CGFloat = sticker ? 6 : (size.height <= 40 ? min(4, size.height / 5) : 10)
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(width: size.width, height: size.height)
+                        .clipShape(RoundedRectangle(cornerRadius: corner))
                         .frame(maxWidth: .infinity,
-                               alignment: sticker || w < geo.size.width ? .leading : .center)
+                               alignment: sticker || size.width < geo.size.width ? .leading : .center)
                 }
                 .frame(height: displayHeight)
             } else if failed {
@@ -272,12 +269,33 @@ struct RemoteImageView: View {
         }
         .task(id: url) { await load() }
     }
+    private func resolvedSize(for image: UIImage, maxWidth: CGFloat) -> CGSize {
+        let imgW = max(image.size.width, 1)
+        let imgH = max(image.size.height, 1)
+        if sticker {
+            let w = min(maxWidth, 65 * imgW / imgH)
+            return CGSize(width: w, height: 65)
+        }
+        let naturalW: CGFloat
+        if let dw = declaredWidth, dw > 0 {
+            naturalW = CGFloat(dw)
+        } else if let dh = declaredHeight, dh > 0 {
+            // 只声明高度时按声明高等比算宽（徽章常见形态）
+            naturalW = CGFloat(dh) * imgW / imgH
+        } else {
+            naturalW = imgW
+        }
+        var w = min(maxWidth, max(naturalW, 1))
+        var h = w * imgH / imgW
+        if h > maxHeight {
+            h = maxHeight
+            w = h * imgW / imgH
+        }
+        return CGSize(width: w, height: h)
+    }
     private var displayHeight: CGFloat {
         guard let image else { return sticker ? 65 : 120 }
-        if sticker { return 65 }
-        let w = min(UIScreen.main.bounds.width - 32,
-                    max(declaredWidth.map { CGFloat($0) } ?? image.size.width, 1))
-        return min(maxHeight, w * image.size.height / max(image.size.width, 1))
+        return resolvedSize(for: image, maxWidth: UIScreen.main.bounds.width - 32).height
     }
     private func load() async {
         let abs = url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)

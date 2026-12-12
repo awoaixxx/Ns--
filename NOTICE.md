@@ -480,3 +480,28 @@ SOFTWARE.
   兜底。接口字段依据文档与 NS Connect（MIT）对照。
 - 沙箱被 Cloudflare 挡，真实请求未在沙箱验证，以真机
   为准。
+
+## 1.1.21 记录
+
+- 按 sry 2026-12-12 发的 SVG 徽章修复说明
+  （Nodeseek_Swiftui_Svg.md，基于当前主干、无第三方
+  来源/许可证标注）修正文 SVG 徽章拉伸变形：根因
+  ImageLoader.decode 把所有 SVG 交给正方形头像渲染器
+  （画布/img 写死 512x512），120x20 徽章被拉成整屏宽
+  正方形。decode 加 forceSquare 参数（头像 true、正文
+  false），SVGAvatarRenderer 先解析 width/height/viewBox、
+  没有则 JS 读 naturalWidth/Height，按真实宽高比截图，
+  Retina 倍率渲染；RemoteImageView 改 scaledToFit，
+  只声明高度时等比算宽，小高度徽章圆角收敛
+  min(4,h/5) 不裁成胶囊。磁盘缓存存原始字节，改完
+  自动生效无需清缓存；头像正方形、贴纸固定高 65pt、
+  正文大图整宽不变。
+- 与文档的适配差异：viewBox 只取属性值本身解析
+  （文档版从整标签抽数字，xmlns 等属性数字会混入导致
+  只有 viewBox 时解析失败）；width/height 属性正则加
+  负向后顾避免 stroke-width 误匹配；头像正方形边长
+  保持原下限 256（文档 128，头像调用 maxPixel 本就
+  >=256，行为等价）。
+- 沙箱验证不了真机渲染；尺寸解析用构造 SVG 片段
+  自测（width/height、仅 viewBox 带 xmlns、单边+viewBox、
+  无尺寸、stroke-width 干扰），以真机为准。
