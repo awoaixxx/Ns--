@@ -19,8 +19,8 @@ targets:
       path: SeeklySwift/Info.plist
       properties:
         CFBundleDisplayName: Seekly
-        CFBundleShortVersionString: "1.1.9"
-        CFBundleVersion: "20"
+        CFBundleShortVersionString: "1.1.10"
+        CFBundleVersion: "21"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
