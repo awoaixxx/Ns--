@@ -564,3 +564,52 @@ extension View {
                                             fallbackIntensity: fallbackIntensity))
     }
 }
+
+
+// MARK: - 隐藏系统 UIRefreshControl 菊花（避免透过半透明悬浮顶栏出现双重转圈）
+// 保留 SwiftUI 原生 .refreshable 的下拉触发手势与回弹手感，只把挂在
+// UIScrollView 顶部（恰好被半透明顶栏盖住）的系统 UIRefreshControl
+// 设为透明不可见，刷新状态只展示顶栏下方的自定义「正在刷新…」。
+private final class RefreshControlHiderView: UIView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        hide()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hide()
+    }
+    func hide() {
+        DispatchQueue.main.async { [weak self] in
+            var v: UIView? = self?.superview
+            while let cur = v {
+                if let scroll = cur as? UIScrollView, let rc = scroll.refreshControl {
+                    rc.tintColor = .clear
+                    rc.alpha = 0
+                    return
+                }
+                v = cur.superview
+            }
+        }
+    }
+}
+
+private struct HideSystemRefreshControl: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = RefreshControlHiderView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {
+        (uiView as? RefreshControlHiderView)?.hide()
+    }
+}
+
+extension View {
+    /// 保留 .refreshable 下拉手势，但隐藏位于 y=0 的系统菊花，
+    /// 配合自定义刷新指示条使用（首页/详情页顶栏下方「正在刷新…」）。
+    func hideSystemRefreshIndicator() -> some View {
+        background(HideSystemRefreshControl())
+    }
+}

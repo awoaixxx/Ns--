@@ -44,6 +44,57 @@ final class DetailViewModel: ObservableObject {
         currentPageFloors = d.comments.map { $0.floor }
         treeVersion += 1
     }
+    private var metaFillTask: Task<Void, Never>?
+
+    /// 后台静默补齐尚未命中缓存的作者等级/天数/标签，回来后
+    /// 无感刷新 UI（首屏秒开后徽标约 1 秒平滑补齐）。
+    /// uid 集合取已加载全部楼层+主楼：新一轮调度取消旧任务时，
+    /// 旧页作者仍在本轮集合里，不会丢回填。
+    private func scheduleMetaFill(for d: PostDetail) {
+        let repo = PostRepository()
+        var uids = Set(repo.collectAuthorUIDs(from: d))
+        if let u = detail?.authorUID { uids.insert(u) }
+        for c in allByFloor.values {
+            if let u = c.authorUID { uids.insert(u) }
+        }
+        guard !uids.isEmpty else { return }
+        let pid = postID
+        let uidList = Array(uids)
+        metaFillTask?.cancel()
+        metaFillTask = Task { [weak self] in
+            let metas = await repo.fetchMissingAuthorMetas(postID: pid, uids: uidList)
+            guard !Task.isCancelled, !metas.isEmpty, let self else { return }
+            self.applyAuthorMetas(metas)
+        }
+    }
+
+    private func applyAuthorMetas(_ metas: [Int: AuthorMeta]) {
+        func mergeRoles(_ existing: [String], _ extra: [String]) -> [String] {
+            var out = existing
+            for r in extra where !out.contains(r) { out.append(r) }
+            return out
+        }
+        var changed = false
+        for (floor, var c) in allByFloor {
+            if let u = c.authorUID, let m = metas[u] {
+                var itemChanged = false
+                if c.level == nil { c.level = m.level; itemChanged = true }
+                if c.joinedDays == nil, let jd = m.joinedDays { c.joinedDays = jd; itemChanged = true }
+                let merged = mergeRoles(c.roles, m.roles)
+                if merged != c.roles { c.roles = merged; itemChanged = true }
+                if itemChanged {
+                    allByFloor[floor] = c
+                    changed = true
+                }
+            }
+        }
+        if var d = detail {
+            PostRepository.mergeAuthorMetas(metas, into: &d)
+            detail = d
+            changed = true
+        }
+        if changed { treeVersion += 1 }
+    }
     /// initialFloor：从「回复/@我」通知进帖子时自动加载目标楼层
     /// 所在页（每页 10 条）。先拉第 1 页保留完整主楼与总页数，
     /// 再加载目标页：翻页模式直接切目标页 preserveMain；连续
@@ -59,6 +110,7 @@ final class DetailViewModel: ObservableObject {
             loadedPages = 1
             error = nil
             loadNextError = nil
+            scheduleMetaFill(for: first)
 
             guard let floor = initialFloor, floor > 0 else { return }
             let targetPage = max(1, (floor - 1) / 10 + 1)
@@ -72,15 +124,26 @@ final class DetailViewModel: ObservableObject {
                     detail = target
                     ingest(target, reset: false)
                     loadedPages = clampedPage
+                    scheduleMetaFill(for: target)
                 }
             } else {
                 if clampedPage <= 5 {
-                    for pg in 2...clampedPage {
-                        if let extra = try? await PostRepository().detail(
-                            id: postID, page: pg) {
-                            ingest(extra, reset: false)
+                    // 并发拉取 2...clampedPage，不再串行逐页等
+                    // （跳第 4~5 页耗时不再乘以页数）。
+                    let pid = postID
+                    let extras: [(Int, PostDetail)] = await withTaskGroup(of: (Int, PostDetail?).self) { group in
+                        for pg in 2...clampedPage {
+                            group.addTask {
+                                (pg, try? await PostRepository().detail(id: pid, page: pg))
+                            }
                         }
+                        var out: [(Int, PostDetail)] = []
+                        for await (pg, res) in group {
+                            if let res { out.append((pg, res)) }
+                        }
+                        return out.sorted { $0.0 < $1.0 }
                     }
+                    for (_, extra) in extras { ingest(extra, reset: false) }
                 } else if let target = try? await PostRepository().detail(
                     id: postID, page: clampedPage) {
                     ingest(target, reset: false)
@@ -88,6 +151,7 @@ final class DetailViewModel: ObservableObject {
                 if var merged = detail {
                     merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
                     detail = merged
+                    scheduleMetaFill(for: merged)
                 }
                 loadedPages = clampedPage
             }
@@ -110,6 +174,7 @@ final class DetailViewModel: ObservableObject {
             merged.totalPages = next.totalPages
             detail = merged; ingest(next, reset: false)
             loadedPages = max(loadedPages, nextPage)
+            scheduleMetaFill(for: next)
         } catch { self.loadNextError = error.localizedDescription }
     }
     func goPage(_ p: Int) async {
@@ -119,6 +184,7 @@ final class DetailViewModel: ObservableObject {
             preserveMain(into: &d)
             detail = d; ingest(d, reset: false)
             loadedPages = p
+            scheduleMetaFill(for: d)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -161,6 +227,7 @@ final class DetailViewModel: ObservableObject {
                 await refreshLatestPages(from: last)
             }
             error = nil; loadNextError = nil
+            if let d = detail { scheduleMetaFill(for: d) }
         } catch { self.error = error.localizedDescription }
     }
     /// last 为刚拉到的原最后一页（带新总页数/总回复数）。
@@ -404,6 +471,7 @@ struct PostDetailView: View {
                             }.frame(maxWidth: .infinity).padding(30)
                         }
                     }
+                    .hideSystemRefreshIndicator()
                 }
                 .animation(.easeInOut(duration: 0.2), value: pullRefreshing)
                 .refreshable {

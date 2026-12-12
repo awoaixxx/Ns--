@@ -140,7 +140,9 @@ struct PostRepository {
         guard var d = await Task.detached(priority: .userInitiated, operation: {
             HTMLParse.parseDetail(html, postID: id, page: page)
         }).value else { throw NSErr.parse }
-        await fillMissingLevels(&d)
+        // 仅用本地缓存 0ms 快填，不阻塞首屏正文与评论渲染；
+        // 未命中的作者资料由 DetailViewModel 后台异步拉取回填。
+        await applyCachedLevels(&d)
         return d
     }
 
@@ -150,20 +152,20 @@ struct PostRepository {
     /// 加入天数（detail.created_at）、特殊标签（detail.roles[].display_text，
     /// 对照 NodeSeekUserContentClient.loadProfile 的 roles 解析）。
     func authorMeta(uid: Int, postID: Int) async -> AuthorMeta? {
-        for attempt in 0..<2 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
-            if let obj = try? await HTTPClient.shared.requestJSON(
-                "/api/account/getInfo/\(uid)",
-                extra: ["Referer": "\(NSConfig.base)/post-\(postID)-1"]),
-               let d = obj as? [String: Any], (d["success"] as? Bool) == true,
-               let detail = d["detail"] as? [String: Any] {
-                guard let lv = jsonInt(detail, ["rank"])
-                    ?? levelFromCoin(jsonInt(detail, ["coin"])) else { continue }
-                return AuthorMeta(
-                    level: lv,
-                    joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
-                    roles: roleNames(from: detail))
-            }
+        // 首屏已不等这批请求，后台回填也不做 600ms 延迟重试：
+        // 单次请求即可，失败下次进帖自然再试，避免单个限流/
+        // 慢请求拖死整批回填。
+        if let obj = try? await HTTPClient.shared.requestJSON(
+            "/api/account/getInfo/\(uid)",
+            extra: ["Referer": "\(NSConfig.base)/post-\(postID)-1"]),
+           let d = obj as? [String: Any], (d["success"] as? Bool) == true,
+           let detail = d["detail"] as? [String: Any],
+           let lv = jsonInt(detail, ["rank"])
+               ?? levelFromCoin(jsonInt(detail, ["coin"])) {
+            return AuthorMeta(
+                level: lv,
+                joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
+                roles: roleNames(from: detail))
         }
         return nil
     }
@@ -172,18 +174,36 @@ struct PostRepository {
     /// 加入天数/特殊标签全集，只能按 uid 调 getInfo 一次取齐
     /// （对照 NS Connect NodeSeekAuthorRankClient + loadProfile roles）。
     /// 结果按 uid 缓存（内存+磁盘 7 天），翻页/重复进帖不重复请求，
-    /// 每楼不额外发请求。
-    private func fillMissingLevels(_ d: inout PostDetail) async {
+    /// 每楼不额外发请求。首屏只做 0ms 缓存快填立刻渲染，未命中
+    /// 作者由 DetailViewModel 后台异步拉取增量回填，不再同步死等
+    /// 全页作者 getInfo（旧版正文已返回却白屏转圈 3~10s+）。
+
+    /// 0ms 本地缓存快填（不发任何网络请求）
+    private func applyCachedLevels(_ d: inout PostDetail) async {
+        let uids = collectAuthorUIDs(from: d)
+        guard !uids.isEmpty else { return }
+        let cached = await AuthorMetaCache.shared.cachedMetas(for: uids)
+        Self.mergeAuthorMetas(cached, into: &d)
+    }
+
+    /// 后台异步拉取未命中缓存的作者等级/加入天数/特殊标签
+    func fetchMissingAuthorMetas(postID: Int, uids: [Int]) async -> [Int: AuthorMeta] {
+        guard !uids.isEmpty else { return [:] }
+        return await AuthorMetaCache.shared.metas(for: uids) { uid in
+            await self.authorMeta(uid: uid, postID: postID)
+        }
+    }
+
+    func collectAuthorUIDs(from d: PostDetail) -> [Int] {
         var uids = Set<Int>()
         if let u = d.authorUID { uids.insert(u) }
         for c in d.comments {
             if let u = c.authorUID { uids.insert(u) }
         }
-        guard !uids.isEmpty else { return }
-        let postID = d.id
-        let metas = await AuthorMetaCache.shared.metas(for: Array(uids)) { uid in
-            await self.authorMeta(uid: uid, postID: postID)
-        }
+        return Array(uids)
+    }
+
+    static func mergeAuthorMetas(_ metas: [Int: AuthorMeta], into d: inout PostDetail) {
         guard !metas.isEmpty else { return }
         func mergeRoles(_ existing: [String], _ extra: [String]) -> [String] {
             var out = existing
@@ -1402,6 +1422,16 @@ actor AuthorMetaCache {
         if let data = try? JSONEncoder().encode(raw) {
             UserDefaults.standard.set(data, forKey: key)
         }
+    }
+    /// 仅读取内存/磁盘已命中的新鲜缓存，绝不发网络请求（首屏 0ms 快填用）。
+    func cachedMetas(for uids: [Int]) -> [Int: AuthorMeta] {
+        loadDisk()
+        let now = Date().timeIntervalSince1970
+        var out: [Int: AuthorMeta] = [:]
+        for u in uids {
+            if let e = cache[u], isFresh(e, now: now) { out[u] = e.meta }
+        }
+        return out
     }
     func metas(for uids: [Int],
                fetch: @escaping @Sendable (Int) async -> AuthorMeta?) async -> [Int: AuthorMeta] {

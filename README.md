@@ -1,4 +1,4 @@
-# SeeklySwift
+# 觅节（nodeseek-swiftui）
 
 自己写的 SwiftUI NodeSeek iOS 客户端（非官方）。iOS 17+，仅 iPhone。
 分层：Views / ViewModels / Repositories / Parsing / Networking / Models。

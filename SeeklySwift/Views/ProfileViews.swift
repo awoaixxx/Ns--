@@ -223,7 +223,7 @@ struct ProfileView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    Text("Seekly · 自己写的 SwiftUI 客户端，非官方应用")
+                    Text("觅节 · 自己写的 SwiftUI 客户端，非官方应用")
                         .font(.footnote).foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).padding(.vertical, 14)

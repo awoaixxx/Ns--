@@ -529,28 +529,33 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         let gen = generation
-        // Give CF JS a moment, then extract; retry once if still challenge page.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let self, self.generation == gen, self.webView === webView,
                   self.continuation != nil, !self.finishing else { return }
+
+            // 1. 需要等待 JS 渲染特定节点（如 /lucky 开奖页）
             if let selector = self.readySelector {
-                // 轮询等 JS 把结果区渲染出来（最多约 10 秒），
-                // 出现 .not-revealed（未到开奖时间）也算就绪。
                 let probe = "!!document.querySelector('\(selector)') || !!document.querySelector('.not-revealed')"
                 for _ in 0..<20 {
                     if ((try? await webView.evaluateJavaScript(probe)) as? Bool) == true { break }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try? await Task.sleep(nanoseconds: 350_000_000)
                     guard self.generation == gen, self.webView === webView else { return }
                 }
             }
+
+            // 2. 立即取一次 HTML：正常页面 0 等待直接返回，
+            // 不再无条件硬睡 1.5s（旧版每次降级白等）。
             let html = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
-            if HTTPClient.isCloudflare(html, status: 403) {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard self.generation == gen, self.webView === webView else { return }
-                let html2 = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
-                await self.finish(html2, finalURL: webView.url, generation: gen)
-            } else { await self.finish(html, finalURL: webView.url, generation: gen) }
+            if !html.isEmpty && !HTTPClient.isCloudflare(html, status: 403) {
+                await self.finish(html, finalURL: webView.url, generation: gen)
+                return
+            }
+
+            // 3. 确认为 Cloudflare 挑战页时再等待过盾
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard self.generation == gen, self.webView === webView else { return }
+            let html2 = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
+            await self.finish(html2, finalURL: webView.url, generation: gen)
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

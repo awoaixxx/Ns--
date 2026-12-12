@@ -674,3 +674,19 @@ SOFTWARE.
   随 currentID 变化刷新不残留。
 - 沙箱被 Cloudflare 挡，真实数据无法验证，
   以真机为准。
+
+
+## 1.1.27 记录（2026-12-13）
+
+- 性能修复（按 sry 文档）：首页/详情隐藏系统 UIRefreshControl 菊花
+  （保留下拉手势，只留自定义「正在刷新…」）；详情首屏缓存快填秒开、
+  作者等级/天数/标签后台异步增量回填（authorMeta 去 600ms 重试）；
+  WebFallback didFinish 先探测、非 CF 挑战页直接返回（去掉固定
+  1.5 秒等待）；通知跳多页 withTaskGroup 并发拉取。
+- 软件更名：显示名由 Seekly 改为「觅节」（觅=seek、节=节点，
+  取 NodeSeek 之意），桌面名与关于页统一；bundle ID
+  com.example.nodeseekswift 不变，覆盖安装登录态与设置不丢。
+  代码内部类型名与仓库名不变。
+- App 图标：新设计 1024×1024（橙色渐变底 + 白色节点连线构成
+  字母 N，节点为橙芯圆环），代码矢量绘制生成，无透明通道，
+  接入 Assets.xcassets/AppIcon。

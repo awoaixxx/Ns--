@@ -140,6 +140,7 @@ struct HomeView: View {
                     }
                     .animation(.easeInOut(duration: 0.2), value: vm.refreshing)
                     .scrollChromeTracker(id: "home")
+                    .hideSystemRefreshIndicator()
                 }
                 // 下拉刷新直接挂滚动容器并强制可回弹：旧版 refreshable
                 // 挂在 scrollChrome/onChange 修饰链末尾、内容顶部有
