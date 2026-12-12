@@ -43,12 +43,20 @@ struct HomeView: View {
     @State private var selected: PostSummary?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
-    @State private var pinnedScrollID: Int?
+    /// 横幅当前停在第几格（格子是置顶帖的多份重复，用来首尾无缝循环）。
+    @State private var pinnedSlot: Int?
     @State private var pinnedVisible = false
     @State private var pinnedManualAt = Date.distantPast
     @State private var pinnedAutoAdvancing = false
     private var pinnedIndex: Int {
-        vm.pinned.firstIndex { $0.id == pinnedScrollID } ?? 0
+        vm.pinned.isEmpty ? 0 : (pinnedSlot ?? 0) % vm.pinned.count
+    }
+    /// 多于一条时重复 200 份并从正中开始，左右都能一直滑。
+    private var pinnedSlots: Int {
+        vm.pinned.count > 1 ? vm.pinned.count * 200 : vm.pinned.count
+    }
+    private var pinnedMiddle: Int {
+        vm.pinned.count > 1 ? vm.pinned.count * 100 : 0
     }
     @Environment(\.scenePhase) private var scenePhase
 
@@ -147,78 +155,103 @@ struct HomeView: View {
         }
     }
 
-    /// 置顶轮播照 sry 视频（Seekly）：不是卡片，就是与列表一致的整行
-    /// （头像/标题+橙色书签/meta/浏览评论数），整行整页横滑，
-    /// 行下方居中小圆点（当前橙色、其余浅灰），下方分割线接列表。
-    /// 自动约 4 秒滑下一个循环，手动左右滑分页跟手，手动后重置计时。
+    /// 置顶横幅：圆角色块卡片，两侧露出相邻卡片边缘；约 4 秒自动滑到
+    /// 下一张，可手动左右滑（手动后重新计时），首尾无缝循环。
     private var pinnedCarousel: some View {
-        VStack(spacing: 0) {
-            // 整行整页横滑分页（paging ScrollView，嵌在纵向列表里
-            // 比 TabView 可靠：手动左右滑跟手、自动滚动同路径）。
-            GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(vm.pinned, id: \.listID) { post in
-                            Button { selected = post; local.recordView(post) } label: {
-                                var row = post; row.pinned = true
-                                return PostRow(post: row, titleLines: 2)
-                                    .frame(width: geo.size.width, height: 96,
-                                           alignment: .topLeading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .id(post.id)
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 8) {
+                    ForEach(0..<pinnedSlots, id: \.self) { slot in
+                        if !vm.pinned.isEmpty {
+                            pinnedBanner(vm.pinned[slot % vm.pinned.count])
+                                .containerRelativeFrame(.horizontal)
                         }
                     }
-                    .scrollTargetLayout()
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $pinnedScrollID)
+                .scrollTargetLayout()
             }
-            .frame(height: 96)
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+            .scrollPosition(id: $pinnedSlot)
+            // 高度跟随字号设置，大字号时标题两行不被裁切。
+            .frame(height: 100 * max(1, settings.baseFontSize / 16))
             if vm.pinned.count > 1 {
-                HStack(spacing: 7) {
+                HStack(spacing: 5) {
                     ForEach(vm.pinned.indices, id: \.self) { i in
-                        Circle()
-                            .fill(i == pinnedIndex ? Color.orange : Color.secondary.opacity(0.3))
-                            .frame(width: 6, height: 6)
+                        Capsule()
+                            .fill(i == pinnedIndex ? settings.accent : Color.secondary.opacity(0.3))
+                            .frame(width: i == pinnedIndex ? 14 : 5, height: 5)
                     }
                 }
-                .padding(.vertical, 7)
+                .animation(.easeInOut(duration: 0.25), value: pinnedIndex)
             }
-            Divider()
         }
-        .onChange(of: vm.pinned.map(\.id)) { _, ids in
-            if pinnedScrollID == nil || !ids.contains(pinnedScrollID!) {
-                pinnedScrollID = ids.first
-            }
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .onChange(of: vm.pinned.map(\.id)) { _, _ in
+            pinnedSlot = pinnedMiddle
         }
         .onAppear {
             pinnedVisible = true
-            if pinnedScrollID == nil { pinnedScrollID = vm.pinned.first?.id }
+            if pinnedSlot == nil || pinnedSlot! >= pinnedSlots { pinnedSlot = pinnedMiddle }
         }
         .onDisappear { pinnedVisible = false }
-        .onChange(of: pinnedScrollID) { _, _ in
+        .onChange(of: pinnedSlot) { _, _ in
             if !pinnedAutoAdvancing { pinnedManualAt = Date() }
             pinnedAutoAdvancing = false
         }
         .task(id: vm.pinned.count) {
-            // 自动轮换：约 4 秒滑下一个循环；手动滑后重置计时；
             // 列表滚离顶部（顶栏已隐藏）/切后台时暂停。
             guard vm.pinned.count > 1 else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard pinnedVisible, scenePhase == .active, vm.pinned.count > 1,
-                      chrome.topOffset < 20,
+                guard !Task.isCancelled, pinnedVisible, scenePhase == .active,
+                      vm.pinned.count > 1, chrome.topOffset < 20,
                       Date().timeIntervalSince(pinnedManualAt) >= 4 else { continue }
-                let next = vm.pinned[(pinnedIndex + 1) % vm.pinned.count]
+                var next = (pinnedSlot ?? pinnedMiddle) + 1
+                if next >= pinnedSlots { next = pinnedMiddle + next % vm.pinned.count }
                 pinnedAutoAdvancing = true
                 pinnedManualAt = Date()
                 withAnimation(.easeInOut(duration: 0.45)) {
-                    pinnedScrollID = next.id
+                    pinnedSlot = next
                 }
             }
         }
+    }
+
+    private func pinnedBanner(_ post: PostSummary) -> some View {
+        Button { selected = post; local.recordView(post) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                (Text("置顶  ").font(settings.font(11, weight: .bold))
+                    .foregroundColor(settings.accent)
+                 + Text(post.title).font(settings.font(15, weight: .semibold))
+                    .foregroundColor(.primary))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    Text([post.author, post.timeText, post.category]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if post.countsKnown != false {
+                        Label {
+                            Text(verbatim: String(post.comments))
+                        } icon: {
+                            Image(systemName: "bubble.right")
+                        }
+                    }
+                }
+                .font(settings.font(12))
+                .foregroundColor(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(settings.accent.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
     }
 
     private var categoryBar: some View {
