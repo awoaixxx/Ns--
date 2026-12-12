@@ -1,4 +1,7 @@
+// 数据层对照开源项目 NS Connect（tyrad/nodeseek，MIT）修正，见仓库根目录 NOTICE.md。
+// 本文件参考其 WebRequestFingerprint（UA/请求头）与 NodeSeekCookieClassifier（Cookie 分类）做法改编。
 import Foundation
+import CryptoKit
 import WebKit
 import UIKit
 import ImageIO
@@ -6,8 +9,50 @@ import Security
 
 enum NSConfig {
     static let base = "https://www.nodeseek.com"
+    /// 登录页是 /signIn.html（不是 /signin）。注：Views 层仍写 /signin，需另行改。
+    static let loginURL = base + "/signIn.html"
+    static let htmlAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    static let imageAccept = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
     /// The one and only UA for the whole app (URLSession + WKWebView + images).
-    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    /// 按当前系统版本/设备动态拼 Safari UA：cf_clearance 与 UA 绑定，写死旧版本易触发过盾。
+    static let userAgent: String = {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osToken = os.patchVersion > 0
+            ? "\(os.majorVersion)_\(os.minorVersion)_\(os.patchVersion)"
+            : "\(os.majorVersion)_\(os.minorVersion)"
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let platform = isPad ? "iPad" : "iPhone"
+        let cpu = isPad ? "CPU OS" : "CPU iPhone OS"
+        return "Mozilla/5.0 (\(platform); \(cpu) \(osToken) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(os.majorVersion).0 Mobile/15E148 Safari/604.1"
+    }()
+    static var acceptLanguage: String {
+        let langs = Locale.preferredLanguages.map { $0.replacingOccurrences(of: "_", with: "-") }.filter { !$0.isEmpty }
+        guard !langs.isEmpty else { return "en-US,en;q=0.9" }
+        return langs.prefix(3).enumerated().map { i, l in
+            i == 0 ? l : "\(l);q=\(String(format: "%.1f", max(0.1, 1.0 - Double(i) * 0.1)))"
+        }.joined(separator: ",")
+    }
+    static func isNodeSeekDomain(_ domain: String) -> Bool {
+        let d = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return d == "nodeseek.com" || d.hasSuffix(".nodeseek.com")
+    }
+}
+
+/// Cookie 分类（排除法）：站点登录 Cookie 名不硬编码，凡 nodeseek 域下
+/// 非 Cloudflare、非站点偏好的都算账号会话 Cookie。
+enum NSCookieClass {
+    static func isCloudflare(name: String) -> Bool {
+        let n = name.lowercased()
+        return ["cf_clearance", "__cf_bm", "_cfuvid", "__cflb"].contains(n) || n.hasPrefix("cf_chl_")
+    }
+    static func isPreference(name: String) -> Bool {
+        ["colorscheme", "sortby", "hmti_"].contains(name.lowercased())
+    }
+    static func isAccountSession(name: String, domain: String) -> Bool {
+        NSConfig.isNodeSeekDomain(domain) && !isCloudflare(name: name) && !isPreference(name: name)
+    }
+    static func isAccountSession(_ c: HTTPCookie) -> Bool { isAccountSession(name: c.name, domain: c.domain) }
+    static func isAccountSession(_ r: CookieRecord) -> Bool { isAccountSession(name: r.name, domain: r.domain) }
 }
 
 // MARK: - Keychain
@@ -37,10 +82,15 @@ enum Keychain {
 struct CookieRecord: Codable, Hashable {
     var name: String; var value: String; var domain: String; var path: String
     var expires: Date?
-    init(_ c: HTTPCookie) { name = c.name; value = c.value; domain = c.domain; path = c.path; expires = c.expiresDate }
+    var secure: Bool? = nil
+    init(_ c: HTTPCookie) {
+        name = c.name; value = c.value; domain = c.domain; path = c.path
+        expires = c.expiresDate; secure = c.isSecure
+    }
     var cookie: HTTPCookie? {
         var p: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain, .path: path]
         if let e = expires { p[.expires] = e }
+        if secure == true { p[.secure] = "TRUE" }
         return HTTPCookie(properties: p)
     }
 }
@@ -61,9 +111,7 @@ final class SessionStore: ObservableObject {
     @Published var sessionExpired = false
 
     var isLoggedIn: Bool {
-        currentCookies.contains { cookie in
-            ["session", "token", "auth"].contains { cookie.name.lowercased().contains($0) }
-        }
+        currentCookies.contains { NSCookieClass.isAccountSession($0) }
     }
     var currentCookies: [CookieRecord] { accounts.first { $0.id == currentID }?.cookies ?? [] }
     var cookieHeader: String { currentCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ") }
@@ -82,8 +130,10 @@ final class SessionStore: ObservableObject {
     }
 
     func applyToHTTPCookieStorage() {
+        // 只替换账号会话 Cookie，保留 cf_clearance 等过盾 Cookie 与站点偏好，
+        // 否则切号/启动会把过盾状态清掉、反复触发 Cloudflare。
         let store = HTTPCookieStorage.shared
-        for c in store.cookies ?? [] where c.domain.contains("nodeseek") { store.deleteCookie(c) }
+        for c in store.cookies ?? [] where NSCookieClass.isAccountSession(c) { store.deleteCookie(c) }
         for r in currentCookies { if let c = r.cookie { store.setCookie(c) } }
     }
 
@@ -91,8 +141,8 @@ final class SessionStore: ObservableObject {
     func mergeCookies(_ incoming: [HTTPCookie], accountID: String? = nil, name: String? = nil, uid: Int? = nil) {
         let id = accountID ?? currentID
         var merged = accounts.first { $0.id == id }?.cookies ?? []
-        for c in incoming where c.domain.contains("nodeseek") {
-            merged.removeAll { $0.name == c.name && $0.domain == c.domain }
+        for c in incoming where NSConfig.isNodeSeekDomain(c.domain) {
+            merged.removeAll { $0.name == c.name && $0.domain == c.domain && $0.path == c.path }
             merged.append(CookieRecord(c))
         }
         if let i = accounts.firstIndex(where: { $0.id == id }) {
@@ -129,12 +179,13 @@ final class SessionStore: ObservableObject {
 
 enum WebCookieSync {
     @MainActor static func pushToWebView(_ records: [CookieRecord]) async {
+        // 同 applyToHTTPCookieStorage：只换账号会话 Cookie，保留 WebView 里的过盾 Cookie。
         let store = WKWebsiteDataStore.default().httpCookieStore
-        for c in await store.allCookies() where c.domain.contains("nodeseek") { await store.deleteCookie(c) }
+        for c in await store.allCookies() where NSCookieClass.isAccountSession(c) { await store.deleteCookie(c) }
         for r in records { if let c = r.cookie { await store.setCookie(c) } }
     }
     @MainActor static func pullFromWebView() async -> [HTTPCookie] {
-        await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter { $0.domain.contains("nodeseek") }
+        await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter { NSConfig.isNodeSeekDomain($0.domain) }
     }
 }
 
@@ -174,7 +225,9 @@ final class HTTPClient {
         var r = URLRequest(url: url)
         r.httpMethod = method; r.httpBody = body
         r.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
-        r.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        r.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        r.setValue(json ? "application/json" : NSConfig.htmlAccept, forHTTPHeaderField: "Accept")
+        if method != "GET" { r.setValue(NSConfig.base, forHTTPHeaderField: "Origin") }
         let cookie = SessionStore.shared.cookieHeader
         if !cookie.isEmpty { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
         if json { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
@@ -328,7 +381,7 @@ actor ImageLoader {
     }
 
     private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
-        let file = diskDir.appendingPathComponent(String(abs(key.hashValue)) + ".img")
+        let file = diskDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file), let img = Self.downsample(data, maxPixel: maxPixel) {
             memory[key] = img; return img
         }
@@ -339,9 +392,14 @@ actor ImageLoader {
             if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000) }
             var req = URLRequest(url: u)
             req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
+            req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
             req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
-            let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
-            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            // 登录 Cookie 只发给 nodeseek 域，绝不带到第三方图床/Gravatar。
+            if let host = u.host, NSConfig.isNodeSeekDomain(host) {
+                let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
+                if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                (resp as? HTTPURLResponse)?.statusCode == 200,
                let img = Self.downsample(data, maxPixel: maxPixel) {
@@ -365,7 +423,8 @@ actor ImageLoader {
     func clearDisk() { try? FileManager.default.removeItem(at: diskDir); memory.removeAll() }
 }
 
-/// Avatar candidate URLs: page src first is unreliable for some, so UID URL first, then page srcs.
+/// Avatar candidates: canonical /avatar/{uid}.png first (built from UID, always current),
+/// then the real src scraped from the page (external/Gravatar avatars live there).
 func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
     var out: [String] = []
     if let uid { out.append("\(NSConfig.base)/avatar/\(uid).png") }

@@ -1,74 +1,183 @@
+// 数据层对照开源项目 NS Connect（tyrad/nodeseek，MIT）修正，见仓库根目录 NOTICE.md。
+// 本文件的接口路径/请求体/签名算法参考其各 Client 与 AutomationScripts 的做法改编；
+// UI 与架构为本项目自有。写接口在参考项目里多经隐藏 WebView 同源 fetch 发出，
+// 这里用 URLSession + 同步 Cookie 发同样的请求；Cloudflare 拦截时仍可能失败并如实报错。
 import Foundation
 import CryptoKit
 
-/// NodeSeek write APIs may require a dynamic signature (x-dynamic-sign).
-/// We compute a best-effort sign (md5 of path+timestamp+body) and surface the
-/// server's real error if rejected — never pretend a write succeeded.
+/// 站点写接口的两种校验（对照参考项目验证过的做法）：
+/// - 发帖/编辑：请求头 `csrf-token` 是前端随机生成的 16 位字符串，无动态签名。
+/// - 投票等少数接口：`x-dynamic-sign` = SHA-1(method + "\n\n" + 完整URL + "\n\n" + UA + "\n\n" + body)。
+/// 其余反应/签到/关注/私信接口不带签名，只靠登录 Cookie。
 enum DynamicSign {
-    static func headers(path: String, body: [String: Any]?) -> [String: String] {
-        let ts = String(Int(Date().timeIntervalSince1970 * 1000))
+    static func csrfToken() -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        return String((0..<16).map { _ in alphabet.randomElement()! })
+    }
+    static func sign(method: String, url: String, body: String) -> String {
+        let text = [method, url, NSConfig.userAgent, body].joined(separator: "\n\n")
+        return Insecure.SHA1.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func headers(method: String, path: String, body: [String: Any]?) -> [String: String] {
         let bodyStr = body.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
             .map { String(decoding: $0, as: UTF8.self) } ?? ""
-        let raw = path + ts + bodyStr
-        let digest = Insecure.MD5.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
-        return ["x-dynamic-sign": digest, "x-timestamp": ts]
+        return ["x-dynamic-sign": sign(method: method, url: NSConfig.base + path, body: bodyStr)]
+    }
+}
+
+private func jsonInt(_ d: [String: Any], _ keys: [String]) -> Int? {
+    for k in keys {
+        if let v = d[k] as? Int { return v }
+        if let v = d[k] as? Double { return Int(v) }
+        if let v = d[k] as? String, let n = Int(v) { return n }
+    }
+    return nil
+}
+private func jsonStr(_ d: [String: Any], _ keys: [String]) -> String? {
+    for k in keys { if let v = d[k] as? String, !v.isEmpty { return v } }
+    return nil
+}
+private func checkSuccess(_ obj: Any) throws {
+    if let d = obj as? [String: Any], let ok = d["success"] as? Bool, !ok {
+        throw NSErr.msg(jsonStr(d, ["message", "msg", "error"]) ?? "操作失败（服务端拒绝）")
     }
 }
 
 struct PostRepository {
     func list(category: Category, sort: SortMode, page: Int) async throws -> [PostSummary] {
-        var path: String
-        if let slug = category.slug { path = "/categories/\(slug)" }
-        else if category == .recommend { path = "/recommend" }
-        else { path = "/" }
-        var q = "?sortBy=\(sort.query)"
-        if page > 1 { q += "&page=\(page)" }
-        let html = try await HTTPClient.shared.getHTML(path + q)
-        let posts = await Task.detached(priority: .userInitiated) { HTMLParse.parsePostList(html) }.value
-        if posts.isEmpty && page == 1 && category == .recommend {
-            // recommend may not exist as path; fall back to home
-            let h2 = try await HTTPClient.shared.getHTML("/?sortBy=\(sort.query)")
-            return await Task.detached { HTMLParse.parsePostList(h2) }.value
+        // 路径规则：全部 /page-N；板块 /categories/{slug}（第 2 页起 /categories/{slug}/page-N）；
+        // 推荐 = 推荐阅读 /award/page-N。排序 sortBy=postTime|replyTime。
+        let p = max(1, page)
+        let path: String
+        switch category {
+        case .all: path = "/page-\(p)"
+        case .recommend: path = "/award/page-\(p)"
+        default:
+            let slug = category.slug ?? "daily"
+            path = p > 1 ? "/categories/\(slug)/page-\(p)" : "/categories/\(slug)"
         }
-        return posts
+        let html = try await HTTPClient.shared.getHTML("\(path)?sortBy=\(sort.query)")
+        return await Task.detached(priority: .userInitiated) { HTMLParse.parsePostList(html) }.value
     }
 
     func detail(id: Int, page: Int) async throws -> PostDetail {
-        let html = try await HTTPClient.shared.getHTML("/post-\(id)-\(page)")
-        guard let d = await Task.detached(priority: .userInitiated, operation: { HTMLParse.parseDetail(html, postID: id, page: page) }).value
-        else { throw NSErr.parse }
+        let html = try await HTTPClient.shared.getHTML("/post-\(id)-\(max(1, page))")
+        guard let d = await Task.detached(priority: .userInitiated, operation: {
+            HTMLParse.parseDetail(html, postID: id, page: page)
+        }).value else { throw NSErr.parse }
         return d
     }
 
     func search(_ keyword: String, page: Int) async throws -> [PostSummary] {
-        let q = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
-        let html = try await HTTPClient.shared.getHTML("/search?q=\(q)&page=\(page)")
+        var comps = URLComponents()
+        comps.path = "/search"
+        comps.queryItems = [URLQueryItem(name: "q", value: keyword)]
+        if page > 1 { comps.queryItems?.append(URLQueryItem(name: "page", value: "\(page)")) }
+        let html = try await HTTPClient.shared.getHTML(comps.string ?? "/search")
         return await Task.detached { HTMLParse.parsePostList(html) }.value
     }
 
     func hot() async throws -> [PostSummary] {
-        // 热榜: try /hot, fall back to most-viewed ordering of home page parse
-        if let html = try? await HTTPClient.shared.getHTML("/hot") {
-            let p = await Task.detached { HTMLParse.parsePostList(html) }.value
-            if !p.isEmpty { return p }
+        // 热榜不是 NodeSeek 官方接口，而是第三方热榜插件的公开 JSON（不带登录 Cookie）。
+        if let url = URL(string: "https://api.bimg.eu.org/hot.json") {
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let posts = root["posts"] as? [[String: Any]] {
+                let out: [PostSummary] = posts.compactMap { item in
+                    guard let post = item["post"] as? [String: Any],
+                          let pid = jsonInt(post, ["id"]), pid > 0,
+                          let title = jsonStr(post, ["title"]) else { return nil }
+                    let authorID = jsonInt(post, ["author_id"])
+                    var time = ""
+                    if let ts = (post["post_timestamp"] as? Double) ?? (post["post_timestamp"] as? Int).map(Double.init) {
+                        time = englishRelative(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: ts)))
+                    }
+                    return PostSummary(id: pid, title: title,
+                                       author: jsonStr(post, ["author"]) ?? "",
+                                       authorUID: authorID,
+                                       avatarURL: authorID.map { "/avatar/\($0).png" },
+                                       level: nil, timeText: time,
+                                       category: jsonStr(post, ["category"]) ?? "",
+                                       views: jsonInt(post, ["views"]) ?? 0,
+                                       comments: jsonInt(post, ["comments"]) ?? 0)
+                }
+                if !out.isEmpty { return out }
+            }
         }
         let posts = try await list(category: .all, sort: .newComment, page: 1)
         return posts.sorted { $0.views > $1.views }
     }
 
     func userPosts(uid: Int, tab: String, page: Int) async throws -> [PostSummary] {
-        // tab: posts / favorites / comments / following — try space subpaths, parse list
-        let paths = ["/space/\(uid)/\(tab)?page=\(page)", "/space/\(uid)?tab=\(tab)&page=\(page)"]
-        for p in paths {
-            if let html = try? await HTTPClient.shared.getHTML(p) {
-                let posts = await Task.detached { HTMLParse.parsePostList(html) }.value
-                if !posts.isEmpty { return posts }
+        // tab: posts / favorites / comments / following
+        let p = max(1, page)
+        switch tab {
+        case "favorites", "collections":
+            // 收藏列表接口只返回当前登录账号自己的收藏（无 uid 参数）
+            let obj = try await HTTPClient.shared.requestJSON("/api/statistics/list-collection?page=\(p)")
+            try checkSuccess(obj)
+            let items = (obj as? [String: Any])?["collections"] as? [[String: Any]] ?? []
+            return items.compactMap { d in
+                guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
+                return PostSummary(id: pid, title: title, author: "", authorUID: nil, avatarURL: nil,
+                                   level: nil, timeText: "", category: "", views: 0, comments: 0,
+                                   requiredLevel: jsonInt(d, ["rank"]))
+            }
+        case "comments":
+            let obj = try await HTTPClient.shared.requestJSON("/api/content/list-comments?uid=\(uid)&page=\(p)")
+            try checkSuccess(obj)
+            let items = (obj as? [String: Any])?["comments"] as? [[String: Any]] ?? []
+            return items.compactMap { d in
+                guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
+                let floor = jsonInt(d, ["floor_id"]) ?? 0
+                return PostSummary(id: pid, title: title, author: "", authorUID: uid,
+                                   avatarURL: "/avatar/\(uid).png", level: nil,
+                                   timeText: floor > 0 ? "#\(floor)" : "",
+                                   category: jsonStr(d, ["text"]) ?? "", views: 0, comments: 0,
+                                   requiredLevel: jsonInt(d, ["rank"]))
+            }
+        case "following":
+            // 关注名单接口 /api/fans/follow 只返回当前账号名单且是用户列表，
+            // 无法映射成帖子列表；返回空，避免把 uid 当 postId 误跳。
+            return []
+        default: // posts
+            let obj = try await HTTPClient.shared.requestJSON("/api/content/list-discussions?uid=\(uid)&page=\(p)")
+            try checkSuccess(obj)
+            let items = (obj as? [String: Any])?["discussions"] as? [[String: Any]] ?? []
+            return items.compactMap { d in
+                guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
+                return PostSummary(id: pid, title: title, author: "", authorUID: uid,
+                                   avatarURL: "/avatar/\(uid).png", level: nil, timeText: "",
+                                   category: "", views: 0, comments: 0,
+                                   requiredLevel: jsonInt(d, ["rank"]))
             }
         }
-        return []
     }
 
     func user(uid: Int) async throws -> NSUser {
+        // 用户主页走 /api/account/getInfo/{uid}?readme=1，失败再退回抓 /space/{uid}
+        if let obj = try? await HTTPClient.shared.requestJSON(
+            "/api/account/getInfo/\(uid)?readme=1",
+            extra: ["Referer": "\(NSConfig.base)/space/\(uid)"]),
+           let d = obj as? [String: Any], (d["success"] as? Bool) == true,
+           let detail = d["detail"] as? [String: Any] {
+            let bio = jsonStr(detail, ["bio"])
+            return NSUser(uid: jsonInt(detail, ["member_id"]) ?? uid,
+                          name: jsonStr(detail, ["member_name"]) ?? "用户\(uid)",
+                          avatarURL: "/avatar/\(uid).png",
+                          level: jsonInt(detail, ["rank"]),
+                          signature: bio ?? jsonStr(detail, ["readme"]),
+                          following: (detail["followed"] as? Bool) ?? false,
+                          coin: jsonInt(detail, ["coin"]),
+                          stardust: jsonInt(detail, ["stardust"]),
+                          postCount: jsonInt(detail, ["nPost"]),
+                          commentCount: jsonInt(detail, ["nComment"]),
+                          follows: jsonInt(detail, ["follows"]),
+                          fans: jsonInt(detail, ["fans"]))
+        }
         let html = try await HTTPClient.shared.getHTML("/space/\(uid)")
         return await Task.detached { HTMLParse.parseUserPage(html, uid: uid) }.value
     }
@@ -80,76 +189,129 @@ struct PostRepository {
 }
 
 struct ActionRepository {
-    private func post(_ path: String, _ body: [String: Any]) async throws -> Any {
-        try await HTTPClient.shared.requestJSON(path, method: "POST", body: body,
-                                                extra: DynamicSign.headers(path: path, body: body))
+    private func post(_ path: String, _ body: [String: Any], referer: String? = nil,
+                      csrf: Bool = false) async throws -> Any {
+        var extra: [String: String] = [:]
+        if csrf { extra["csrf-token"] = DynamicSign.csrfToken() }
+        if let referer { extra["Referer"] = referer }
+        let obj = try await HTTPClient.shared.requestJSON(path, method: "POST", body: body, extra: extra)
+        try checkSuccess(obj)
+        return obj
     }
-    private func check(_ obj: Any) throws {
-        if let d = obj as? [String: Any] {
-            if let ok = d["success"] as? Bool, !ok {
-                throw NSErr.msg((d["message"] as? String) ?? (d["msg"] as? String) ?? "操作失败（服务端拒绝）")
-            }
-            if let code = d["code"] as? Int, code != 0 && code != 200 {
-                throw NSErr.msg((d["message"] as? String) ?? "操作失败 code=\(code)")
-            }
-        }
-    }
+
     func reply(postID: Int, content: String) async throws {
-        let obj = try await post("/api/content/new-comment",
-                                 ["postId": postID, "content": content, "mode": "new-comment"])
-        try check(obj)
+        // 参考项目靠驱动帖子页编辑器提交，未公开请求体；这里按同族接口
+        // （new-discussion/edit-comment）的字段形态推定，未经真机验证。
+        _ = try await post("/api/content/new-comment",
+                           ["content": content, "mode": "new-comment", "postId": postID],
+                           referer: "\(NSConfig.base)/post-\(postID)-1", csrf: true)
     }
     func editComment(commentID: String, content: String) async throws {
-        let obj = try await post("/api/content/edit-comment",
-                                 ["commentId": Int(commentID) ?? 0, "content": content])
-        try check(obj)
+        guard let cid = Int(commentID), cid > 0 else {
+            throw NSErr.msg("这条评论没有服务端 ID，无法编辑")
+        }
+        _ = try await post("/api/content/edit-comment",
+                           ["content": content, "mode": "edit-comment", "commentId": cid],
+                           csrf: true)
     }
     func newPost(title: String, content: String, category: Category) async throws -> Int? {
         let obj = try await post("/api/content/new-discussion",
-                                 ["title": title, "content": content,
-                                  "category": category.slug ?? "daily", "mode": "new-discussion"])
-        try check(obj)
-        if let d = obj as? [String: Any] {
-            if let id = d["postId"] as? Int { return id }
-            if let data = d["data"] as? [String: Any], let id = data["postId"] as? Int { return id }
+                                 ["content": content, "mode": "new-discussion", "title": title,
+                                  "category": category.slug ?? "daily", "rank": 0],
+                                 referer: "\(NSConfig.base)/new-discussion", csrf: true)
+        // 成功响应带 redirect（如 /post-123456-1），不是 postId 字段
+        if let d = obj as? [String: Any], let redirect = jsonStr(d, ["redirect"]) {
+            return HTMLParse.postID(from: redirect)
         }
         return nil
     }
-    func react(postID: Int, kind: String) async throws { // like / chicken / dislike / favorite
-        let paths = ["/api/statistics/\(kind)", "/api/content/\(kind)"]
-        var last: Error = NSErr.msg("操作失败")
-        for p in paths {
-            do { let o = try await post(p, ["postId": postID, "type": kind]); try check(o); return }
-            catch { last = error }
+
+    // 主楼 commentId 缓存：点赞/鸡腿/反对传的是主楼评论 ID，不是 postId
+    private static var mainCommentIDCache: [Int: Int] = [:]
+    private static let cacheLock = NSLock()
+    private func mainCommentID(postID: Int) async throws -> Int {
+        Self.cacheLock.lock()
+        let cached = Self.mainCommentIDCache[postID]
+        Self.cacheLock.unlock()
+        if let cached { return cached }
+        let detail = try await PostRepository().detail(id: postID, page: 1)
+        guard let cid = detail.mainCommentID else {
+            throw NSErr.msg("未找到帖子正文的评论 ID，无法操作")
         }
-        throw last
+        Self.cacheLock.lock(); Self.mainCommentIDCache[postID] = cid; Self.cacheLock.unlock()
+        return cid
     }
+
+    /// kind: like（点赞 upvote）/ chicken（鸡腿 like）/ dislike（反对）/ favorite（收藏 collection）
+    /// 注意：现有 View 层评论行按钮也调用本方法且只传 postID，实际作用于主楼；
+    /// 评论级反应请用 reactComment(commentID:kind:)（需 View 层改传 comment.commentID）。
+    func react(postID: Int, kind: String) async throws {
+        if kind == "favorite" {
+            _ = try await post("/api/statistics/collection",
+                               ["postId": postID, "action": "add"],
+                               referer: "\(NSConfig.base)/post-\(postID)-1")
+            return
+        }
+        let cid = try await mainCommentID(postID: postID)
+        try await reactComment(commentID: cid, kind: kind, postID: postID)
+    }
+    func reactComment(commentID: Int, kind: String, postID: Int? = nil) async throws {
+        let path: String
+        switch kind {
+        case "like": path = "/api/statistics/upvote"
+        case "chicken": path = "/api/statistics/like"
+        case "dislike": path = "/api/statistics/dislike"
+        default: throw NSErr.msg("未知操作 \(kind)")
+        }
+        _ = try await post(path, ["commentId": commentID, "action": "add"],
+                           referer: postID.map { "\(NSConfig.base)/post-\($0)-1" })
+    }
+    func unfavorite(postID: Int) async throws {
+        _ = try await post("/api/statistics/collection",
+                           ["postId": postID, "action": "remove"],
+                           referer: "\(NSConfig.base)/post-\(postID)-1")
+    }
+
     func follow(uid: Int) async throws {
-        let o = try await post("/api/follow/toggle", ["uid": uid]); try check(o)
-    }
-    func checkIn() async throws -> String {
-        let paths = ["/api/attendance/checkin", "/api/checkin", "/api/attendance"]
-        var last: Error = NSErr.msg("签到失败")
-        for p in paths {
-            do {
-                let o = try await post(p, [:]); try check(o)
-                if let d = o as? [String: Any], let m = (d["message"] as? String) ?? (d["msg"] as? String) { return m }
-                return "签到成功"
-            } catch { last = error }
+        // 接口分 add/del，先查当前关注状态再决定（请求体 followed_member_id）
+        var following = false
+        if let obj = try? await HTTPClient.shared.requestJSON("/api/account/getInfo/\(uid)"),
+           let d = obj as? [String: Any], let detail = d["detail"] as? [String: Any] {
+            following = (detail["followed"] as? Bool) ?? false
         }
-        throw last
+        _ = try await post(following ? "/api/fans/del" : "/api/fans/add",
+                           ["followed_member_id": uid], referer: NSConfig.base + "/")
     }
+
+    func checkIn() async throws -> String {
+        // POST /api/attendance?random=false（固定鸡腿）/ true（试试手气），无请求体
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/attendance?random=false", method: "POST",
+            extra: ["Referer": "\(NSConfig.base)/board", "Accept": "application/json"])
+        try checkSuccess(obj)
+        if let d = obj as? [String: Any] {
+            if let m = jsonStr(d, ["message", "msg"]) { return m }
+            if let gain = jsonInt(d, ["current", "gain"]) { return "签到成功，鸡腿 +\(gain)" }
+        }
+        return "签到成功"
+    }
+
     func uploadImage(data: Data, filename: String) async throws -> String {
-        // multipart upload to site image endpoint; honest error if rejected
-        let url = URL(string: NSConfig.base + "/api/upload/image")!
+        // 站点本身无图片上传接口，网页走 NodeImage（api.nodeimage.com，需用户自己的 API Key）。
+        // Key 存在 UserDefaults "nodeimage.apiKey" 时按其接口上传（字段名 image）；
+        // 没有 Key 时如实报错，不再猜测不存在的站内接口。
+        guard let apiKey = UserDefaults.standard.string(forKey: "nodeimage.apiKey"),
+              !apiKey.isEmpty else {
+            throw NSErr.msg("图片上传需要 NodeImage API Key（尚未配置）")
+        }
+        let url = URL(string: "https://api.nodeimage.com/api/upload")!
         var req = URLRequest(url: url); req.httpMethod = "POST"
         let boundary = "----NS\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
         req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
-        let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
-        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         var body = Data()
-        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(filename)\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         req.httpBody = body
@@ -157,103 +319,101 @@ struct ActionRepository {
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(decoding: respData, as: UTF8.self)
         if let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] {
-            if let u = (obj["url"] as? String) ?? (obj["data"] as? [String: Any])?["url"] as? String { return u }
+            if let u = jsonStr(obj, ["url", "direct", "direct_url", "image_url", "src", "link"]) { return u }
+            if let inner = obj["data"] as? [String: Any], let u = jsonStr(inner, ["url"]) { return u }
+            if let m = jsonStr(obj, ["message", "error", "msg"]) { throw NSErr.msg(m) }
         }
         throw NSErr.http(status, text)
     }
 }
 
 struct MessageRepository {
-    private func dicts(_ obj: Any) -> [[String: Any]] {
-        if let a = obj as? [[String: Any]] { return a }
-        if let d = obj as? [String: Any] {
-            for k in ["data", "list", "messages", "notifications", "items"] {
-                if let a = d[k] as? [[String: Any]] { return a }
-                if let inner = d[k] as? [String: Any] { return dicts(inner) }
-            }
-        }
-        return []
-    }
-    private func s(_ d: [String: Any], _ keys: [String]) -> String {
-        for k in keys { if let v = d[k] as? String, !v.isEmpty { return v }
-            if let v = d[k] as? Int { return "\(v)" } }
-        return ""
-    }
-    private func i(_ d: [String: Any], _ keys: [String]) -> Int {
-        for k in keys { if let v = d[k] as? Int { return v }
-            if let v = d[k] as? String, let n = Int(v) { return n } }
-        return 0
-    }
-
     func unreadCount() async -> Int {
-        for p in ["/api/notification/unread-count", "/api/notification/unread"] {
-            if let o = try? await HTTPClient.shared.requestJSON(p) {
-                if let d = o as? [String: Any] {
-                    let n = i(d, ["count", "unread", "unreadCount", "total"])
-                    if n > 0 { return n }
-                    if let inner = d["data"] as? [String: Any] { return i(inner, ["count", "unread", "total"]) }
-                }
-                if let n = o as? Int { return n }
-            }
-        }
-        return 0
+        // {success, unreadCount:{message, atMe, reply, all}}
+        guard let obj = try? await HTTPClient.shared.requestJSON(
+            "/api/notification/unread-count",
+            extra: ["Referer": "\(NSConfig.base)/notification"]),
+              let d = obj as? [String: Any],
+              let counts = d["unreadCount"] as? [String: Any] else { return 0 }
+        if let all = jsonInt(counts, ["all"]) { return all }
+        return (jsonInt(counts, ["message"]) ?? 0) + (jsonInt(counts, ["atMe"]) ?? 0)
+            + (jsonInt(counts, ["reply"]) ?? 0)
     }
 
     func notifications(type: String) async throws -> [NoticeItem] {
-        // type: reply / mention / system
-        let paths = ["/api/notification/list?type=\(type)", "/api/notification/\(type)"]
-        var last: Error = NSErr.msg("通知加载失败")
-        for p in paths {
-            do {
-                let o = try await HTTPClient.shared.requestJSON(p)
-                return dicts(o).enumerated().map { idx, d in
-                    NoticeItem(id: s(d, ["id", "_id"]).isEmpty ? "\(type)-\(idx)" : s(d, ["id", "_id"]),
-                               title: s(d, ["title", "senderName", "fromName", "username", "name"]),
-                               body: s(d, ["content", "body", "text", "message", "excerpt"]),
-                               timeText: englishRelative(s(d, ["createdAt", "time", "created_at", "date"])),
-                               postID: { let n = i(d, ["postId", "post_id"]); return n > 0 ? n : nil }(),
-                               uid: { let n = i(d, ["senderUid", "fromUid", "uid", "senderId"]); return n > 0 ? n : nil }(),
-                               avatarURL: s(d, ["avatar", "avatarUrl"]).isEmpty ? nil : s(d, ["avatar", "avatarUrl"]),
-                               unread: (d["read"] as? Bool) == false || (d["isRead"] as? Bool) == false)
-                }
-            } catch { last = error }
+        // type: reply -> reply-to-me/list，mention -> at-me/list；站点无 system 通知接口
+        let path: String
+        switch type {
+        case "mention": path = "/api/notification/at-me/list"
+        case "reply": path = "/api/notification/reply-to-me/list"
+        default: return []
         }
-        throw last
+        let obj = try await HTTPClient.shared.requestJSON(
+            path, extra: ["Referer": "\(NSConfig.base)/notification"])
+        try checkSuccess(obj)
+        let items = (obj as? [String: Any])?["data"] as? [[String: Any]] ?? []
+        return items.map { d in
+            let commenter = jsonInt(d, ["commenter_id"])
+            let floor = jsonInt(d, ["floor_id"]) ?? 0
+            let name = jsonStr(d, ["commenter_name"]) ?? ""
+            return NoticeItem(
+                id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
+                title: jsonStr(d, ["title"]) ?? "通知",
+                body: "\(name)\(floor > 0 ? " 在 #\(floor)" : "") \(type == "mention" ? "@了你" : "回复了你")",
+                timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""),
+                postID: jsonInt(d, ["post_id"]),
+                uid: commenter,
+                avatarURL: commenter.map { "/avatar/\($0).png" },
+                unread: (jsonInt(d, ["viewed"]) ?? 1) == 0)
+        }
     }
 
     func threads() async throws -> [MessageThread] {
-        let o = try await HTTPClient.shared.requestJSON("/api/notification/message/list")
-        return dicts(o).map { d in
-            let uid = i(d, ["uid", "peerUid", "userId", "senderUid", "receiverUid", "id"])
-            return MessageThread(uid: uid,
-                                 name: s(d, ["username", "name", "peerName", "senderName"]).isEmpty ? "用户\(uid)" : s(d, ["username", "name", "peerName", "senderName"]),
-                                 avatarURL: s(d, ["avatar", "avatarUrl"]).isEmpty ? nil : s(d, ["avatar", "avatarUrl"]),
-                                 lastText: s(d, ["lastMessage", "content", "text", "message"]),
-                                 timeText: englishRelative(s(d, ["updatedAt", "createdAt", "time"])),
-                                 unread: i(d, ["unread", "unreadCount"]))
-        }.filter { $0.uid > 0 }
+        // {success, msgArray:[{receiver_id,sender_id,content,created_at,viewed,sender_name,receiver_name}]}
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/notification/message/list",
+            extra: ["Referer": "\(NSConfig.base)/notification"])
+        try checkSuccess(obj)
+        let items = (obj as? [String: Any])?["msgArray"] as? [[String: Any]] ?? []
+        let myUID = await MainActor.run { SessionStore.shared.currentUser?.uid }
+        return items.compactMap { d in
+            let sender = jsonInt(d, ["sender_id"]) ?? 0
+            let receiver = jsonInt(d, ["receiver_id"]) ?? 0
+            let mine = myUID != nil && sender == myUID
+            let peer = mine ? receiver : sender
+            guard peer > 0 else { return nil }
+            return MessageThread(
+                uid: peer,
+                name: (mine ? jsonStr(d, ["receiver_name"]) : jsonStr(d, ["sender_name"])) ?? "用户\(peer)",
+                avatarURL: "/avatar/\(peer).png",
+                lastText: jsonStr(d, ["content"]) ?? "",
+                timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""),
+                unread: (!mine && (jsonInt(d, ["viewed"]) ?? 1) == 0) ? 1 : 0)
+        }
     }
 
     func conversation(uid: Int) async throws -> [ChatMessage] {
-        let o = try await HTTPClient.shared.requestJSON("/api/notification/message/with/\(uid)")
+        // {success, talkTo:{member_id,member_name}, msgArray:[{id,sender_id,receiver_id,content,created_at,viewed,is_markdown}]}
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/notification/message/with/\(uid)",
+            extra: ["Referer": "\(NSConfig.base)/notification"])
+        try checkSuccess(obj)
+        let items = (obj as? [String: Any])?["msgArray"] as? [[String: Any]] ?? []
         let myUID = await MainActor.run { SessionStore.shared.currentUser?.uid ?? 0 }
-        return dicts(o).enumerated().map { idx, d in
-            let sender = i(d, ["senderUid", "senderId", "fromUid", "uid"])
-            return ChatMessage(id: s(d, ["id", "_id"]).isEmpty ? "m\(idx)" : s(d, ["id", "_id"]),
-                               mine: (d["mine"] as? Bool) ?? (sender == myUID && myUID != 0),
-                               text: s(d, ["content", "text", "message", "body"]),
-                               timeText: englishRelative(s(d, ["createdAt", "time", "created_at"])))
+        return items.map { d in
+            ChatMessage(id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
+                        mine: myUID != 0 && jsonInt(d, ["sender_id"]) == myUID,
+                        text: jsonStr(d, ["content"]) ?? "",
+                        timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""))
         }
     }
 
     func send(uid: Int, content: String) async throws {
-        let body: [String: Any] = ["receiverUid": uid, "content": content]
-        let o = try await HTTPClient.shared.requestJSON("/api/notification/message/send", method: "POST",
-                                                        body: body,
-                                                        extra: DynamicSign.headers(path: "/api/notification/message/send", body: body))
-        if let d = o as? [String: Any], let ok = d["success"] as? Bool, !ok {
-            throw NSErr.msg((d["message"] as? String) ?? "发送失败")
-        }
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/notification/message/send", method: "POST",
+            body: ["receiverUid": uid, "content": content, "markdown": true],
+            extra: ["Referer": "\(NSConfig.base)/notification", "Origin": NSConfig.base])
+        try checkSuccess(obj)
     }
 }
 

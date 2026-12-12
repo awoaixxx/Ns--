@@ -13,6 +13,8 @@ struct PostSummary: Identifiable, Hashable, Codable {
     var comments: Int
     var locked: Bool = false
     var pinned: Bool = false
+    /// 阅读权限等级（列表锁形徽章旁的数字），与作者等级 `level` 不同。
+    var requiredLevel: Int? = nil
 }
 
 struct ContentBlock: Identifiable, Hashable {
@@ -25,7 +27,9 @@ struct ContentBlock: Identifiable, Hashable {
 }
 
 struct CommentItem: Identifiable, Hashable {
+    /// 服务端评论 ID（页面 `data-comment-id`）的字符串形式；编辑/反应接口用它，不是楼层号。
     var id: String
+    var commentID: Int? = nil
     var floor: Int
     var author: String
     var authorUID: Int?
@@ -59,6 +63,8 @@ struct PostDetail {
     var chicken: Int = 0
     var dislikes: Int = 0
     var favorited: Bool = false
+    /// 主楼的服务端评论 ID（点赞/鸡腿/反对接口传的是它，不是 postId）。
+    var mainCommentID: Int? = nil
 }
 
 struct NSUser: Identifiable, Hashable, Codable {
@@ -69,6 +75,13 @@ struct NSUser: Identifiable, Hashable, Codable {
     var level: Int?
     var signature: String?
     var following: Bool = false
+    // /api/account/getInfo 字段（可选，旧缓存 JSON 无这些键也能解码）
+    var coin: Int? = nil
+    var stardust: Int? = nil
+    var postCount: Int? = nil
+    var commentCount: Int? = nil
+    var follows: Int? = nil
+    var fans: Int? = nil
 }
 
 struct NoticeItem: Identifiable, Hashable {
@@ -116,7 +129,7 @@ enum Category: String, CaseIterable, Identifiable {
 }
 
 enum SortMode: String, CaseIterable { case newPost = "新帖子", newComment = "新评论"
-    var query: String { self == .newPost ? "postTime" : "commentTime" } }
+    var query: String { self == .newPost ? "postTime" : "replyTime" } }
 
 func formatCount(_ n: Int) -> String {
     if n >= 10000 { return String(format: "%.1fk", Double(n) / 1000.0) }
@@ -136,7 +149,18 @@ func englishRelative(_ raw: String) -> String {
     if s.contains("天") { return "\(num)d ago" }
     if s.contains("月") { return "\(num)mo ago" }
     if s.contains("年") { return "\(num)y ago" }
-    // ISO / yyyy-MM-dd HH:mm
+    // ISO8601（通知/私信接口的 created_at）
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let isoDate = iso.date(from: s) ?? { iso.formatOptions = [.withInternetDateTime]; return iso.date(from: s) }()
+    if let d = isoDate {
+        let diff = Int(Date().timeIntervalSince(d))
+        if diff < 60 { return "just now" }
+        if diff < 3600 { return "\(diff/60)min ago" }
+        if diff < 86400 { return "\(diff/3600)h ago" }
+        return "\(diff/86400)d ago"
+    }
+    // yyyy-MM-dd HH:mm
     let fmts = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm"]
     for f in fmts {
         let df = DateFormatter(); df.dateFormat = f; df.timeZone = TimeZone(identifier: "Asia/Shanghai")

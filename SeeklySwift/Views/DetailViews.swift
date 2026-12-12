@@ -159,7 +159,7 @@ struct PostDetailView: View {
             } else {
                 BlocksView(blocks: d.blocks)
             }
-            actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true)
+            actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
         }
         .padding(16)
 
@@ -195,7 +195,7 @@ struct PostDetailView: View {
         Color.clear.frame(height: 20)
     }
 
-    private func actionRow(postID: Int, likes: Int, chicken: Int, dislikes: Int, showFavorite: Bool) -> some View {
+    private func actionRow(postID: Int, likes: Int, chicken: Int, dislikes: Int, showFavorite: Bool, favorited: Bool = false) -> some View {
         HStack {
             reactButton("hand.thumbsup", likes, kind: "like", postID: postID)
             Spacer()
@@ -206,7 +206,10 @@ struct PostDetailView: View {
             reactButton("hand.thumbsdown", dislikes, kind: "dislike", postID: postID)
             if showFavorite {
                 Spacer()
-                Button { Task { await react("favorite", postID) } } label: { Image(systemName: "star") }
+                Button { Task { await toggleFavorite(postID, favorited: favorited) } } label: {
+                    Image(systemName: favorited ? "star.fill" : "star")
+                        .foregroundColor(favorited ? settings.accent : .secondary)
+                }
             }
         }
         .font(settings.font(15)).foregroundColor(.secondary)
@@ -220,6 +223,14 @@ struct PostDetailView: View {
     private func react(_ kind: String, _ postID: Int) async {
         do { try await ActionRepository().react(postID: postID, kind: kind); toast = "操作成功" }
         catch { toast = "操作失败：\(error.localizedDescription)" }
+    }
+    private func toggleFavorite(_ postID: Int, favorited: Bool) async {
+        do {
+            if favorited { try await ActionRepository().unfavorite(postID: postID) }
+            else { try await ActionRepository().react(postID: postID, kind: "favorite") }
+            toast = favorited ? "已取消收藏" : "已收藏"
+            await vm.load()
+        } catch { toast = "操作失败：\(error.localizedDescription)" }
     }
     private func translate() async {
         guard let d = vm.detail else { return }
@@ -388,7 +399,13 @@ struct CommentRow: View {
         } message: { Text(toast ?? "") }
     }
     private func react(_ kind: String) async {
-        do { try await ActionRepository().react(postID: postID, kind: kind); toast = "操作成功" }
-        catch { toast = "操作失败：\(error.localizedDescription)" }
+        do {
+            if let cid = comment.commentID {
+                try await ActionRepository().reactComment(commentID: cid, kind: kind, postID: postID)
+            } else {
+                try await ActionRepository().react(postID: postID, kind: kind)
+            }
+            toast = "操作成功"
+        } catch { toast = "操作失败：\(error.localizedDescription)" }
     }
 }

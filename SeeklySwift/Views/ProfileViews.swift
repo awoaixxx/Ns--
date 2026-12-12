@@ -11,7 +11,7 @@ struct LoginWebView: UIViewRepresentable {
         wv.customUserAgent = NSConfig.userAgent
         wv.navigationDelegate = context.coordinator
         context.coordinator.webView = wv
-        wv.load(URLRequest(url: URL(string: NSConfig.base + "/signin")!))
+        wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
         context.coordinator.startPolling(onSuccess: onSuccess)
         return wv
     }
@@ -32,12 +32,9 @@ struct LoginWebView: UIViewRepresentable {
         @MainActor private func check(_ wv: WKWebView, onSuccess: @escaping () -> Void) async {
             guard !done else { return }
             let url = wv.url?.absoluteString ?? ""
-            let leftLoginPage = !url.contains("/signin") && !url.contains("/login") && url.contains("nodeseek.com")
+            let leftLoginPage = !url.contains("/signIn") && !url.contains("/signin") && !url.contains("/login") && url.contains("nodeseek.com")
             let cookies = await WebCookieSync.pullFromWebView()
-            let hasSession = cookies.contains {
-                let n = $0.name.lowercased()
-                return n.contains("session") || n.contains("token") || n == "uid"
-            }
+            let hasSession = cookies.contains { SessionStore.isAccountSession($0) }
             var domLoggedIn = false
             if let html = (try? await wv.evaluateJavaScript("document.documentElement.outerHTML")) as? String {
                 domLoggedIn = HTMLParse.isLoggedInPage(html) && !HTTPClient.isCloudflare(html, status: 403)
