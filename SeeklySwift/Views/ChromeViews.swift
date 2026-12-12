@@ -277,3 +277,174 @@ struct SwipeBackEnabler: UIViewRepresentable {
         }
     }
 }
+
+// MARK: - Chrome glass capsule (top category bar + bottom tab bar)
+//
+// Material ported 1:1 from zhihu-minus-minus (huamurui/zhihu-minus-minus,
+// GPL-3.0; see NOTICE.md):
+// - src/components/surfaces/FloatingSurface.tsx: liquid glass is active
+//   only when the iOS 26 glass API exists AND Reduce Transparency is
+//   off (useIsLiquidGlassActive / isLiquidGlassSupported); the glass
+//   itself is the system GlassView with glassEffectStyle "regular"
+//   (default), no tint, isInteractive false unless a button asks for it.
+// - src/components/home/GlassTopNavigation.tsx: the top track is that
+//   regular GlassView as an absolute-fill layer BEHIND the tabs
+//   (pointerEvents none), colorScheme forced light/dark, inside a
+//   wrapper with borderRadius = half the height (24/48) and
+//   overflow hidden; border is StyleSheet.hairlineWidth in
+//   contentBorder (= textSecondary at 0.16 alpha, constants/theme.ts).
+//   No shadow, no fill, no gradient sheen anywhere.
+// - src/app/(tabs)/_layout.ios.tsx: the iOS bottom bar is the system
+//   NativeTabs bar (minimizeBehavior onScrollDown on iOS 26+), i.e.
+//   the same system regular glass; our five-tab capsule keeps its own
+//   shrink/manual-expand rules, so it uses the same GlassView regular
+//   material as the top track instead of the native tab bar.
+// - Fallback when glass is unavailable (FloatingSurface BlurView /
+//   GlassTopNavigation + src/app/(tabs)/index.tsx custom bottom bar):
+//   BlurView intensity 100 (top) / 130 (bottom), tint light/dark, over
+//   rgba(255,255,255,0.85) light / rgba(0,0,0,0.7) dark, same hairline
+//   border, same radius (bottom 32/64). Mapped below to
+//   systemThinMaterial (100) / systemMaterial (130) + those exact
+//   ground colours on the blur's contentView.
+//
+// Why the bars read as solid white before: they used CommonViews'
+// glassCapsule, which wrapped the glass in a SwiftUI .clipShape mask,
+// a white-gradient stroke (0.75 white at the top) and a .shadow, and
+// the top bar additionally carried .opacity(topVisibility). Zhihu's
+// glass-mode top style (topGlassNavAnimStyle in (tabs)/index.tsx)
+// deliberately hides by translateY only, with the comment that
+// intermediate opacity destroys the native glass refraction context;
+// alpha/mask/shadow grouping around a UIVisualEffectView likewise
+// breaks its backdrop sampling and flattens regular glass to a white
+// plate on a white page. This modifier therefore adds NOTHING around
+// the glass except the zhihu wrapper clip (cornerRadius +
+// clipsToBounds on the background container only, content above it
+// unmasked) and the hairline border. No opacity, no shadow, no fill.
+struct ChromeGlassBackground: UIViewRepresentable {
+    var cornerRadius: CGFloat
+    /// zhihu BlurView intensity for the non-glass fallback: 100 top, 130 bottom.
+    var fallbackIntensity: CGFloat
+    var dark: Bool
+    var reduceTransparency: Bool
+
+    final class Coordinator {
+        var key = ""
+        var effectView: UIVisualEffectView?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// FloatingSurface.isLiquidGlassSupported + useIsLiquidGlassActive:
+    /// iOS 26+ glass API present, Reduce Transparency off. Runtime class
+    /// lookup, so this still compiles/runs with deployment target iOS 17.
+    private var liquidGlassActive: Bool {
+        !reduceTransparency
+            && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26
+            && NSClassFromString("UIGlassEffect") != nil
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        container.isUserInteractionEnabled = false
+        configure(container, context: context)
+        return container
+    }
+
+    func updateUIView(_ container: UIView, context: Context) {
+        configure(container, context: context)
+    }
+
+    private func configure(_ container: UIView, context: Context) {
+        // zhihu wrapper: borderRadius = half the height, overflow hidden.
+        // Updated on every pass so the bottom capsule's shrink animation
+        // (height 64 -> 52, radius height/2) tracks without rebuilding
+        // the effect. The effect view itself gets no corner radius, no
+        // clipsToBounds and no masksToBounds.
+        container.layer.cornerRadius = cornerRadius
+        container.layer.cornerCurve = .continuous
+        container.clipsToBounds = true
+
+        let glass = liquidGlassActive
+        let key = "\(glass)|\(dark)|\(fallbackIntensity)"
+        guard context.coordinator.key != key else { return }
+        context.coordinator.key = key
+        context.coordinator.effectView?.removeFromSuperview()
+
+        let effectView: UIVisualEffectView
+        if glass, let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
+            // GlassView glassEffectStyle="regular", no tint, not interactive.
+            let effect = glassClass.init()
+            if effect.responds(to: Selector(("setStyle:"))) {
+                effect.setValue(0, forKey: "style") // UIGlassEffectStyleRegular
+            }
+            if effect.responds(to: Selector(("setTintColor:"))) {
+                effect.setValue(nil, forKey: "tintColor")
+            }
+            if effect.responds(to: Selector(("setIsInteractive:"))) {
+                effect.setValue(false, forKey: "isInteractive")
+            } else if effect.responds(to: Selector(("setInteractive:"))) {
+                effect.setValue(false, forKey: "interactive")
+            }
+            effectView = UIVisualEffectView(effect: effect)
+            effectView.contentView.backgroundColor = .clear
+        } else {
+            // BlurView fallback: intensity 100/130, tint light/dark,
+            // ground rgba(255,255,255,0.85) / rgba(0,0,0,0.7).
+            effectView = UIVisualEffectView(
+                effect: UIBlurEffect(style: fallbackIntensity >= 130
+                    ? .systemMaterial : .systemThinMaterial))
+            effectView.contentView.backgroundColor = dark
+                ? UIColor.black.withAlphaComponent(0.7)
+                : UIColor.white.withAlphaComponent(0.85)
+        }
+        effectView.backgroundColor = .clear
+        effectView.isUserInteractionEnabled = false
+        // GlassTopNavigation forces colorScheme light/dark (not auto).
+        effectView.overrideUserInterfaceStyle = dark ? .dark : .light
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(effectView)
+        NSLayoutConstraint.activate([
+            effectView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            effectView.topAnchor.constraint(equalTo: container.topAnchor),
+            effectView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        context.coordinator.effectView = effectView
+    }
+}
+
+struct ChromeGlassCapsuleModifier: ViewModifier {
+    var radius: CGFloat
+    var fallbackIntensity: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content
+            // Absolute-fill glass behind the content, pointerEvents none
+            // (GlassTopNavigation tabsTrackGlass), nothing else layered
+            // over or under it: no fill, no sheen, no shadow, no mask.
+            .background(ChromeGlassBackground(
+                cornerRadius: radius,
+                fallbackIntensity: fallbackIntensity,
+                dark: scheme == .dark,
+                reduceTransparency: reduceTransparency))
+            // borderWidth StyleSheet.hairlineWidth, borderColor
+            // contentBorder (textSecondary 0.16 alpha).
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.secondary.opacity(0.16),
+                                  lineWidth: 1 / UIScreen.main.scale)
+                    .allowsHitTesting(false))
+    }
+}
+
+extension View {
+    /// Top category capsule / bottom five-tab capsule material,
+    /// zhihu-minus-minus regular liquid glass (see above). Not for
+    /// detail-page buttons, which keep glassCapsule.
+    func chromeGlassCapsule(radius: CGFloat, fallbackIntensity: CGFloat) -> some View {
+        modifier(ChromeGlassCapsuleModifier(radius: radius,
+                                            fallbackIntensity: fallbackIntensity))
+    }
+}

@@ -235,21 +235,27 @@ struct HomeView: View {
                                 .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
                                 .foregroundColor(vm.category == c ? settings.accent : .primary)
                                 .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(vm.category == c ? settings.accent.opacity(0.16) : Color.clear)
+                                // zhihu-minus-minus indicator: primary_26 pill
+                                // (topPill height 34, radius 17) behind the label.
+                                .background(vm.category == c ? settings.accent.opacity(0.26) : Color.clear)
                                 .clipShape(Capsule())
                         }
                     }
                 }
                 .padding(.horizontal, 6).padding(.vertical, 6)
             }
-            .glassCapsule(radius: 26)
+            // zhihu-minus-minus GlassTopNavigation track: height 48,
+            // borderRadius 24, regular liquid glass, BlurView fallback
+            // intensity 100 (see ChromeViews chromeGlassCapsule).
+            .chromeGlassCapsule(radius: 24, fallbackIntensity: 100)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        // zhihu-minus-minus topNavAnimStyle: translateY = -topOffset,
-        // opacity = 1 - topOffset/hideDistance, no touch once hidden.
-        // Direct follow, no spring: the offset itself is scroll-driven.
+        // zhihu-minus-minus topGlassNavAnimStyle (glass mode):
+        // translateY = -topOffset ONLY, no opacity — its comment notes
+        // intermediate opacity destroys the native glass refraction
+        // context, which flattened this bar to solid white. No touch
+        // once hidden. Direct follow, no spring: scroll-driven offset.
         .offset(y: -chrome.topOffset)
-        .opacity(chrome.topVisibility)
         .allowsHitTesting(chrome.topVisibility > 0)
     }
 

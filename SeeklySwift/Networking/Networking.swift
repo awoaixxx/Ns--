@@ -316,14 +316,30 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         }
     }
 
+    // 照 NS Connect NodeSeekPageScripts.outerHTMLWithCapturedConfig：
+    // 整页 HTML 后附 window.__config__。只取 outerHTML 时页面 JS
+    // 已消费掉 temp-script，postData.comments[].markdown 拿不到，
+    // 评论原始 Markdown 缺失 → 楼中楼父子关系无从提取（真机看不到
+    // 嵌套的数据层断点）；解析层 configRoots 已认 captured-config。
+    private static let capturedConfigScript = """
+    (() => {
+      const html = document.documentElement.outerHTML;
+      try {
+        if (!window.__config__) { return html; }
+        const json = JSON.stringify(window.__config__).replace(/</g, '\\\\u003c');
+        return html + '\n<script id="nodeseek-captured-config" type="application/json">' + json + '</' + 'script>';
+      } catch (error) { return html; }
+    })()
+    """
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // Give CF JS a moment, then extract; retry once if still challenge page.
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            let html = (try? await webView.evaluateJavaScript("document.documentElement.outerHTML")) as? String ?? ""
+            let html = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
             if HTTPClient.isCloudflare(html, status: 403) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                let html2 = (try? await webView.evaluateJavaScript("document.documentElement.outerHTML")) as? String ?? ""
+                let html2 = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
                 await finish(html2)
             } else { await finish(html) }
         }

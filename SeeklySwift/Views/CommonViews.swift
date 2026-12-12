@@ -172,16 +172,35 @@ struct AvatarView: View {
 struct UserProfileTap<Content: View>: View {
     var uid: Int?
     var name: String = ""
+    /// 详情页传入：头像/用户名与正文 @ 共用详情根的单一
+    /// navigationDestination(item:) 推送（照 NS Connect
+    /// showDetailDestination 单一 push 路线），不在 LazyVStack
+    /// 每行各自注册 isPresented 目的地——多份注册与根部 item
+    /// 目的地同栈时真机推送不可靠，@ 点击落到网页/无反应。
+    /// 不传时保持原行为（列表页各自推送）。
+    var onTap: ((Int, String) -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var go = false
     var body: some View {
         if let uid, uid > 0 {
-            Button { go = true } label: { content() }
+            if let onTap {
+                Button { onTap(uid, name) } label: { content() }
+                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+            } else {
+                Button { go = true } label: { content() }
+                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+                    .navigationDestination(isPresented: $go) {
+                        UserProfileView(uid: uid, name: name)
+                    }
+            }
+        } else if let onTap, !name.isEmpty {
+            // uid 未解析出时按名直推内部主页（主页内解析 uid），
+            // 不让头像/用户名变成不可点、更不落网页。
+            Button { onTap(0, name) } label: { content() }
                 .buttonStyle(.plain)
                 .contentShape(Rectangle())
-                .navigationDestination(isPresented: $go) {
-                    UserProfileView(uid: uid, name: name)
-                }
         } else {
             content()
         }
@@ -381,7 +400,7 @@ struct BlocksView: View {
                 switch b.kind {
                 case .paragraph:
                     if let link = b.linkURL,
-                       let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
+                       let u = RichLink.resolved(link) {
                         // 整段链接同样走委托拦截：站内进 app，外链才出浏览器
                         richView(Self.linkAttr(b.text, u), size: 16,
                                  color: .orange, lineSpacing: 4)
@@ -497,13 +516,33 @@ struct BlocksView: View {
 // 右滑进主页、左滑返回）；目标类型与行内 isPresented 目的地不同，
 // 同栈注册不冲突。
 enum RichLink {
-    /// 返回非 nil 表示已处理；nil 表示外链，交系统浏览器。
+    /// 相对链接先对站点根解析（照 NS Connect PostDetailLinkResolver
+    /// .destination 第一步 URL(string:relativeTo:baseURL)），
+    /// /space/{uid}、space/{name}、post-{id}、//www.nodeseek.com/…
+    /// 统一成绝对 URL 再判定，不靠字符串前缀猜形态。
+    static func resolved(_ link: String) -> URL? {
+        let t = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        if t.hasPrefix("//") { return URL(string: "https:" + t) }
+        return URL(string: t, relativeTo: URL(string: NSConfig.base + "/"))?.absoluteURL
+    }
+    /// 照 NS Connect NodeSeekSite.isNodeSeekHost：本域或子域，
+    /// 不认 evilnodeseek.com 这类后缀冒充。
+    static func isInternalHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "nodeseek.com" || host.hasSuffix(".nodeseek.com")
+    }
+    /// 返回非 nil 表示已处理；nil 表示真外链，交系统浏览器。
+    /// 判定顺序照 NS Connect PostDetailLinkResolver.destination：
+    /// 解析相对地址 → /jump 跳转 → /member?t=名字 → /space/…
+    /// 用户主页 → /post-{id} 站内帖子 → 其余站内路径内嵌网页
+    /// → 外站浏览器。用户链接一律原生主页（uid 形态直推，
+    /// 名字形态 uid=0 推入后由主页解析），绝不进 WebView。
     @MainActor
     static func handle(_ url: URL,
                        onMention: ((Int, String) -> Void)?,
                        onPost: ((Int) -> Void)?,
                        onInternalWeb: ((URL) -> Void)? = nil) -> OpenURLAction.Result? {
-        let path = url.path
         if url.scheme == "seekly" {
             let seg = url.pathComponents.dropFirst().first
                 .map { $0.removingPercentEncoding ?? $0 } ?? ""
@@ -512,62 +551,64 @@ enum RichLink {
                     .queryItems?.first { $0.name == "name" }?.value ?? ""
                 onMention?(uid, q)
             } else if url.host == "mention", !seg.isEmpty {
-                // 按名直推软件内部主页（uid=0，主页内解析），
-                // 不等解析、不进 WebView（图3 根因：/space/{name}
-                // 落到内嵌网页）。照 NS Connect 路由：用户链接
-                // 一律原生用户页。
                 onMention?(0, seg)
             } else if url.host == "post", let pid = Int(seg), pid > 0 {
                 onPost?(pid)
             }
             return .handled
         }
-        let host = url.host ?? ""
-        let internalHost = host.isEmpty || host.hasSuffix("nodeseek.com")
-        guard internalHost else { return nil }
-        // 路径规范化：相对形态 space/{name}、post-{id}（无前导 /）
-        // 旧代码认不出，落到内嵌 WebView（图3）。统一补 /、去尾 /。
-        var norm = path
-        if !norm.hasPrefix("/") { norm = "/" + norm }
-        if norm.count > 1, norm.hasSuffix("/") { norm = String(norm.dropLast()) }
-        if let uid = HTMLParse.uid(from: norm), uid > 0 {
-            onMention?(uid, "")
-            return .handled
-        }
-        if norm.hasPrefix("/space/") {
-            let raw = String(norm.dropFirst(7))
-            let name = raw.removingPercentEncoding ?? raw
-            if !name.isEmpty, Int(name) == nil {
-                onMention?(0, name)
-                return .handled
-            }
-        }
-        if let pid = HTMLParse.postID(from: norm), pid > 0, onPost != nil {
-            onPost?(pid)
-            return .handled
-        }
-        // /jump?to= 是站内 redirector，目标是外站：照 NS Connect
-        // jump-link 策略解析 to 直接开目标，不进原生页也不进内嵌网页。
-        if path == "/jump" || path.hasPrefix("/jump/") {
-            let to = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        guard let resolved = URL(string: url.relativeString,
+                                 relativeTo: URL(string: NSConfig.base + "/"))?.absoluteURL
+        else { return nil }
+        guard isInternalHost(resolved) else { return nil }
+        let path = resolved.path
+        let comps = path.split(separator: "/").map(String.init)
+        // /jump?to= 是站内 redirector，目标是外站：解析 to 直接开
+        // 目标（NS Connect decodedHTTPRedirectTarget），不进原生页。
+        if path == "/jump" {
+            let to = URLComponents(url: resolved, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "to" }?.value
             if let to, let target = URL(string: to),
                target.scheme == "http" || target.scheme == "https" {
                 UIApplication.shared.open(target)
-            } else if let abs = URL(string: NSConfig.base + path) {
-                UIApplication.shared.open(abs)
+            } else {
+                UIApplication.shared.open(resolved)
             }
             return .handled
         }
-        // 其余站内路径（相对或绝对 nodeseek.com）：一律 app 内已登录
-        // WebView 打开，绝不落到系统浏览器。
-        let absString = url.scheme == nil
-            ? NSConfig.base + (path.isEmpty ? "/" : path)
-                + (url.query.map { "?" + $0 } ?? "")
-            : url.absoluteString
-        if let abs = URL(string: absString) {
-            onInternalWeb?(abs)
+        // /member?t=用户名（NS Connect memberName 分支）：按名进
+        // 原生主页。旧代码不认此形态，落到内嵌 WebView 打开网页。
+        if path == "/member",
+           let name = URLComponents(url: resolved, resolvingAgainstBaseURL: false)?
+               .queryItems?.first { $0.name == "t" }?.value?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            onMention?(0, name)
+            return .handled
         }
+        // /space/{uid} 与 /space/{name}（NS Connect isUserProfilePath
+        // 只认两段路径；query/fragment 不进名字）。
+        if comps.count == 2, comps[0] == "space" {
+            let seg = comps[1].removingPercentEncoding ?? comps[1]
+            if let uid = Int(seg), uid > 0 {
+                onMention?(uid, "")
+            } else if !seg.isEmpty {
+                onMention?(0, seg)
+            }
+            return .handled
+        }
+        // /post-{id}(-{页})? 站内帖子进内部详情（NS Connect
+        // NodeSeekPostRouteResolver 的 ^/post-(\d+)(-(\d+))?/?$）。
+        if comps.count == 1, comps[0].hasPrefix("post-") {
+            let parts = comps[0].dropFirst(5).split(separator: "-")
+            if let first = parts.first, let pid = Int(first), pid > 0,
+               parts.count <= 2 {
+                onPost?(pid)
+                return .handled
+            }
+        }
+        // 其余站内路径：app 内已登录 WebView，绝不落系统浏览器。
+        onInternalWeb?(resolved)
         return .handled
     }
 }
@@ -577,25 +618,38 @@ enum RichTextStyle {
     /// + 裸 URL 自动成链。邮箱/行内代码/外链里的 @ 不误伤。
     static func attributed(_ text: String, mentions: [Mention] = []) -> AttributedString {
         var attr = (try? AttributedString(markdown: text)) ?? AttributedString(text)
-        // 1) 已有链接：站内 /space、/post 改写 seekly:// 并标橙；外链标橙
+        // 1) 已有链接：站内用户/帖子链接改写 seekly:// 并标橙；
+        // 外链只标橙。形态全覆盖：/space/{uid}、/space/{name}、
+        // space/{name}（无前导 /）、绝对 https://www.nodeseek.com/
+        // space/…、/member?t=名字、/post-{id}、post-{id}。
+        // 旧代码只认带前导 / 的 /space/ 与 /post-，相对形态与
+        // /member 形态没被改写，点下去落到网页。
         for run in Array(attr.runs) {
             guard let link = run.link else { continue }
             let range = run.range
             attr[range].foregroundColor = .orange
-            let path = link.path
-            let internalLink = (link.host ?? "").isEmpty
-                || (link.host ?? "").hasSuffix("nodeseek.com")
-            if internalLink, let uid = HTMLParse.uid(from: path), uid > 0 {
-                attr[range].link = seeklyURL(host: "user", seg: "\(uid)",
-                                             name: String(attr[range].characters)
-                                                .replacingOccurrences(of: "@", with: ""))
-            } else if internalLink, path.hasPrefix("/space/") {
-                let name = String(path.dropFirst(7)).removingPercentEncoding
-                    ?? String(path.dropFirst(7))
-                if !name.isEmpty {
-                    attr[range].link = seeklyURL(host: "mention", seg: name, name: nil)
+            guard let resolved = RichLink.resolved(link.relativeString),
+                  RichLink.isInternalHost(resolved) else { continue }
+            let comps = resolved.path.split(separator: "/").map(String.init)
+            if comps.count == 2, comps[0] == "space" {
+                let seg = comps[1].removingPercentEncoding ?? comps[1]
+                if let uid = Int(seg), uid > 0 {
+                    attr[range].link = seeklyURL(
+                        host: "user", seg: "\(uid)",
+                        name: String(attr[range].characters)
+                            .replacingOccurrences(of: "@", with: ""))
+                } else if !seg.isEmpty {
+                    attr[range].link = seeklyURL(host: "mention", seg: seg, name: nil)
                 }
-            } else if internalLink, let pid = HTMLParse.postID(from: path), pid > 0 {
+            } else if resolved.path == "/member",
+                      let name = URLComponents(url: resolved,
+                                               resolvingAgainstBaseURL: false)?
+                          .queryItems?.first { $0.name == "t" }?.value,
+                      !name.isEmpty {
+                attr[range].link = seeklyURL(host: "mention", seg: name, name: nil)
+            } else if comps.count == 1, comps[0].hasPrefix("post-"),
+                      let first = comps[0].dropFirst(5).split(separator: "-").first,
+                      let pid = Int(first), pid > 0 {
                 attr[range].link = seeklyURL(host: "post", seg: "\(pid)", name: nil)
             }
         }
@@ -628,10 +682,24 @@ enum RichTextStyle {
                 if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
                 let r = charRange(lo, hi)
                 attr[r].foregroundColor = .orange
-                if (u.host ?? "").hasSuffix("nodeseek.com"),
-                   let uid = HTMLParse.uid(from: u.path), uid > 0 {
-                    attr[r].link = seeklyURL(host: "user", seg: "\(uid)", name: nil)
-                } else if (u.host ?? "").hasSuffix("nodeseek.com"),
+                let uComps = u.path.split(separator: "/").map(String.init)
+                if RichLink.isInternalHost(u), uComps.count == 2,
+                   uComps[0] == "space" {
+                    let seg = uComps[1].removingPercentEncoding ?? uComps[1]
+                    if let uid = Int(seg), uid > 0 {
+                        attr[r].link = seeklyURL(host: "user", seg: "\(uid)", name: nil)
+                    } else if !seg.isEmpty {
+                        attr[r].link = seeklyURL(host: "mention", seg: seg, name: nil)
+                    } else {
+                        attr[r].link = u
+                    }
+                } else if RichLink.isInternalHost(u), u.path == "/member",
+                          let name = URLComponents(url: u,
+                                                   resolvingAgainstBaseURL: false)?
+                              .queryItems?.first { $0.name == "t" }?.value,
+                          !name.isEmpty {
+                    attr[r].link = seeklyURL(host: "mention", seg: name, name: nil)
+                } else if RichLink.isInternalHost(u),
                           let pid = HTMLParse.postID(from: u.path), pid > 0 {
                     attr[r].link = seeklyURL(host: "post", seg: "\(pid)", name: nil)
                 } else {
@@ -774,6 +842,16 @@ struct RichTextUIView: UIViewRepresentable {
                 return UIAction { [weak self] _ in self?.onLink(url) }
             }
             return defaultAction
+        }
+        // 长按链接不弹系统菜单（菜单里「打开链接」会绕过委托
+        // 直接用浏览器打开网页）；照 NS Connect 覆盖按钮路线，
+        // 链接只有一条去路：linkTapHandler 回调进原生路由。
+        @available(iOS 17.0, *)
+        func textView(_ textView: UITextView,
+                      menuConfigurationFor textItem: UITextItem,
+                      defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            if case .link = textItem.content { return nil }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
         }
     }
 

@@ -303,10 +303,19 @@ struct UserProfileView: View {
     @State private var following = false
     @State private var selected: PostSummary?
     @State private var toast: String?
-    @State private var mentionTarget: MentionTarget?
-    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: String { "\(uid)-\(name)" } }
-    @State private var postTarget: PostTarget?
-    struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
+    /// 介绍/签名/Readme 的 @ 与站内帖子链接共用单一目的地
+    /// （同详情页，照 NS Connect 单一 push 路线）。
+    @State private var target: ProfileTarget?
+    enum ProfileTarget: Identifiable, Hashable {
+        case mention(uid: Int, name: String)
+        case post(pid: Int)
+        var id: String {
+            switch self {
+            case .mention(let uid, let name): return "u-\(uid)-\(name)"
+            case .post(let pid): return "p-\(pid)"
+            }
+        }
+    }
     private var displayName: String {
         // 传入的真用户名优先于占位名，资料没拉到时也不显示「用户{uid}」
         if let u = user, !isPlaceholderName(u.name) { return u.displayName }
@@ -381,14 +390,16 @@ struct UserProfileView: View {
         .safeAreaInset(edge: .top) { topBar }
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         // @/签名链接照视频正常推入，不用 fullScreenCover
-        .navigationDestination(item: $mentionTarget) { t in
-            UserProfileView(uid: t.uid, name: t.name)
-        }
-        .navigationDestination(item: $postTarget) { t in
-            PostDetailView(summary: PostSummary(
-                id: t.pid, title: "", author: "", authorUID: nil,
-                avatarURL: nil, level: nil, timeText: "", category: "",
-                views: 0, comments: 0, countsKnown: false))
+        .navigationDestination(item: $target) { t in
+            switch t {
+            case .mention(let uid, let name):
+                UserProfileView(uid: uid, name: name)
+            case .post(let pid):
+                PostDetailView(summary: PostSummary(
+                    id: pid, title: "", author: "", authorUID: nil,
+                    avatarURL: nil, level: nil, timeText: "", category: "",
+                    views: 0, comments: 0, countsKnown: false))
+            }
         }
         .task { await load() }
         .task(id: tab) { await loadTab() }
@@ -557,18 +568,18 @@ struct UserProfileView: View {
             // 介绍/签名/Readme 富文本：链接和 @ 都可点
             if let bio = user?.bio, !bio.isEmpty {
                 RichTextView(text: bio, fontSize: 15, color: .primary,
-                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
-                             onPost: { postTarget = PostTarget(pid: $0) })
+                             onMention: { target = .mention(uid: $0, name: $1) },
+                             onPost: { target = .post(pid: $0) })
             }
             if let sig = user?.signature, !sig.isEmpty {
                 RichTextView(text: sig, fontSize: 14, color: .orange,
-                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
-                             onPost: { postTarget = PostTarget(pid: $0) })
+                             onMention: { target = .mention(uid: $0, name: $1) },
+                             onPost: { target = .post(pid: $0) })
             }
             if let readme = user?.readme, !readme.isEmpty {
                 RichTextView(text: readme, fontSize: 14, color: .secondary,
-                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
-                             onPost: { postTarget = PostTarget(pid: $0) })
+                             onMention: { target = .mention(uid: $0, name: $1) },
+                             onPost: { target = .post(pid: $0) })
             }
             if (user?.bio ?? "").isEmpty && (user?.signature ?? "").isEmpty
                 && (user?.readme ?? "").isEmpty && !loading {

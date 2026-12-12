@@ -108,10 +108,23 @@ struct PostDetailView: View {
     /// 不是目的地注册冲突；本目标类型与行内头像/用户名的
     /// isPresented 目的地、列表的 PostSummary 目的地类型各不相同，
     /// 同栈多份注册互不干扰。
-    @State private var mentionTarget: MentionTarget?
-    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: String { "\(uid)-\(name)" } }
-    @State private var postTarget: PostTarget?
-    struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
+    /// 详情内全部原生跳转（正文/引用/楼中楼/签名 @、头像/用户名、
+    /// 站内帖子链接）共用这一个目的地，照 NS Connect
+    /// showDetailDestination 单一 pushViewController 路线。
+    /// 旧版 mention/post 两个 navigationDestination(item:) 再叠
+    /// 每行头像/用户名的 isPresented 目的地与菜单 NavigationLink，
+    /// 同栈多份注册真机推送不可靠，@ 点击落到网页。
+    @State private var target: DetailTarget?
+    enum DetailTarget: Identifiable, Hashable {
+        case mention(uid: Int, name: String)
+        case post(pid: Int)
+        var id: String {
+            switch self {
+            case .mention(let uid, let name): return "u-\(uid)-\(name)"
+            case .post(let pid): return "p-\(pid)"
+            }
+        }
+    }
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
@@ -146,14 +159,16 @@ struct PostDetailView: View {
         }
         .hidesBottomBar()
         .navigationBarHidden(true)
-        .navigationDestination(item: $mentionTarget) { t in
-            UserProfileView(uid: t.uid, name: t.name)
-        }
-        .navigationDestination(item: $postTarget) { t in
-            PostDetailView(summary: PostSummary(
-                id: t.pid, title: "", author: "", authorUID: nil,
-                avatarURL: nil, level: nil, timeText: "", category: "",
-                views: 0, comments: 0, countsKnown: false))
+        .navigationDestination(item: $target) { t in
+            switch t {
+            case .mention(let uid, let name):
+                UserProfileView(uid: uid, name: name)
+            case .post(let pid):
+                PostDetailView(summary: PostSummary(
+                    id: pid, title: "", author: "", authorUID: nil,
+                    avatarURL: nil, level: nil, timeText: "", category: "",
+                    views: 0, comments: 0, countsKnown: false))
+            }
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
@@ -268,14 +283,16 @@ struct PostDetailView: View {
             }
             HStack(spacing: 10) {
                 UserProfileTap(uid: d.authorUID ?? summary.authorUID,
-                               name: d.author.isEmpty ? summary.author : d.author) {
+                               name: d.author.isEmpty ? summary.author : d.author,
+                               onTap: { target = .mention(uid: $0, name: $1) }) {
                     AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
                                size: 42, name: d.author)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         UserProfileTap(uid: d.authorUID ?? summary.authorUID,
-                                       name: d.author.isEmpty ? summary.author : d.author) {
+                                       name: d.author.isEmpty ? summary.author : d.author,
+                                       onTap: { target = .mention(uid: $0, name: $1) }) {
                             Text(d.author.isEmpty ? summary.author : d.author)
                                 .font(settings.font(15, weight: .semibold))
                                 .foregroundColor(.primary)
@@ -296,8 +313,8 @@ struct PostDetailView: View {
                     .padding(12).background(Color.orange.opacity(0.07)).cornerRadius(10)
             } else {
                 BlocksView(blocks: d.blocks,
-                           onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
-                           onPost: { postTarget = PostTarget(pid: $0) })
+                           onMention: { target = .mention(uid: $0, name: $1) },
+                           onPost: { target = .post(pid: $0) })
             }
             actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
         }
@@ -315,8 +332,8 @@ struct PostDetailView: View {
 
         ForEach(vm.commentTree(pageMode: settings.commentMode != "scroll")) { c in
             CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
-                       onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
-                       onPost: { postTarget = PostTarget(pid: $0) })
+                       onMention: { target = .mention(uid: $0, name: $1) },
+                       onPost: { target = .post(pid: $0) })
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
@@ -499,8 +516,11 @@ struct CommentRow: View {
             if case .paragraph = $0.kind { return true }; return false
         }) {
             var text = blocks[idx].text
-            let pats = ["^@\(NSRegularExpression.escapedPattern(for: name))\\s+\\[#\\d+\\]\\([^)]*\\)\\s*",
-                        "^@\(NSRegularExpression.escapedPattern(for: name))\\s+#\\d+\\s*"]
+            let esc = NSRegularExpression.escapedPattern(for: name)
+            let pats = ["^\\[@\(esc)\\]\\((?:/space/\\d+|https?://[^)]*/space/\\d+|/member\\?t=[^)]*)\\)\\s+\\[\\[#\\d+\\]\\]\\([^)]*\\)\\s*",
+                        "^\\[@\(esc)\\]\\([^)]*\\)\\s+#\\d+\\s*",
+                        "^@\(esc)\\s+\\[#\\d+\\]\\([^)]*\\)\\s*",
+                        "^@\(esc)\\s+#\\d+\\s*"]
             for pat in pats {
                 if let re = try? NSRegularExpression(pattern: pat) {
                     text = re.stringByReplacingMatches(
@@ -516,13 +536,15 @@ struct CommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                UserProfileTap(uid: comment.authorUID, name: comment.author) {
+                UserProfileTap(uid: comment.authorUID, name: comment.author,
+                               onTap: onMention) {
                     AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL,
                                size: depth > 0 ? 36 : 40, name: comment.author)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        UserProfileTap(uid: comment.authorUID, name: comment.author) {
+                        UserProfileTap(uid: comment.authorUID, name: comment.author,
+                                       onTap: onMention) {
                             Text(comment.author)
                                 .font(settings.font(15, weight: .semibold))
                                 .foregroundColor(.primary)
@@ -544,10 +566,10 @@ struct CommentRow: View {
                     Button {
                         UIPasteboard.general.string = comment.rawText; toast = "已复制"
                     } label: { Label("复制内容", systemImage: "doc.on.doc") }
-                    if let uid = comment.authorUID {
-                        NavigationLink { UserProfileView(uid: uid, name: comment.author) } label: {
-                            Label("查看主页", systemImage: "person")
-                        }
+                    Button {
+                        onMention?(comment.authorUID ?? 0, comment.author)
+                    } label: {
+                        Label("查看主页", systemImage: "person")
                     }
                 } label: { Image(systemName: "ellipsis") }
                 Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
@@ -555,15 +577,9 @@ struct CommentRow: View {
             .font(.system(size: 14)).foregroundColor(.secondary)
             if let replyTo {
                 Button {
-                    if let uid = parentUID {
-                        onMention?(uid, replyTo)
-                    } else {
-                        Task {
-                            if let uid = await PostRepository().resolveUID(name: replyTo) {
-                                onMention?(uid, replyTo)
-                            }
-                        }
-                    }
+                    // uid 已知直推；未知按名直推内部主页（主页内
+                    // 解析），不等网络解析、解析失败也不落网页。
+                    onMention?(parentUID ?? 0, replyTo)
                 } label: {
                     Text("回复 @\(replyTo)")
                         .font(settings.font(13)).foregroundColor(.secondary)

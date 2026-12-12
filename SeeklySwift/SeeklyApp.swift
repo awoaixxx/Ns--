@@ -60,7 +60,10 @@ struct RootView: View {
                     .padding(.leading, 18 - 2 * chromeProgress)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    // Slide only, no opacity: alpha on an ancestor of the
+                    // glass breaks its backdrop sampling (zhihu glass
+                    // mode hides by translation only).
+                    .transition(.move(edge: .bottom))
             }
         }
         .background(SwipeBackEnabler())
@@ -135,10 +138,12 @@ struct RootView: View {
         }
         .frame(width: width, height: height)
         // Radius = half the height (zhihu-minus-minus bottom bar:
-        // borderRadius 32 at height 64), masked to the capsule inside
-        // glassCapsule. No rectangular .clipped() and no shadow: that
-        // combination was the grey square backing at the corners.
-        .glassCapsule(radius: height / 2)
+        // borderRadius 32 at height 64). Material is the system
+        // regular liquid glass of its NativeTabs bar / GlassView
+        // track, BlurView fallback intensity 130; no clipShape mask,
+        // no shadow, no white sheen around the glass (that grouping
+        // flattened it to a solid white capsule). See ChromeViews.
+        .chromeGlassCapsule(radius: height / 2, fallbackIntensity: 130)
     }
 
     private func tabRow(p: CGFloat, height: CGFloat) -> some View {
@@ -171,7 +176,9 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: height - 8)
-            .background(selected ? Color.primary.opacity(0.08 * Double(1 - p)) : Color.clear)
+            // zhihu-minus-minus bottomIndicator: primary_26 capsule
+            // behind the selected tab, fading out as the bar shrinks.
+            .background(selected ? settings.accent.opacity(0.26 * Double(1 - p)) : Color.clear)
             .clipShape(Capsule())
             .overlay(alignment: .topTrailing) { unreadBadge(for: t, opacity: labelOpacity) }
         }

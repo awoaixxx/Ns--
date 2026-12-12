@@ -37,6 +37,20 @@ translateY=-topOffset、opacity=1-topOffset/hideDistance 的应用方式，
 适配为 SwiftUI 的 `ScrollChromeController`（底栏改为以 bottomOffset
 驱动缩成小胶囊）。该部分代码遵循 GPL-3.0，仓库保持私有个人使用。
 
+顶栏/底栏液态玻璃材质同样移植自 zhihu-minus-minus（GPL-3.0）：
+`src/components/surfaces/FloatingSurface.tsx` 的可用性判定
+（iOS 26 玻璃 API 存在且未开「减少透明度」才用系统 regular
+Liquid Glass、无 tint、非交互；否则 BlurView 回退）、
+`src/components/home/GlassTopNavigation.tsx` 的顶栏胶囊
+（玻璃层绝对填充垫在内容下、强制浅/深色、圆角为高度一半、
+hairline 边框 contentBorder、无阴影无填充，玻璃模式只靠位移
+隐藏不用透明度）与 `src/app/(tabs)/_layout.ios.tsx` 原生底栏
+的系统 regular 玻璃材质及 `src/app/(tabs)/index.tsx` 自定义
+底栏回退参数（BlurView intensity 130、浅色
+rgba(255,255,255,0.85)/深色 rgba(0,0,0,0.7)、圆角 32/高 64、
+选中指示 primary_26），适配为 SwiftUI 的 chromeGlassCapsule
+（`SeeklySwift/Views/ChromeViews.swift`）。
+
 登录判定移植自 NS Connect 的 AddAccountWebViewController：
 隔离 nonPersistent 数据存储、只注入 Cloudflare Cookie、每秒轮询
 带 window.__config__ 抓取的页面 HTML 并解析账号。

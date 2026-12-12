@@ -624,8 +624,11 @@ enum HTMLParse {
                                currentFloor: Int) -> [(floor: Int, name: String)] {
         guard currentFloor > 0, !markdown.isEmpty else { return [] }
         let markdown = markdown.replacingOccurrences(of: "&gt;", with: ">")
-        let linkPat = #"@([^\s@\[\]]+)\s+\[#(\d+)\]\((?:https?://[^)\s]+)?/post-"#
-            + "\(postID)" + #"-\d+(?:#(\d+))?\)"#
+        // 目标链接形态照 NS Connect validatedTargetFloor +
+        // NodeSeekPostRouteResolver：/post-{id}(-{页})?#{楼}，
+        // 绝对/相对/无前导 / 均可，标签 [#楼] 必须与锚点一致。
+        let linkPat = #"@([^\s@\[\]]+)\s+\[#(\d+)\]\((?:https?://[^)\s/]+)?/?post-"#
+            + "\(postID)" + #"(?:-\d+)?/?(?:#(\d+))?\)"#
         guard let re = try? NSRegularExpression(pattern: linkPat) else { return [] }
         var out: [(floor: Int, name: String)] = []
         func collect(_ line: String) {
@@ -642,17 +645,22 @@ enum HTMLParse {
         }
         var inFence = false
         var sawBody = false
+        var inQuoteBlock = false
         for rawLine in markdown.components(separatedBy: "\n").prefix(16) {
             let t = rawLine.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("```") { inFence.toggle(); if sawBody { break }; continue }
             if inFence { continue }
-            if t.isEmpty { continue }
+            if t.isEmpty { inQuoteBlock = false; continue }
             if t.hasPrefix(">") {
-                // 只认最外层引用头，嵌套引用（> > / >>）不建边
+                // 照 NS Connect targetFromQuoteBlock：每个最外层
+                // 引用块只认第一行引用头，引用正文里出现的
+                // @x [#楼](…) 不建边；嵌套引用不建边。
                 let inner = t.dropFirst().trimmingCharacters(in: .whitespaces)
-                if !inner.hasPrefix(">") { collect(t) }
+                if !inQuoteBlock, !inner.hasPrefix(">") { collect(t) }
+                inQuoteBlock = true
                 continue
             }
+            inQuoteBlock = false
             if t.hasPrefix("@") {
                 collect(t)
                 sawBody = true
@@ -675,8 +683,12 @@ enum HTMLParse {
             // [@name](/space/uid) [[#6]](/post-{id}-1#6) 发布于…
             // [@name](/space/uid) #6 …；旧两式只认裸 @name [#6](…)
             // 和 @name #6，引用头全漏——楼中楼真机看不到的根因之一。
-            let pats = [#"\[@([^\]]+)\]\(/space/\d+\)\s+\[\[#(\d+)\]\]\([^)]*#(\d+)\)"#,
-                        #"\[@([^\]]+)\]\(/space/\d+\)\s+#(\d+)\b"#,
+            // @链接形态：/space/{uid}、绝对 space、/member?t=名字；
+            // 楼层链接标签 [[#楼]]/[#楼]，锚点可缺（缺时认标签）。
+            let atLink = #"(?:/space/\d+|https?://[^)\s]+/space/\d+|/member\?t=[^)\s]+)"#
+            let pats = [#"\[@([^\]]+)\]\("# + atLink + #"\)\s+\[\[#(\d+)\]\]\([^)]*#(\d+)\)"#,
+                        #"\[@([^\]]+)\]\("# + atLink + #"\)\s+\[\[#(\d+)\]\]\([^)]*\)"#,
+                        #"\[@([^\]]+)\]\("# + atLink + #"\)\s+#(\d+)\b"#,
                         #"@([^\s@\[\]]+)\s+\[#(\d+)\]\([^)]*#(\d+)\)"#,
                         #"@([^\s@\[\]]+)\s+#(\d+)\b"#]
             for pat in pats {
@@ -700,7 +712,11 @@ enum HTMLParse {
                 collect(String(b.text.prefix(200)))
             case .paragraph:
                 let t = b.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if t.hasPrefix("@") { collect(t) }
+                // 渲染形态前导段落以 [@名字](/space/uid) 开头，
+                // 不是裸 @——旧代码只认 hasPrefix("@")，cfg
+                // markdown 缺失时前导回复关系整段漏掉，楼中楼
+                // 真机看不到嵌套的主断点。
+                if t.hasPrefix("@") || t.hasPrefix("[@") { collect(t) }
                 return out
             default:
                 return out
