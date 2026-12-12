@@ -13,8 +13,11 @@ struct HistoryView: View {
                         Text("暂无浏览历史").foregroundColor(.secondary).padding(40)
                     }
                     ForEach(local.history, id: \.listID) { post in
-                        PostRow(post: post, card: true,
-                                onOpen: { target = .post(post) })
+                        VStack(spacing: 0) {
+                            PostRow(post: post,
+                                    onOpen: { target = .post(post) })
+                            Divider().padding(.leading, 16)
+                        }
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -101,8 +104,11 @@ struct SearchView: View {
                     if loading { ProgressView().padding(20) }
                     if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                     ForEach(results, id: \.listID) { post in
-                        PostRow(post: post, card: true,
-                                onOpen: { target = .post(post); local.recordView(post) })
+                        VStack(spacing: 0) {
+                            PostRow(post: post,
+                                    onOpen: { target = .post(post); local.recordView(post) })
+                            Divider().padding(.leading, 16)
+                        }
                     }
                     Color.clear.frame(height: 110)
                 }
@@ -362,11 +368,13 @@ struct UserProfileView: View {
                     if posts.isEmpty && !loading {
                         Text("暂无主题帖").foregroundColor(.secondary).padding(30)
                     }
-                    // 间隙收紧：小框上下各 4pt 内距、行间不再叠加 VStack 间距
                     VStack(spacing: 0) {
                         ForEach(posts, id: \.listID) { post in
-                            PostRow(post: withAuthor(post), card: true, dense: true,
-                                    onOpen: { selected = post })
+                            VStack(spacing: 0) {
+                                PostRow(post: withAuthor(post), dense: true,
+                                        onOpen: { selected = post })
+                                Divider().padding(.leading, 16)
+                            }
                         }
                     }
                 case 2:

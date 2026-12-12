@@ -9,7 +9,9 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 0小 1中 2大 3特大
-    @AppStorage("set.compact") var compact = false
+    /// 帖子列表布局大小（1.1.17 起取代旧「紧凑布局」开关）：
+    /// 滑杆连续调节 0.8–1.25，1.0 为默认。旧开关值在 init 迁移。
+    @AppStorage("set.layoutScale") var layoutScale = 1.0
     @AppStorage("set.commentMode") var commentMode = "scroll"   // scroll/page
     @AppStorage("set.autoExpand.v2") var autoExpand = true   // 楼中楼默认展开（照 Seekly 视频），设置里可关
     @AppStorage("set.showSignature") var showSignature = true
@@ -34,6 +36,18 @@ final class AppSettings: ObservableObject {
         switch fontName { case "rounded": return .rounded; case "serif": return .serif
         case "mono": return .monospaced; default: return .default }
     }
+    init() {
+        // 旧「紧凑布局」开关迁移：开=偏小（0.86，约旧紧凑档），
+        // 关/没设置过=默认 1.0；只迁移一次，之后以滑杆值为准。
+        let d = UserDefaults.standard
+        if d.object(forKey: "set.layoutScale") == nil {
+            layoutScale = d.bool(forKey: "set.compact") ? 0.86 : 1.0
+        }
+    }
+    /// 布局大小钳制在滑杆范围，防极端值挤坏/撑爆列表。
+    var layout: CGFloat { CGFloat(min(max(layoutScale, 0.8), 1.25)) }
+    /// 字号联动幅度减半：布局 80%–125% 时列表字号约 90%–112.5%。
+    var layoutFontScale: CGFloat { 1 + (layout - 1) * 0.5 }
     var baseFontSize: CGFloat { [14, 16, 18, 20][min(max(fontSize, 0), 3)] }
     func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size * baseFontSize / 16.0, weight: weight, design: fontDesign)

@@ -378,8 +378,7 @@ struct ProfileView: View {
                 } label: { valueLabel(["小", "中", "大", "特大"][min(max(settings.fontSize, 0), 3)]) }
             }.padding(.horizontal, 16).padding(.vertical, 11)
             rowDivider
-            settingToggle("紧凑布局", icon: "rectangle.compress.vertical", color: .teal,
-                          isOn: $settings.compact)
+            layoutSizeRow
             rowDivider
             settingPicker("评论浏览方式", icon: "text.justify.left", color: .brown,
                           selection: $settings.commentMode,
@@ -442,6 +441,44 @@ struct ProfileView: View {
                 rowLabel("添加账号", icon: "person.badge.plus", color: .blue, chevron: true)
             }.buttonStyle(.plain)
         }
+    }
+    /// 布局大小（取代旧紧凑布局开关）：滑杆连续调节帖子列表
+    /// 头像/字号/间距/留白，实时生效并持久保存。
+    private var layoutSizeRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                rowIcon("rectangle.compress.vertical", .teal)
+                Text("布局大小")
+                Spacer()
+                Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
+                    .foregroundColor(.secondary)
+                if abs(settings.layoutScale - 1.0) > 0.001 {
+                    Button("默认") { settings.layoutScale = 1.0 }
+                        .font(.footnote)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("小").font(.footnote).foregroundColor(.secondary)
+                Slider(value: $settings.layoutScale, in: 0.8...1.25)
+                    .tint(.orange)
+                Text("大").font(.footnote).foregroundColor(.secondary)
+            }
+            // 实时预览：与帖子行同样的头像/字号/间距联动
+            HStack(alignment: .top, spacing: 10 * settings.layout) {
+                Circle().fill(Color.orange.opacity(0.25))
+                    .frame(width: 44 * settings.layout, height: 44 * settings.layout)
+                VStack(alignment: .leading, spacing: 4 * settings.layout) {
+                    Text("帖子标题示例")
+                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
+                    Text("作者 · 1h ago · 日常")
+                        .font(settings.font(13 * settings.layoutFontScale))
+                        .foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 10 * settings.layout)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
     }
     private var rowDivider: some View { Divider().padding(.leading, 60) }
     private func rowIcon(_ icon: String, _ color: Color) -> some View {

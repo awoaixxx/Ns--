@@ -290,9 +290,7 @@ struct RemoteImageView: View {
 struct PostRow: View {
     var post: PostSummary
     var titleLines: Int = 3
-    /// 分块式：每条帖子一个圆角小框（浅灰底+灰色框线），页面白底。
-    var card: Bool = false
-    /// 主页主题帖等紧凑场景：框内上下留白和框间隙再收一档。
+    /// 主页主题帖等场景：上下留白再收一档（仍随布局大小联动）。
     var dense: Bool = false
     /// 点行进详情，头像/用户名区域也一样只进帖子（sry 2026-12-12
     /// 更正：不要从帖子外面进入个人主页，主页入口只在帖子内部）。
@@ -300,10 +298,10 @@ struct PostRow: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 10 * settings.layout) {
             AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                       size: (settings.compact || dense) ? 38 : 44, name: post.author)
-            VStack(alignment: .leading, spacing: settings.compact ? 2 : 4) {
+                       size: 44 * settings.layout * (dense ? 0.86 : 1), name: post.author)
+            VStack(alignment: .leading, spacing: 4 * settings.layout) {
                 HStack(spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -312,7 +310,7 @@ struct PostRow: View {
                             .background(Color.secondary.opacity(0.14)).cornerRadius(5)
                     }
                     Text(post.title)
-                        .font(settings.font(16.5, weight: .medium))
+                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
                         .lineLimit(titleLines)
                     if post.pinned {
@@ -328,33 +326,23 @@ struct PostRow: View {
                 }
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
-                        Text(post.author).font(settings.font(13))
+                        Text(post.author).font(settings.font(13 * settings.layoutFontScale))
                             .foregroundColor(.secondary).lineLimit(1)
                             .padding(.vertical, 2)
                     }
-                    Text(metaRest).font(settings.font(13)).foregroundColor(.secondary).lineLimit(1)
+                    Text(metaRest).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary).lineLimit(1)
                     Spacer(minLength: 4)
                     if post.countsKnown != false {
                         Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
+                        Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
                         Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(verbatim: String(post.comments)).font(settings.font(13)).foregroundColor(.secondary)
+                        Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
                     }
                 }
             }
         }
-        .padding(.horizontal, card ? 14 : 16)
-        .padding(.vertical, dense ? 8 : (settings.compact ? 7 : 10))
-        .background(card ? Color.secondary.opacity(0.06) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: card ? 16 : 0))
-        .overlay {
-            if card {
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-            }
-        }
-        .padding(.horizontal, card ? 12 : 0)
-        .padding(.vertical, card ? (dense ? 4 : 5) : 0)
+        .padding(.horizontal, 16)
+        .padding(.vertical, (dense ? 8 : 10) * settings.layout)
         .contentShape(Rectangle())
         .onTapGesture { onOpen?() }
         .onAppear {

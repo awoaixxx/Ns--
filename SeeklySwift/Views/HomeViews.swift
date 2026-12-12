@@ -79,8 +79,12 @@ struct HomeView: View {
                             }.padding(30)
                         }
                         ForEach(vm.posts, id: \.listID) { post in
-                            PostRow(post: post, card: true,
-                                    onOpen: { target = .post(post); local.recordView(post) })
+                            VStack(spacing: 0) {
+                                PostRow(post: post,
+                                        onOpen: { target = .post(post); local.recordView(post) })
+                                Divider()
+                                    .padding(.leading, 16)
+                            }
                             .task { await vm.loadMoreIfNeeded(current: post) }
                         }
                         if vm.loading { ProgressView().padding(20) }
@@ -258,7 +262,7 @@ private struct PinnedPostCarousel: View {
     private var rowHeight: CGFloat {
         // 跟随字号设置，保证两行标题 + 元信息行不裁切
         let scale = max(1, settings.baseFontSize / 16.0)
-        return (settings.compact ? 84 : 94) * scale
+        return 94 * settings.layout * scale
     }
 
     var body: some View {
@@ -286,9 +290,9 @@ private struct PinnedPostCarousel: View {
             }
 
             Divider()
+                .padding(.leading, 16)
                 .padding(.top, 2)
         }
-        .padding(.bottom, 4)
         .onAppear {
             isVisible = true
             resetToMiddle()
@@ -451,14 +455,14 @@ private struct PinnedPostRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 10 * settings.layout) {
             AvatarView(
                 uid: post.authorUID,
                 pageURL: post.avatarURL,
-                size: settings.compact ? 38 : 44,
+                size: 44 * settings.layout,
                 name: post.author
             )
-            VStack(alignment: .leading, spacing: settings.compact ? 4 : 6) {
+            VStack(alignment: .leading, spacing: 6 * settings.layout) {
                 HStack(alignment: .top, spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -467,7 +471,7 @@ private struct PinnedPostRow: View {
                             .background(Color.secondary.opacity(0.14)).cornerRadius(5)
                     }
                     Text(post.title)
-                        .font(settings.font(16.5, weight: .medium))
+                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -487,30 +491,30 @@ private struct PinnedPostRow: View {
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
                         Text(post.author)
-                            .font(settings.font(13))
+                            .font(settings.font(13 * settings.layoutFontScale))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .padding(.vertical, 2)
                     }
                     if !metaRest.isEmpty {
                         Text(metaRest)
-                            .font(settings.font(13))
+                            .font(settings.font(13 * settings.layoutFontScale))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     if post.countsKnown != false {
                         Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
+                        Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
                         Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(verbatim: String(post.comments)).font(settings.font(13)).foregroundColor(.secondary)
+                        Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
                     }
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.top, 10 * settings.layout)
+        .padding(.bottom, 6 * settings.layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
