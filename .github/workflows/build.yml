@@ -22,7 +22,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee build.log | tail -n 60
+            build > build.log 2>&1; code=$?; grep -E "error:|warning:.*deprecated" build.log | head -n 80 | while IFS= read -r l; do echo "::error::$l"; done; tail -n 40 build.log; exit $code
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products -name '*.app' -maxdepth 3 | head -1)
