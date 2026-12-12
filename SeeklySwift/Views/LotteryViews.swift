@@ -305,3 +305,196 @@ struct LotteryCard: View {
         return f.string(from: date)
     }
 }
+
+/// 帖子详情页右上角「抽奖」弹窗：配置奖品数目、起始楼层、开奖时间，
+/// 点击确定后自动将官方开奖链接追加到帖子正文最下方并保存。
+/// 正文已有本帖开奖链接时替换旧链接（多余的同帖链接一并移除），
+/// 不叠出两个开奖链接。
+struct CreateLotterySheet: View {
+    let detail: PostDetail
+    let fallbackRank: Int
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var prizeCount: Int = 1
+    @State private var startFloor: Int = 1
+    @State private var drawDate: Date = Self.defaultDrawDate()
+    @State private var removeDuplicates: Bool = true
+    @State private var submitting = false
+    @State private var errorMessage: String?
+
+    private static func defaultDrawDate() -> Date {
+        let target = Date().addingTimeInterval(24 * 3600)
+        let cal = Calendar.current
+        return cal.date(bySetting: .second, value: 0, of: target) ?? target
+    }
+
+    /// 生成 NodeSeek 官方开奖链接（time 为毫秒级 Unix 时间戳）。
+    /// duplicate 参数语义与直觉相反：false = 去重，true = 不去重，
+    /// 与 LotteryInfo 解析规则一致。
+    private var luckyURLString: String {
+        let timeMs = Int64((drawDate.timeIntervalSince1970 * 1000).rounded())
+        let count = max(1, prizeCount)
+        let start = max(1, startFloor)
+        let dup = removeDuplicates ? "false" : "true"
+        return "\(NSConfig.base)/lucky?post=\(detail.id)&time=\(timeMs)&count=\(count)&start=\(start)&duplicate=\(dup)"
+    }
+
+    private var canSubmit: Bool {
+        !submitting && prizeCount >= 1 && startFloor >= 1
+    }
+
+    /// 正文里已有的本帖开奖链接（Markdown 链接或裸链接）范围，
+    /// 按出现顺序返回；只认 post 参数等于本帖 id 的链接，
+    /// 引用别人抽奖帖的链接不算、不会被替换。
+    private func existingLuckyRanges(in content: String) -> [Range<String.Index>] {
+        let pattern = #"(\[[^\]]*\]\()?(https?://www\.nodeseek\.com)?/lucky\?[A-Za-z0-9_=&%.\-]+\)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = content as NSString
+        var ranges: [Range<String.Index>] = []
+        for m in regex.matches(in: content,
+                               range: NSRange(location: 0, length: ns.length)) {
+            let text = ns.substring(with: m.range)
+            // 取出 URL 部分核对 post 参数
+            guard let q = text.range(of: "?") else { continue }
+            let query = text[q.upperBound...].trimmingCharacters(
+                in: CharacterSet(charactersIn: ")"))
+            let isThisPost = query.split(separator: "&").contains {
+                $0 == "post=\(detail.id)"
+            }
+            guard isThisPost, let r = Range(m.range, in: content) else { continue }
+            ranges.append(r)
+        }
+        return ranges
+    }
+
+    private var hasExistingLottery: Bool {
+        !existingLuckyRanges(in: detail.rawContent).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("抽奖设置") {
+                    HStack {
+                        Text("奖品数目")
+                        Spacer()
+                        TextField("1", value: $prizeCount, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 64)
+                        Stepper("", value: $prizeCount, in: 1...999)
+                            .labelsHidden()
+                    }
+
+                    HStack {
+                        Text("起始楼层")
+                        Spacer()
+                        TextField("1", value: $startFloor, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 64)
+                        Stepper("", value: $startFloor, in: 1...99999)
+                            .labelsHidden()
+                    }
+
+                    DatePicker(
+                        "开奖时间",
+                        selection: $drawDate,
+                        in: Date()...,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+
+                    Toggle("楼层去重（每人仅计一次）", isOn: $removeDuplicates)
+                }
+
+                Section("开奖链接预览") {
+                    Text(luckyURLString)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                } footer: {
+                    Text(hasExistingLottery
+                         ? "本帖已有开奖链接，点击「确定」后将用新链接替换旧链接，不会重复添加。"
+                         : "点击「确定」后，将自动编辑当前帖子并在正文最下方另起一行保存开奖链接。")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("发起抽奖")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(submitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if submitting {
+                        ProgressView()
+                    } else {
+                        Button("确定") {
+                            Task { await submitLottery() }
+                        }
+                        .fontWeight(.semibold)
+                        .disabled(!canSubmit)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(submitting)
+        }
+    }
+
+    private func submitLottery() async {
+        let trimmed = detail.rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "未获取到原帖正文，为避免覆盖原内容已取消保存，请先刷新帖子后再试。"
+            return
+        }
+        guard drawDate > Date() else {
+            errorMessage = "开奖时间不能早于当前时间，请重新选择。"
+            return
+        }
+
+        submitting = true
+        errorMessage = nil
+        defer { submitting = false }
+
+        let linkMarkdown = "[开奖链接](\(luckyURLString))"
+        let updatedContent: String
+        let existing = existingLuckyRanges(in: trimmed)
+        if existing.isEmpty {
+            updatedContent = "\(trimmed)\n\n\(linkMarkdown)"
+        } else {
+            // 替换第一个旧链接、移除其余同帖开奖链接，防叠加
+            var result = trimmed
+            for (i, range) in existing.enumerated().reversed() {
+                result.replaceSubrange(range, with: i == 0 ? linkMarkdown : "")
+            }
+            updatedContent = result
+                .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n",
+                                      options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        do {
+            try await ActionRepository().editDiscussion(
+                postID: detail.id,
+                title: detail.title,
+                content: updatedContent,
+                category: Category.fromSlug(detail.categorySlug) ?? .daily,
+                rank: detail.requiredLevel ?? fallbackRank
+            )
+            dismiss()
+            onSaved()
+        } catch {
+            errorMessage = "保存失败：\(error.localizedDescription)"
+        }
+    }
+}

@@ -386,6 +386,7 @@ struct PostDetailView: View {
     @EnvironmentObject var settings: AppSettings
     @StateObject private var vm: DetailViewModel
     @State private var showEditPost = false
+    @State private var showLotterySheet = false
     @State private var highlightedFloor: Int? = nil
     @State private var didJumpToInitialFloor = false
     @State private var pendingReaction: ReactionConfirm?
@@ -568,6 +569,17 @@ struct PostDetailView: View {
                 }
             }
         }
+        .sheet(isPresented: $showLotterySheet) {
+            if let d = vm.detail {
+                CreateLotterySheet(
+                    detail: d,
+                    fallbackRank: summary.requiredLevel ?? 0
+                ) {
+                    toast = "开奖链接已添加到帖子底部"
+                    Task { await vm.load() }
+                }
+            }
+        }
         // toast 改非模态浮层 banner（见下方 overlay）：不再与
         // ReactionBar 确认 alert / 收藏确认 alert 抢呈现丢提示。
         // alert 只留收藏确认；三动作确认弹窗在 ReactionBar 内。
@@ -659,6 +671,7 @@ struct PostDetailView: View {
                 if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,
                    uid == session.currentUser?.uid {
                     Button { showEditPost = true } label: { Label("编辑帖子", systemImage: "pencil") }
+                    Button { showLotterySheet = true } label: { Label("抽奖", systemImage: "gift") }
                 }
             } label: {
                 Image(systemName: "ellipsis")
