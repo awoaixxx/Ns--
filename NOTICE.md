@@ -723,3 +723,13 @@ SOFTWARE.
   圆角联动；恢复默认一并重置高度。与自定义外观
   （样式/色板/透明度/描边/缩回开关）共存。
 - 沙箱验证不了真机效果，以真机为准。
+- 图片点击预览与下载（按 sry 第二份文档，与上五项同版）：
+  RemoteImageView 点击全屏预览 ImageLightboxView（双指缩放、
+  双击放大、保存相册、系统分享，预览拉 4096 高清图）；
+  贴纸/徽章小图同样可点预览。project.yml 补
+  NSPhotoLibraryAddUsageDescription 相册写入权限。
+- 帖子三点菜单「回复（编辑器）」改「回复」，新增
+  「打包成 PDF」：UIGraphicsPDFRenderer A4 排版标题/作者/
+  原帖链接/正文/配图/已加载评论，ShareSheet 保存分享；
+  适配补强：标签页内图片递归收集、相对图片 URL 补全、
+  超长文本切块分页不截断、ANSI 转义码剥除。

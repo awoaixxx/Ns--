@@ -424,6 +424,8 @@ struct PostDetailView: View {
     /// 下拉刷新可见转圈：只在下拉触发时显示，触底加载下一页/
     /// 翻页的 vm.loading 不在顶部冒转圈顶开正文。
     @State private var pullRefreshing = false
+    @State private var exportingPDF = false
+    @State private var exportedPDF: ExportedPDFFile?
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
@@ -604,8 +606,24 @@ struct PostDetailView: View {
             if !Task.isCancelled { toast = nil }
         }
         .sheet(isPresented: $showLogin) { LoginSheet() }
+        .sheet(item: $exportedPDF) { file in ShareSheet(items: [file.url]) }
         // 跳转任务被 push 取消时高亮不残留。
         .onDisappear { highlightedFloor = nil }
+    }
+
+    private func exportToPDF() async {
+        guard let d = vm.detail, !exportingPDF else { return }
+        exportingPDF = true
+        toast = "正在打包 PDF…"
+        defer { exportingPDF = false }
+        let comments = vm.allByFloor.values.sorted { $0.floor < $1.floor }
+        do {
+            let url = try await PostPDFExporter.export(detail: d, comments: comments)
+            toast = nil
+            exportedPDF = ExportedPDFFile(url: url)
+        } catch {
+            toast = "PDF 生成失败：\(error.localizedDescription)"
+        }
     }
 
     private var topBar: some View {
@@ -633,7 +651,11 @@ struct PostDetailView: View {
                     toast = "帖子 ID 已复制"
                 } label: { Label("复制帖子 ID", systemImage: "number") }
                 Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
+                Button { showReply = true } label: { Label("回复", systemImage: "square.and.pencil") }
+                Button { Task { await exportToPDF() } } label: {
+                    Label(exportingPDF ? "正在生成 PDF…" : "打包成 PDF", systemImage: "doc.richtext")
+                }
+                .disabled(exportingPDF || vm.detail == nil)
                 if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,
                    uid == session.currentUser?.uid {
                     Button { showEditPost = true } label: { Label("编辑帖子", systemImage: "pencil") }
@@ -1460,5 +1482,228 @@ private struct ReactionBar: View {
         } catch {
             onToast("操作失败：\(error.localizedDescription)")
         }
+    }
+}
+
+// MARK: - 帖子打包导出为 A4 PDF
+private struct ExportedPDFFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private enum PostPDFExporter {
+    static func export(detail: PostDetail, comments: [CommentItem]) async throws -> URL {
+        // 1. 预先并发拉取主楼与评论中的图片（复用 ImageLoader 缓存）
+        func absolute(_ u: String) -> String {
+            u.hasPrefix("http") ? u : (u.hasPrefix("//") ? "https:" + u : NSConfig.base + u)
+        }
+        var imageURLs = Set<String>()
+        func collect(_ blocks: [ContentBlock]) {
+            for b in blocks {
+                if let u = b.imageURL { imageURLs.insert(absolute(u)) }
+                if case .tabs(let tabs) = b.kind { for t in tabs { collect(t.blocks) } }
+            }
+        }
+        collect(detail.blocks)
+        for c in comments { collect(c.blocks) }
+        var images: [String: UIImage] = [:]
+        await withTaskGroup(of: (String, UIImage?).self) { group in
+            for u in imageURLs {
+                group.addTask { (u, await ImageLoader.shared.image(url: u, maxPixel: 1400)) }
+            }
+            for await (u, img) in group {
+                if let img { images[u] = img }
+            }
+        }
+
+        // 2. 渲染多页 A4 PDF（595.2 x 841.8 pt）
+        let pageRect = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)
+        let margin: CGFloat = 40
+        let contentW = pageRect.width - margin * 2
+        let bottomLimit = pageRect.height - margin - 20
+
+        let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+        let data = renderer.pdfData { ctx in
+            var pageNumber = 0
+            var y: CGFloat = margin
+
+            func beginNewPage() {
+                if pageNumber > 0 {
+                    drawFooter(pageNumber)
+                }
+                ctx.beginPage()
+                pageNumber += 1
+                y = margin
+            }
+
+            func drawFooter(_ num: Int) {
+                let text = "NodeSeek #\(detail.id) · 第 \(num) 页" as NSString
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 9.5),
+                    .foregroundColor: UIColor.secondaryLabel
+                ]
+                let size = text.size(withAttributes: attrs)
+                text.draw(at: CGPoint(x: (pageRect.width - size.width) / 2, y: pageRect.height - 26),
+                          withAttributes: attrs)
+            }
+
+            func ensureSpace(_ needed: CGFloat) {
+                if y + needed > bottomLimit {
+                    beginNewPage()
+                }
+            }
+
+            func drawText(_ text: String, font: UIFont, color: UIColor = .label,
+                          indent: CGFloat = 0, spacingAfter: CGFloat = 8,
+                          background: UIColor? = nil, leftBar: UIColor? = nil) {
+                let trimmed = text
+                    .replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                // 超长文本切块逐页绘制，避免整块溢出页面被截断。
+                let approxCharsPerPage = max(400, Int((contentW / max(font.pointSize * 0.55, 1)) * ((bottomLimit - margin) / (font.pointSize + 5))))
+                if trimmed.count > approxCharsPerPage {
+                    var rest = trimmed[...]
+                    while !rest.isEmpty {
+                        let take = min(approxCharsPerPage, rest.count)
+                        var end = rest.index(rest.startIndex, offsetBy: take)
+                        if take < rest.count, let nl = rest[..<end].lastIndex(of: "\n"), rest.distance(from: rest.startIndex, to: nl) > take / 2 {
+                            end = rest.index(after: nl)
+                        }
+                        drawText(String(rest[..<end]), font: font, color: color, indent: indent,
+                                 spacingAfter: 2, background: background, leftBar: leftBar)
+                        rest = rest[end...]
+                    }
+                    y += spacingAfter
+                    return
+                }
+                let style = NSMutableParagraphStyle()
+                style.lineSpacing = 4
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: color,
+                    .paragraphStyle: style
+                ]
+                let maxW = contentW - indent - (background != nil ? 16 : 0) - (leftBar != nil ? 10 : 0)
+                let attrStr = NSAttributedString(string: trimmed, attributes: attrs)
+                let rect = attrStr.boundingRect(
+                    with: CGSize(width: maxW, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    context: nil
+                )
+                let boxH = ceil(rect.height) + (background != nil ? 12 : 0)
+                if boxH < bottomLimit - margin {
+                    ensureSpace(boxH)
+                } else if y > bottomLimit - 60 {
+                    beginNewPage()
+                }
+                let startX = margin + indent
+                if let bg = background {
+                    let bgRect = CGRect(x: startX, y: y, width: contentW - indent, height: boxH)
+                    let path = UIBezierPath(roundedRect: bgRect, cornerRadius: 6)
+                    bg.setFill()
+                    path.fill()
+                }
+                if let bar = leftBar {
+                    let barRect = CGRect(x: startX, y: y + 2, width: 3, height: max(12, boxH - 4))
+                    bar.setFill()
+                    UIRectFill(barRect)
+                }
+                let textX = startX + (background != nil ? 8 : 0) + (leftBar != nil ? 10 : 0)
+                let textY = y + (background != nil ? 6 : 0)
+                attrStr.draw(with: CGRect(x: textX, y: textY, width: maxW, height: ceil(rect.height) + 4),
+                             options: [.usesLineFragmentOrigin, .usesFontLeading],
+                             context: nil)
+                y += boxH + spacingAfter
+            }
+
+            func drawDivider(spacing: CGFloat = 12) {
+                ensureSpace(spacing * 2 + 1)
+                y += spacing * 0.5
+                UIColor.separator.setFill()
+                UIRectFill(CGRect(x: margin, y: y, width: contentW, height: 0.6))
+                y += spacing
+            }
+
+            func drawBlocks(_ blocks: [ContentBlock], indent: CGFloat = 0) {
+                for b in blocks {
+                    switch b.kind {
+                    case .paragraph, .listItem, .taskItem:
+                        drawText(b.text, font: .systemFont(ofSize: 12.5), indent: indent)
+                    case .heading(let lvl):
+                        drawText(b.text, font: .boldSystemFont(ofSize: lvl <= 2 ? 15.5 : 14),
+                                 indent: indent, spacingAfter: 6)
+                    case .code, .ansiCode, .table:
+                        drawText(b.text, font: .monospacedSystemFont(ofSize: 10.5, weight: .regular),
+                                 color: .label, indent: indent, spacingAfter: 8,
+                                 background: UIColor.secondarySystemBackground)
+                    case .quote:
+                        drawText(b.text, font: .systemFont(ofSize: 12), color: .secondaryLabel,
+                                 indent: indent, spacingAfter: 8, leftBar: .systemOrange)
+                    case .callout(let type):
+                        drawText("[\(type)] \(b.text)", font: .systemFont(ofSize: 12),
+                                 indent: indent, spacingAfter: 8,
+                                 background: UIColor.systemOrange.withAlphaComponent(0.08),
+                                 leftBar: .systemOrange)
+                    case .details(let title):
+                        drawText("\(title)\n\(b.text)", font: .systemFont(ofSize: 12),
+                                 color: .secondaryLabel, indent: indent, spacingAfter: 8,
+                                 background: UIColor.secondarySystemBackground)
+                    case .tabs(let tabs):
+                        for tab in tabs {
+                            drawText("【\(tab.title)】", font: .boldSystemFont(ofSize: 12),
+                                     indent: indent, spacingAfter: 4)
+                            drawBlocks(tab.blocks, indent: indent + 8)
+                        }
+                    case .divider:
+                        drawDivider(spacing: 8)
+                    case .image:
+                        guard let rawU = b.imageURL, let img = images[absolute(rawU)] else { continue }
+                        let maxImgW = min(contentW - indent, b.sticker ? 65 : contentW - indent)
+                        let maxImgH: CGFloat = b.sticker ? 65 : 340
+                        let ratio = min(maxImgW / max(img.size.width, 1),
+                                        maxImgH / max(img.size.height, 1), 1)
+                        let drawW = max(24, img.size.width * ratio)
+                        let drawH = max(24, img.size.height * ratio)
+                        ensureSpace(drawH + 10)
+                        img.draw(in: CGRect(x: margin + indent, y: y, width: drawW, height: drawH))
+                        y += drawH + 10
+                    }
+                }
+            }
+
+            // 开始绘制第 1 页：标题 + 作者信息 + 链接 + 正文
+            beginNewPage()
+            drawText(detail.title, font: .boldSystemFont(ofSize: 19), spacingAfter: 6)
+            drawText("作者：\(detail.author)   时间：\(detail.timeText)   原帖：\(NSConfig.base)/post-\(detail.id)-1",
+                     font: .systemFont(ofSize: 10.5), color: .secondaryLabel, spacingAfter: 10)
+            drawDivider(spacing: 10)
+            drawBlocks(detail.blocks)
+
+            // 绘制已加载的评论
+            if !comments.isEmpty {
+                drawDivider(spacing: 14)
+                drawText("回复（已导出 \(comments.count) / 共 \(detail.totalComments) 条）",
+                         font: .boldSystemFont(ofSize: 14), color: .secondaryLabel, spacingAfter: 12)
+                for c in comments {
+                    ensureSpace(44)
+                    drawText("#\(c.floor)  \(c.author)\(c.isOP ? " [楼主]" : "")  ·  \(c.timeText)",
+                             font: .boldSystemFont(ofSize: 11.5), color: .secondaryLabel, spacingAfter: 4)
+                    drawBlocks(c.blocks, indent: 8)
+                    drawDivider(spacing: 8)
+                }
+            }
+
+            drawFooter(pageNumber)
+        }
+
+        // 3. 写入临时文件供 ShareSheet 导出/保存
+        let safeTitle = detail.title
+            .replacingOccurrences(of: "[/:*?\"<>|\\n\\r]", with: "_", options: .regularExpression)
+            .prefix(36)
+        let fileName = "NodeSeek-\(detail.id)-\(safeTitle.isEmpty ? "post" : String(safeTitle)).pdf"
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        try data.write(to: outURL, options: .atomic)
+        return outURL
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import SafariServices
+import Photos
 
 // MARK: - Liquid glass background (iOS 26 UIGlassEffect, fallback frosted)
 //
@@ -246,6 +247,7 @@ struct RemoteImageView: View {
     @State private var failed = false
     @State private var loadedURL = ""
     @State private var retryTick = 0
+    @State private var showPreview = false
     @State private var containerWidth: CGFloat = 0
     var body: some View {
         Group {
@@ -261,6 +263,8 @@ struct RemoteImageView: View {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(width: size.width, height: size.height)
                         .clipShape(RoundedRectangle(cornerRadius: corner))
+                        .contentShape(Rectangle())
+                        .onTapGesture { showPreview = true }
                         .frame(maxWidth: .infinity,
                                alignment: sticker || size.width < geo.size.width ? .leading : .center)
                 }
@@ -287,6 +291,12 @@ struct RemoteImageView: View {
             }
         )
         .task(id: "\(url)#\(retryTick)") { await load() }
+        .fullScreenCover(isPresented: $showPreview) {
+            ImageLightboxView(url: absoluteURL, initialImage: image)
+        }
+    }
+    private var absoluteURL: String {
+        url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
     }
     private func resolvedSize(for image: UIImage, maxWidth: CGFloat) -> CGSize {
         let imgW = max(image.size.width, 1)
@@ -1432,5 +1442,178 @@ enum ExternalLinkOpener {
             top = presented
         }
         return top
+    }
+}
+
+// MARK: - 全屏图片预览与下载（支持缩放、保存相册、系统分享）
+struct ImageLightboxView: View {
+    let url: String
+    let initialImage: UIImage?
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var saving = false
+    @State private var toast: String?
+    @State private var showShare = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+                .onTapGesture { dismiss() }
+
+            if let img = image ?? initialImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = min(max(lastScale * value, 1), 4)
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                                if scale <= 1.02 {
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                        scale = 1; lastScale = 1
+                                        offset = .zero; lastOffset = .zero
+                                    }
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture()
+                            .onChanged { value in
+                                guard scale > 1.02 else { return }
+                                offset = CGSize(
+                                    width: lastOffset.width + value.translation.width,
+                                    height: lastOffset.height + value.translation.height
+                                )
+                            }
+                            .onEnded { _ in
+                                lastOffset = offset
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            if scale > 1.2 {
+                                scale = 1; lastScale = 1
+                                offset = .zero; lastOffset = .zero
+                            } else {
+                                scale = 2.5; lastScale = 2.5
+                            }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        if scale <= 1.02 { dismiss() }
+                    }
+            } else {
+                ProgressView().tint(.white)
+            }
+
+            // 顶部关闭 + 底部保存/分享操作栏
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(.black.opacity(0.55), in: Circle())
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+
+                Spacer()
+
+                HStack(spacing: 14) {
+                    Button {
+                        Task { await saveToPhotos() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if saving {
+                                ProgressView().tint(.white).controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.down.to.line")
+                            }
+                            Text(saving ? "保存中…" : "保存图片")
+                        }
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 0.5))
+                    }
+                    .disabled(saving || (image ?? initialImage) == nil)
+
+                    Button {
+                        showShare = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(.white)
+                            .frame(width: 40, height: 40)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.5))
+                    }
+                    .disabled((image ?? initialImage) == nil)
+                }
+                .padding(.bottom, 28)
+            }
+
+            if let toast {
+                Text(toast)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.black.opacity(0.78), in: Capsule())
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: toast)
+        .sheet(isPresented: $showShare) {
+            if let img = image ?? initialImage {
+                ShareSheet(items: [img])
+            }
+        }
+        .task {
+            // 预览时拉取更高清大图（4096px 上限），首帧先用 initialImage 过渡不闪烁
+            if let hiRes = await ImageLoader.shared.image(url: url, maxPixel: 4096) {
+                image = hiRes
+            }
+        }
+    }
+
+    private func saveToPhotos() async {
+        guard let img = image ?? initialImage else { return }
+        saving = true
+        defer { saving = false }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            showToast("无相册写入权限，请在系统设置中开启")
+            return
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: img)
+            }
+            showToast("已保存到相册")
+        } catch {
+            showToast("保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func showToast(_ msg: String) {
+        toast = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toast == msg { toast = nil }
+        }
     }
 }

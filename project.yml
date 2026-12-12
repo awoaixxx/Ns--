@@ -31,6 +31,7 @@ targets:
         UIBackgroundModes:
           - fetch
         NSPhotoLibraryUsageDescription: 选择图片上传到帖子
+        NSPhotoLibraryAddUsageDescription: 保存帖子中的图片到相册
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.nodeseekswift
