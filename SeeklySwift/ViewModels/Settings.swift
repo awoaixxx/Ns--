@@ -54,9 +54,13 @@ final class AppSettings: ObservableObject {
     }
     var effectiveLanguage: String {
         if language != "system" { return language }
-        let pref = Locale.preferredLanguages.first ?? "zh-Hans"
-        if pref.hasPrefix("zh-Hant") || pref.contains("TW") || pref.contains("HK") { return "zh-Hant" }
+        let pref = (Locale.preferredLanguages.first ?? "zh-Hans").lowercased()
+        // 先判语言再判地区：en-HK / en-TW 是英文，不误判繁体。
         if pref.hasPrefix("en") { return "en" }
+        if pref.hasPrefix("zh-hant") || pref.hasPrefix("zh-tw")
+            || pref.hasPrefix("zh-hk") || pref.hasPrefix("zh-mo") {
+            return "zh-Hant"
+        }
         return "zh-Hans"
     }
     /// Main UI strings only (tab bar, settings, common actions). Post content stays as-is.
@@ -90,6 +94,9 @@ final class LocalStore: ObservableObject {
     static let shared = LocalStore()
     @Published var history: [PostSummary] = []
     @Published var readIDs: Set<Int> = []
+    /// 已读顺序（旧→新），readIDs 只保留最近 2000 条防无上限增长。
+    private var readOrder: [Int] = []
+    private static let readLimit = 2000
     @Published var searchKeywords: [String] = []
     @Published var stickers: [String] = ["😀","😂","🥲","👍","🍗","🔥","🎉","🤔","😅","🙏","💯","🐔"]
 
@@ -97,7 +104,13 @@ final class LocalStore: ObservableObject {
         let d = UserDefaults.standard
         if let data = d.data(forKey: "local.history"),
            let v = try? JSONDecoder().decode([PostSummary].self, from: data) { history = v }
-        readIDs = Set(d.array(forKey: "local.read") as? [Int] ?? [])
+        let storedRead = d.array(forKey: "local.read") as? [Int] ?? []
+        var seenRead = Set<Int>()
+        readOrder = storedRead.filter { seenRead.insert($0).inserted }
+        if readOrder.count > Self.readLimit {
+            readOrder = Array(readOrder.suffix(Self.readLimit))
+        }
+        readIDs = Set(readOrder)
         searchKeywords = d.stringArray(forKey: "local.searchKw") ?? []
         if let s = d.stringArray(forKey: "local.stickers"), !s.isEmpty { stickers = s }
     }
@@ -105,10 +118,15 @@ final class LocalStore: ObservableObject {
         history.removeAll { $0.id == p.id }
         history.insert(p, at: 0)
         if history.count > 200 { history = Array(history.prefix(200)) }
-        readIDs.insert(p.id)
+        readOrder.removeAll { $0 == p.id }
+        readOrder.append(p.id)
+        if readOrder.count > Self.readLimit {
+            readOrder = Array(readOrder.suffix(Self.readLimit))
+        }
+        readIDs = Set(readOrder)
         let d = UserDefaults.standard
         if let data = try? JSONEncoder().encode(history) { d.set(data, forKey: "local.history") }
-        d.set(Array(readIDs), forKey: "local.read")
+        d.set(readOrder, forKey: "local.read")
     }
     func clearHistory() {
         history = []; UserDefaults.standard.removeObject(forKey: "local.history")
@@ -135,28 +153,46 @@ enum NotifyService {
         req.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
         try? BGTaskScheduler.shared.submit(req)
     }
+    /// BGAppRefreshTask.setTaskCompleted 只能调一次：完成标志
+    /// 保证正常结束与 expirationHandler 竞态时只完成一次。
+    private final class CompletionGuard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var completed = false
+        private let task: BGAppRefreshTask
+        init(_ task: BGAppRefreshTask) { self.task = task }
+        func complete(success: Bool) {
+            lock.lock()
+            let first = !completed
+            completed = true
+            lock.unlock()
+            if first { task.setTaskCompleted(success: success) }
+        }
+    }
     static func handleBackground(_ task: BGAppRefreshTask) {
         scheduleBackground()
-        let work = Task { await check(); task.setTaskCompleted(success: true) }
-        task.expirationHandler = { work.cancel(); task.setTaskCompleted(success: false) }
+        let completion = CompletionGuard(task)
+        let work = Task { await check(); completion.complete(success: true) }
+        task.expirationHandler = { work.cancel(); completion.complete(success: false) }
     }
     @MainActor static func check() async {
         let s = AppSettings.shared
-        guard (s.notifyKeyword || s.notifyInbox), !s.inDND else { return }
+        guard !Task.isCancelled, (s.notifyKeyword || s.notifyInbox), !s.inDND else { return }
         if s.notifyInbox {
             let n = await MessageRepository().unreadCount()
             let last = UserDefaults.standard.integer(forKey: "notify.lastUnread")
             if n > last { push(title: "NodeSeek", body: "你有 \(n) 条未读消息") }
             UserDefaults.standard.set(n, forKey: "notify.lastUnread")
         }
-        if s.notifyKeyword {
+        if s.notifyKeyword, !Task.isCancelled {
             let kws = s.keywordsText.split(whereSeparator: { ",， ".contains($0) }).map(String.init).filter { !$0.isEmpty }
             guard !kws.isEmpty, let posts = try? await PostRepository().list(category: .all, sort: .newPost, page: 1) else { return }
             var seen = Set(UserDefaults.standard.array(forKey: "notify.seenPosts") as? [Int] ?? [])
             for p in posts where kws.contains(where: { p.title.lowercased().contains($0.lowercased()) }) && !seen.contains(p.id) {
                 push(title: "关键词命中", body: p.title); seen.insert(p.id)
             }
-            UserDefaults.standard.set(Array(seen.suffix(500)), forKey: "notify.seenPosts")
+            // Set 无序，suffix 会随机丢条目导致重复推送；
+            // 按 id 排序保留最大的 500 个（新帖 id 更大）。
+            UserDefaults.standard.set(Array(seen.sorted().suffix(500)), forKey: "notify.seenPosts")
         }
     }
     static func push(title: String, body: String) {

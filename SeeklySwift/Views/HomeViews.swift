@@ -13,21 +13,54 @@ final class HomeViewModel: ObservableObject {
     private var page = 1
     private var ended = false
     private let repo = PostRepository()
+    /// 在途加载任务与代次号：reset（切分类/排序/刷新）先取消旧任务，
+    /// 回写前校验 token，旧请求晚到也不能覆盖新分类列表。
+    private var loadTask: Task<Bool, Never>?
+    private var loadToken = 0
 
-    func load(reset: Bool = true) async {
-        if loading && !reset { return }
+    @discardableResult
+    func load(reset: Bool = true, targetPage: Int? = nil) async -> Bool {
+        if reset {
+            loadTask?.cancel()
+        } else if loading {
+            return false
+        }
+        loadToken += 1
+        let token = loadToken
         if reset { page = 1; ended = false }
-        loading = true; defer { loading = false }
-        do {
-            let result = try await repo.homeList(category: category, sort: sort, page: page)
-            let list = result.posts
-            if reset { posts = list; pinned = result.pinned } else {
-                let ids = Set(posts.map { $0.id })
-                posts += list.filter { !ids.contains($0.id) }
+        let requestPage = reset ? 1 : (targetPage ?? page)
+        let requestCategory = category
+        let requestSort = sort
+        loading = true
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            do {
+                let result = try await self.repo.homeList(
+                    category: requestCategory, sort: requestSort, page: requestPage)
+                guard token == self.loadToken, !Task.isCancelled else { return false }
+                let list = result.posts
+                if reset {
+                    self.posts = list
+                    self.pinned = result.pinned
+                } else {
+                    let ids = Set(self.posts.map { $0.id })
+                    self.posts += list.filter { !ids.contains($0.id) }
+                }
+                if list.isEmpty { self.ended = true }
+                self.error = nil
+                self.loading = false
+                return true
+            } catch {
+                guard token == self.loadToken, !Task.isCancelled else { return false }
+                self.error = error.localizedDescription
+                self.loading = false
+                return false
             }
-            if list.isEmpty { ended = true }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        }
+        loadTask = task
+        let ok = await task.value
+        if token == loadToken { loadTask = nil }
+        return ok
     }
     /// 下拉刷新/刷新按钮共用：回到第一页重新请求当前分类，
     /// 列表与置顶轮播一起更新；防连点，失败保留旧列表。
@@ -39,8 +72,11 @@ final class HomeViewModel: ObservableObject {
     }
     func loadMoreIfNeeded(current: PostSummary) async {
         guard !ended, !loading, let idx = posts.firstIndex(of: current), idx >= posts.count - 5 else { return }
-        page += 1
-        await load(reset: false)
+        // 先算目标页、成功后才推进 page：失败不跳页，下次触底重试同一页。
+        let nextPage = page + 1
+        if await load(reset: false, targetPage: nextPage) {
+            page = nextPage
+        }
     }
 }
 
@@ -245,6 +281,9 @@ private struct PinnedPostCarousel: View {
     @State private var lastInteractionAt = Date.distantPast
     @State private var isProgrammaticJump = false
     @State private var recenterTask: Task<Void, Never>?
+    /// 已回中过的置顶 ID 集合：LazyVStack 滑回 onAppear 时 ID 没变
+    /// 就不强制重置回第 0 条，只有首次出现 / ID 变化才回中。
+    @State private var centeredPostIDs: [Int] = []
 
     private let autoPlayInterval: TimeInterval = 4.0
 
@@ -295,15 +334,20 @@ private struct PinnedPostCarousel: View {
         }
         .onAppear {
             isVisible = true
-            resetToMiddle()
+            let ids = posts.map(\.id)
+            if centeredPostIDs != ids {
+                centeredPostIDs = ids
+                resetToMiddle()
+            }
             prefetchAvatars()
         }
         .onDisappear {
             isVisible = false
             recenterTask?.cancel()
         }
-        .onChange(of: posts.map(\.id)) { _, _ in
+        .onChange(of: posts.map(\.id)) { _, newIDs in
             recenterTask?.cancel()
+            centeredPostIDs = newIDs
             resetToMiddle()
             prefetchAvatars()
         }
@@ -325,16 +369,15 @@ private struct PinnedPostCarousel: View {
                 jumpWithoutAnimation(to: targetSlot)
             }
         }
-        .task(id: posts.map(\.id)) {
-            guard count > 1 else { return }
+        // 任务只在可自动轮播时存在：滚离顶部/拖圆点/切后台/不可见
+        // 时直接结束，不再每 500ms 后台唤醒轮询。
+        .task(id: shouldAutoPlay) {
+            guard shouldAutoPlay else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled,
-                      isVisible,
-                      autoPlayAllowed,
-                      !isScrubbingDots,
-                      scenePhase == .active,
-                      count > 1,
+                      shouldAutoPlay,
+                      currentSlot < totalSlots,
                       Date().timeIntervalSince(lastInteractionAt) >= autoPlayInterval
                 else { continue }
 
@@ -351,6 +394,11 @@ private struct PinnedPostCarousel: View {
                 }
             }
         }
+    }
+
+    private var shouldAutoPlay: Bool {
+        count > 1 && isVisible && autoPlayAllowed
+            && !isScrubbingDots && scenePhase == .active
     }
 
     /// 帖子下方可点击、可左右滑动切换的圆点指示器
@@ -407,8 +455,15 @@ private struct PinnedPostCarousel: View {
 
     private func selectPage(_ targetIndex: Int, haptic: Bool) {
         guard count > 1, targetIndex >= 0, targetIndex < count else { return }
-        recenterTask?.cancel()
         let targetSlot = middleStart + targetIndex
+        // 已在目标槽位：不设 isProgrammaticJump（否则 onChange 不触发、
+        // 标志卡死，后续手动滑动被误判为程序跳转）。
+        guard targetSlot != currentSlot else {
+            isProgrammaticJump = false
+            lastInteractionAt = Date()
+            return
+        }
+        recenterTask?.cancel()
         isProgrammaticJump = true
         lastInteractionAt = Date()
         withAnimation(.easeInOut(duration: 0.28)) {
@@ -426,6 +481,10 @@ private struct PinnedPostCarousel: View {
     }
 
     private func jumpWithoutAnimation(to slot: Int) {
+        guard slot != currentSlot else {
+            isProgrammaticJump = false
+            return
+        }
         isProgrammaticJump = true
         var tx = Transaction()
         tx.disablesAnimations = true

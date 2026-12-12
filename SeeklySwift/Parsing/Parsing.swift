@@ -532,6 +532,15 @@ enum HTMLParse {
         return out
     }
 
+    /// 受限帖提示文案：.restricted-post 存在且无主楼内容时用。
+    /// parseDetail 非 throwing（调用方把 nil 映射为通用解析失败），
+    /// 故以正文提示块呈现明确原因，不改签名（P1-10）。
+    static func restrictedPostMessage(in doc: Document) -> String? {
+        guard let el = sel(doc, ".restricted-post").first else { return nil }
+        let t = text(el)
+        return t.isEmpty ? "该帖子为受限帖，当前账号无权查看（可能需要更高等级或重新登录）" : t
+    }
+
     // MARK: Post detail
     static func parseDetail(_ html: String, postID: Int, page: Int) -> PostDetail? {
         guard let doc = try? SwiftSoup.parse(html) else { return nil }
@@ -557,10 +566,30 @@ enum HTMLParse {
         }
 
         // 主楼：.nsk-post > .content-item（不在 ul.comments 内）；评论：.comments > .content-item
+        // 第 2 页起无主楼：绝不能兜底 #nsk-body-left .content-item，
+        // 那会选中 ul.comments 首条评论当主楼、覆盖楼主数据（P0-1）。
         let bodyItem = sel(doc, ".nsk-post .content-item").first {
             !(((try? $0.parent()?.className()) ?? "").contains("comments"))
-        } ?? sel(doc, "#nsk-body-left .content-item").first
+        }
         let commentItems = sel(doc, ".comments > .content-item")
+
+        // 受限帖：无主楼节点时直接返回带明确提示的详情，
+        // 而不是空详情/通用解析失败（P1-10）。
+        if bodyItem == nil, let restricted = restrictedPostMessage(in: doc) {
+            let op = postData?["op"] as? [String: Any]
+            var d = PostDetail(
+                id: postID, title: title,
+                author: cfgStr(op, ["name", "member_name", "memberName", "username"]) ?? "",
+                authorUID: cfgInt(op, ["uid", "member_id", "memberID", "id"]),
+                avatarURL: nil,
+                level: cfgInt(op, ["rank", "level", "member_rank"]),
+                timeText: "",
+                blocks: [ContentBlock(kind: .paragraph, text: restricted)],
+                comments: [], totalComments: 0, page: page, totalPages: page)
+            d.requiredLevel = cfgInt(postData, ["rank"])
+            d.categorySlug = cfgStr(postData, ["category"])
+            return d
+        }
 
         // 反应菜单项匹配（对照 NS Connect AutomationScripts 的
         // pick*Element：.menu-item 按 title 点赞/加鸡腿/反对/收藏，
@@ -1090,8 +1119,14 @@ enum HTMLParse {
         // canonical / og:url 指向 /space/{uid}
         for css in ["link[rel=canonical]", "meta[property=og:url]"] {
             for el in sel(doc, css) {
-                let v = (try? el.attr("href")) ?? (try? el.attr("content")) ?? ""
-                if let uid = uid(from: v) { return uid }
+                // SwiftSoup attr() 缺失时返回 "" 而非抛错，旧写法
+                // href ?? content 永远走不到 content（og:url 死代码）。
+                let href = ((try? el.attr("href")) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let content = ((try? el.attr("content")) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let v = !href.isEmpty ? href : content
+                if !v.isEmpty, let uid = uid(from: v) { return uid }
             }
         }
         // 页面里文字正好是该用户名的 /space/{uid} 链接

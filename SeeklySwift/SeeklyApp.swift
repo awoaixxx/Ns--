@@ -30,6 +30,13 @@ struct RootView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var tab: Tab = .home
+    /// Visited tabs stay alive (lazy keep-alive) so switching tabs
+    /// no longer destroys the view tree / scroll position; tabs are
+    /// only created on first visit, not all loaded at launch.
+    @State private var visited: Set<Tab> = [.home]
+    /// Pushed-page count per tab, saved/restored on switch so the
+    /// bottom bar state matches the tab being shown.
+    @State private var depthByTab: [Tab: Int] = [:]
     // Shared instance so hidesBottomBar() on pushed pages (other files)
     // drives the same controller this root view renders from.
     @StateObject private var chrome = ScrollChromeController.shared
@@ -39,17 +46,17 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Group {
-                switch tab {
-                case .home: HomeView(chrome: chrome)
-                case .history: HistoryView(chrome: chrome)
-                case .search: SearchView(chrome: chrome)
-                case .messages: MessagesView(chrome: chrome)
-                case .profile: ProfileView()
-                }
+            // Lazy keep-alive: visited tabs remain in the hierarchy
+            // (scroll position / navigation stack preserved), only
+            // the active one is visible and hit-testable.
+            ZStack {
+                if visited.contains(.home) { tabPage(.home) { HomeView(chrome: chrome) } }
+                if visited.contains(.history) { tabPage(.history) { HistoryView(chrome: chrome) } }
+                if visited.contains(.search) { tabPage(.search) { SearchView(chrome: chrome) } }
+                if visited.contains(.messages) { tabPage(.messages) { MessagesView(chrome: chrome) } }
+                if visited.contains(.profile) { tabPage(.profile) { ProfileView() } }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(SwipeBackEnabler())
 
             // Bottom bar only on the five tab root pages: any pushed
             // page (hidesBottomBar) removes it with a fade/slide, and
@@ -98,10 +105,27 @@ struct RootView: View {
         .onChange(of: session.currentUser?.uid) { _, _ in
             Task { await autoCheckIn() }
         }
-        .onChange(of: tab) { _, _ in
+        .onChange(of: tab) { old, new in
+            visited.insert(new)
+            depthByTab[old] = chrome.pushedDepth
             chrome.reset()
+            chrome.setPushedDepth(depthByTab[new] ?? 0)
             Task { unread = await MessageRepository().unreadCount() }
         }
+        .onChange(of: chrome.pushedDepth) { _, depth in
+            depthByTab[tab] = depth
+        }
+    }
+
+    @ViewBuilder
+    private func tabPage<Content: View>(_ t: Tab,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(tab == t ? 1 : 0)
+            .allowsHitTesting(tab == t)
+            .accessibilityHidden(tab != t)
+            .zIndex(tab == t ? 1 : 0)
     }
 
     private func autoCheckIn() async {
@@ -163,6 +187,7 @@ struct RootView: View {
                 // Tapping the shrunk bar is the manual expand.
                 chrome.expandBottomBar()
             } else {
+                visited.insert(t)
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
             }
         } label: {

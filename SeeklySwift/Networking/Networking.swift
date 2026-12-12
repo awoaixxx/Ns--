@@ -109,11 +109,16 @@ final class SessionStore: ObservableObject {
     @Published var currentID: String = "main"
     @Published var currentUser: NSUser?
     @Published var sessionExpired = false
+    private var persistTask: Task<Void, Never>?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     var isLoggedIn: Bool {
         currentCookies.contains { NSCookieClass.isAccountSession($0) }
     }
-    var currentCookies: [CookieRecord] { accounts.first { $0.id == currentID }?.cookies ?? [] }
+    var currentCookies: [CookieRecord] {
+        (accounts.first { $0.id == currentID }?.cookies ?? [])
+            .filter { NSCookieClass.isAccountSession($0) }
+    }
     var cookieHeader: String { currentCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ") }
 
     init() {
@@ -121,12 +126,46 @@ final class SessionStore: ObservableObject {
         currentID = UserDefaults.standard.string(forKey: "ns.currentAccount") ?? (accounts.first?.id ?? "main")
         if let d = UserDefaults.standard.data(forKey: "ns.currentUser"),
            let u = try? JSONDecoder().decode(NSUser.self, from: d) { currentUser = u }
+        // 旧快照可能存了 cf_clearance/sortBy 等非会话 Cookie，
+        // 启动时剔除，避免旧过盾 Cookie 覆盖最新状态（P0-7）。
+        var pruned = false
+        for i in accounts.indices {
+            let kept = accounts[i].cookies.filter { NSCookieClass.isAccountSession($0) }
+            if kept.count != accounts[i].cookies.count { accounts[i].cookies = kept; pruned = true }
+        }
+        if pruned { persist() }
         applyToHTTPCookieStorage()
+        // 去抖的 Keychain 写入在进后台/失活时立即落盘，不丢登录 Cookie。
+        for name in [UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willResignActiveNotification] {
+            lifecycleObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.flushPersist() }
+            })
+        }
     }
 
     private func persist() {
+        persistTask?.cancel(); persistTask = nil
         if let d = try? JSONEncoder().encode(accounts) { Keychain.save(d, key: "ns.accounts") }
         UserDefaults.standard.set(currentID, forKey: "ns.currentAccount")
+    }
+
+    /// 仅过期时间等元数据刷新时去抖写 Keychain（600ms 合并），
+    /// 避免 Set-Cookie 高频响应在主线程同步写（P2）。
+    /// 新账号/会话 Cookie 值变化走 persist() 立即落盘，不经此路。
+    private func persistDebounced() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            self?.persist()
+        }
+    }
+
+    func flushPersist() {
+        guard persistTask != nil else { return }
+        persist()
     }
 
     func applyToHTTPCookieStorage() {
@@ -138,13 +177,34 @@ final class SessionStore: ObservableObject {
     }
 
     /// Merge-save: new cookies replace same name+domain, others kept (never wipe session).
+    /// 只存账号会话 Cookie：cf_clearance/sortBy 等不进快照，
+    /// 否则旧过盾 Cookie 会在切号时覆盖最新状态（P0-7）；
+    /// sortBy 等偏好 Cookie 也不再触发 Keychain 同步写（P2）。
     func mergeCookies(_ incoming: [HTTPCookie], accountID: String? = nil, name: String? = nil, uid: Int? = nil) {
         let id = accountID ?? currentID
-        var merged = accounts.first { $0.id == id }?.cookies ?? []
-        for c in incoming where NSConfig.isNodeSeekDomain(c.domain) {
+        let existing = accounts.first { $0.id == id }
+        var merged = (existing?.cookies ?? []).filter { NSCookieClass.isAccountSession($0) }
+        let before = merged
+        for c in incoming where NSCookieClass.isAccountSession(c) {
             merged.removeAll { $0.name == c.name && $0.domain == c.domain && $0.path == c.path }
             merged.append(CookieRecord(c))
         }
+        // 游客响应只有 sortBy/cf 等非会话 Cookie 时不建空账号快照。
+        if existing == nil, merged.isEmpty, name == nil, uid == nil { return }
+        let nameChanged = name != nil && name != existing?.name
+        let uidChanged = uid != nil && uid != existing?.uid
+        // 无会话 Cookie 变化（如只有 sortBy 的响应）直接返回，
+        // 不写 Keychain、不重刷 Cookie 存储。
+        if existing != nil, merged == before, !nameChanged, !uidChanged, currentID == id {
+            return
+        }
+        // 会话 Cookie 值变化/新账号 = 登录态落盘，必须立即写；
+        // 仅 expires 等元数据刷新可去抖。
+        let valueChanged = existing == nil
+            || Dictionary(before.map { ("\($0.name)|\($0.domain)|\($0.path)", $0.value) },
+                          uniquingKeysWith: { a, _ in a })
+               != Dictionary(merged.map { ("\($0.name)|\($0.domain)|\($0.path)", $0.value) },
+                             uniquingKeysWith: { a, _ in a })
         if let i = accounts.firstIndex(where: { $0.id == id }) {
             accounts[i].cookies = merged
             if let name { accounts[i].name = name }
@@ -153,24 +213,40 @@ final class SessionStore: ObservableObject {
             accounts.append(AccountSnapshot(id: id, name: name ?? "账号", uid: uid, cookies: merged))
         }
         currentID = id
-        persist(); applyToHTTPCookieStorage()
+        if valueChanged || nameChanged || uidChanged { persist() } else { persistDebounced() }
+        applyToHTTPCookieStorage()
     }
 
     func switchAccount(_ id: String) {
         currentID = id; currentUser = nil; sessionExpired = false
+        // 同步清旧账号的 currentUser 缓存，防切号后串号显示（P0-7）。
+        UserDefaults.standard.removeObject(forKey: "ns.currentUser")
         persist(); applyToHTTPCookieStorage()
         Task { await WebCookieSync.pushToWebView(currentCookies) }
     }
 
     func removeAccount(_ id: String) {
+        let wasCurrent = currentID == id
         accounts.removeAll { $0.id == id }
-        if currentID == id { currentID = accounts.first?.id ?? "main"; currentUser = nil }
+        if wasCurrent {
+            currentID = accounts.first?.id ?? "main"; currentUser = nil
+            UserDefaults.standard.removeObject(forKey: "ns.currentUser")
+        }
         persist(); applyToHTTPCookieStorage()
+        if wasCurrent {
+            // WebView 同步到新当前账号（无账号时为空），不留被删账号会话。
+            let cookies = currentCookies
+            Task { await WebCookieSync.pushToWebView(cookies) }
+        }
     }
 
     func setCurrentUser(_ u: NSUser?) {
         currentUser = u
         if let u, let d = try? JSONEncoder().encode(u) { UserDefaults.standard.set(d, forKey: "ns.currentUser") }
+        if u == nil {
+            UserDefaults.standard.removeObject(forKey: "ns.currentUser")
+            Task { await WebCookieSync.pushToWebView([]) }
+        }
         if let u, let i = accounts.firstIndex(where: { $0.id == currentID }) {
             // 占位名（用户{uid}/邮箱）不覆盖账号快照里的真实用户名
             if !isPlaceholderName(u.name) { accounts[i].name = u.name }
@@ -184,7 +260,9 @@ enum WebCookieSync {
         // 同 applyToHTTPCookieStorage：只换账号会话 Cookie，保留 WebView 里的过盾 Cookie。
         let store = WKWebsiteDataStore.default().httpCookieStore
         for c in await store.allCookies() where NSCookieClass.isAccountSession(c) { await store.deleteCookie(c) }
-        for r in records { if let c = r.cookie { await store.setCookie(c) } }
+        for r in records where NSCookieClass.isAccountSession(r) {
+            if let c = r.cookie { await store.setCookie(c) }
+        }
     }
     @MainActor static func pullFromWebView() async -> [HTTPCookie] {
         await WKWebsiteDataStore.default().httpCookieStore.allCookies().filter { NSConfig.isNodeSeekDomain($0.domain) }
@@ -248,7 +326,9 @@ final class HTTPClient {
     /// 本身就是 uid 来源（旧实现只拿 HTML、丢掉跳转目标，
     /// 中文名解析不到 uid 导致主页加载失败）。
     func getHTMLResolved(_ path: String) async throws -> (html: String, finalURL: URL?) {
-        let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path)!
+        guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
+            throw NSErr.msg("非法地址")
+        }
         let req = await makeRequest(url, method: "GET", body: nil, json: false, extra: [:])
         do {
             let (data, resp) = try await session.data(for: req)
@@ -256,34 +336,57 @@ final class HTTPClient {
             let html = String(decoding: data, as: UTF8.self)
             await syncResponseCookies(resp)
             if Self.isCloudflare(html, status: status) || status == 403 || status == 503 {
-                return (try await WebFallback.shared.fetchHTML(url: url), resp.url)
+                let r = try await WebFallback.shared.fetchHTMLResolved(url: url)
+                return (r.html, r.finalURL ?? resp.url)
             }
             if status >= 400 { throw NSErr.http(status, html) }
             return (html, resp.url)
-        } catch let e as NSErr { throw e }
-        catch { return (try await WebFallback.shared.fetchHTML(url: url), nil) }
+        } catch {
+            // 取消直接抛，不反拉 WebView（P0-6）。
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw error }
+            if error is NSErr { throw error }
+            let r = try await WebFallback.shared.fetchHTMLResolved(url: url)
+            return (r.html, r.finalURL)
+        }
     }
 
     func requestJSON(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                      extra: [String: String] = [:]) async throws -> Any {
-        let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path)!
-        let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
+            throw NSErr.msg("非法地址")
+        }
+        let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) } // 与 DynamicSign 键序一致（P2）
         let req = await makeRequest(url, method: method, body: data, json: body != nil,
-                                    extra: extra.merging(["Accept": "application/json"]) { a, _ in a })
+                                    extra: extra.merging(["Accept": "application/json",
+                                                          "X-Requested-With": "XMLHttpRequest"]) { a, _ in a })
         let (respData, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         await syncResponseCookies(resp)
         let text = String(decoding: respData, as: UTF8.self)
         if Self.isCloudflare(text, status: status) { throw NSErr.cloudflare }
         if status == 401 { throw NSErr.notLoggedIn }
+        // 未登录时部分接口回 HTTP 500：只在响应文案明确指向
+        // 未登录时映射 .notLoggedIn，不把所有 500 都算登录过期（P1-10）。
+        func looksNotLoggedIn(_ s: String) -> Bool {
+            let low = s.lowercased()
+            return ["未登录", "请先登录", "请登录", "登录已过期", "登录过期",
+                    "not logged in", "need login", "unauthorized"].contains { low.contains($0) }
+        }
         guard let obj = try? JSONSerialization.jsonObject(with: respData) else {
-            if status >= 400 { throw NSErr.http(status, text) }
+            if status >= 400 {
+                if looksNotLoggedIn(text) { throw NSErr.notLoggedIn }
+                throw NSErr.http(status, text)
+            }
             throw NSErr.msg("接口返回非 JSON：\(String(text.prefix(160)))")
         }
-        if status >= 400 {
-            let m = (obj as? [String: Any]).flatMap { ($0["message"] as? String) ?? ($0["msg"] as? String) } ?? text
-            throw NSErr.http(status, m)
+        let message = (obj as? [String: Any]).flatMap {
+            ($0["message"] as? String) ?? ($0["msg"] as? String) ?? ($0["error"] as? String)
         }
+        if let message, looksNotLoggedIn(message),
+           status >= 400 || ((obj as? [String: Any])?["success"] as? Bool) == false {
+            throw NSErr.notLoggedIn
+        }
+        if status >= 400 { throw NSErr.http(status, message ?? text) }
         return obj
     }
 
@@ -300,31 +403,97 @@ final class HTTPClient {
 final class WebFallback: NSObject, WKNavigationDelegate {
     static let shared = WebFallback()
     private var webView: WKWebView?
-    private var continuation: CheckedContinuation<String, Error>?
+    private var continuation: CheckedContinuation<(html: String, finalURL: URL?), Error>?
+    /// 串行等待队列：前一个请求结束前排队，绝不覆盖 continuation（P0-6）。
+    private var waiters: [(id: UUID, url: URL, readySelector: String?,
+                           cont: CheckedContinuation<(html: String, finalURL: URL?), Error>)] = []
+    private var currentRequestID: UUID?
+    private var timeoutTask: Task<Void, Never>?
     private var targetURL: URL?
     /// JS 渲染页（如 /lucky 开奖结果）要等结果区出现再取 HTML，
     /// 只等 didFinish+1.5 秒会拿到 Loading 空壳。
     private var readySelector: String?
+    /// 代次号：超时/失败后旧 didFinish 任务不得误伤下一个排队请求。
+    private var generation = 0
+    private var finishing = false
 
     func fetchHTML(url: URL, readySelector: String? = nil) async throws -> String {
-        if continuation != nil { try await Task.sleep(nanoseconds: 800_000_000) }
-        return try await withCheckedThrowingContinuation { cont in
-            continuation = cont; targetURL = url; self.readySelector = readySelector
-            let cfg = WKWebViewConfiguration()
-            cfg.websiteDataStore = .default()
-            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
-            wv.customUserAgent = NSConfig.userAgent
-            wv.navigationDelegate = self
-            webView = wv
-            Task {
-                await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
-                wv.load(URLRequest(url: url))
+        try await fetchHTMLResolved(url: url, readySelector: readySelector).html
+    }
+
+    /// 同 fetchHTML，另回重定向后的 webView.url（P1-11）。
+    /// 旧签名保留，Repositories 等既有调用方不受影响。
+    func fetchHTMLResolved(url: URL, readySelector: String? = nil)
+        async throws -> (html: String, finalURL: URL?) {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else if continuation != nil {
+                    waiters.append((id, url, readySelector, cont))
+                } else {
+                    start(id: id, url: url, readySelector: readySelector, cont: cont)
+                }
             }
-            Task { // timeout
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
-                if let c = continuation { continuation = nil; c.resume(throwing: NSErr.cloudflare) }
-            }
+        } onCancel: {
+            Task { @MainActor in WebFallback.shared.cancelRequest(id) }
         }
+    }
+
+    private func cancelRequest(_ id: UUID) {
+        if let i = waiters.firstIndex(where: { $0.id == id }) {
+            waiters.remove(at: i).cont.resume(throwing: CancellationError())
+        } else if currentRequestID == id {
+            finishThrowing(CancellationError(), generation: generation)
+        }
+    }
+
+    private func start(id: UUID, url: URL, readySelector: String?,
+                       cont: CheckedContinuation<(html: String, finalURL: URL?), Error>) {
+        currentRequestID = id
+        generation += 1
+        let gen = generation
+        finishing = false
+        continuation = cont; targetURL = url; self.readySelector = readySelector
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        wv.customUserAgent = NSConfig.userAgent
+        wv.navigationDelegate = self
+        webView = wv
+        Task { @MainActor [weak self] in
+            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
+            guard let self, self.generation == gen, self.webView === wv else { return }
+            wv.load(URLRequest(url: url))
+        }
+        timeoutTask?.cancel()
+        timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            self.finishThrowing(NSErr.cloudflare, generation: gen)
+        }
+    }
+
+    /// 结束当前请求并启动队列中的下一个（串行）。
+    private func advance() {
+        timeoutTask?.cancel(); timeoutTask = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil; targetURL = nil; readySelector = nil
+        currentRequestID = nil
+        finishing = false
+        guard !waiters.isEmpty else { return }
+        let next = waiters.removeFirst()
+        start(id: next.id, url: next.url, readySelector: next.readySelector, cont: next.cont)
+    }
+
+    private func finishThrowing(_ error: Error, generation gen: Int) {
+        guard gen == generation, !finishing, let c = continuation else { return }
+        finishing = true
+        continuation = nil
+        c.resume(throwing: error)
+        advance()
     }
 
     // 照 NS Connect NodeSeekPageScripts.outerHTMLWithCapturedConfig：
@@ -344,60 +513,142 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     """
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        let gen = generation
         // Give CF JS a moment, then extract; retry once if still challenge page.
-        Task {
+        Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if let selector = readySelector {
+            guard let self, self.generation == gen, self.webView === webView,
+                  self.continuation != nil, !self.finishing else { return }
+            if let selector = self.readySelector {
                 // 轮询等 JS 把结果区渲染出来（最多约 10 秒），
                 // 出现 .not-revealed（未到开奖时间）也算就绪。
                 let probe = "!!document.querySelector('\(selector)') || !!document.querySelector('.not-revealed')"
                 for _ in 0..<20 {
                     if ((try? await webView.evaluateJavaScript(probe)) as? Bool) == true { break }
                     try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard self.generation == gen, self.webView === webView else { return }
                 }
             }
             let html = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
             if HTTPClient.isCloudflare(html, status: 403) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard self.generation == gen, self.webView === webView else { return }
                 let html2 = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
-                await finish(html2)
-            } else { await finish(html) }
+                await self.finish(html2, finalURL: webView.url, generation: gen)
+            } else { await self.finish(html, finalURL: webView.url, generation: gen) }
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if let c = continuation { continuation = nil; c.resume(throwing: error) }
+        guard webView === self.webView else { return }
+        finishThrowing(error, generation: generation)
     }
-    private func finish(_ html: String) async {
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        finishThrowing(error, generation: generation)
+    }
+    private func finish(_ html: String, finalURL: URL?, generation gen: Int) async {
+        guard gen == generation, !finishing, continuation != nil else { return }
+        finishing = true
+        timeoutTask?.cancel(); timeoutTask = nil
         let cookies = await WebCookieSync.pullFromWebView()
         if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }  // merge, never wipe
-        guard let c = continuation else { return }
+        guard gen == generation, let c = continuation else { return }
         continuation = nil
-        if html.isEmpty || HTTPClient.isCloudflare(html, status: 403) { c.resume(throwing: NSErr.cloudflare) }
-        else { c.resume(returning: html) }
+        if html.isEmpty || HTTPClient.isCloudflare(html, status: 403) {
+            c.resume(throwing: NSErr.cloudflare)
+        } else { c.resume(returning: (html, finalURL)) }
+        advance()
     }
 }
 
 // MARK: - Image loading: memory+disk cache, downsample, dedup, concurrency limit, retry, no cache on failure
 actor ImageLoader {
     static let shared = ImageLoader()
-    private var memory: [String: UIImage] = [:]
+    /// 内存缓存上限：最多 200 张 / 约 64MB（按像素字节数计 cost），
+    /// NSCache 在内存压力下也会自动淘汰（P2）。
+    private let memory: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 200
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
     private var inflight: [String: Task<UIImage?, Never>] = [:]
     private var running = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// 磁盘缓存上限约 200MB，超限删最旧文件到 80%（P2）。
+    private static let diskLimitBytes = 200 * 1024 * 1024
+    private var diskCleanupRunning = false
+    private var diskCleanupChecked = false
+    private var writesSinceCleanup = 0
+
+    private func cached(_ key: String) -> UIImage? { memory.object(forKey: key as NSString) }
+    private func store(_ img: UIImage, key: String) {
+        let cost = Int(img.size.width * img.scale * img.size.height * img.scale) * 4
+        memory.setObject(img, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    /// 异步清理磁盘缓存：首次加载时查一次，之后每写 20 个文件查一次。
+    /// 文件枚举/删除在 detached 任务做，不阻塞 actor 与主线程。
+    private func scheduleDiskCleanupIfNeeded(afterWrite: Bool = false) {
+        if afterWrite {
+            writesSinceCleanup += 1
+            guard writesSinceCleanup >= 20 else { return }
+        } else {
+            guard !diskCleanupChecked else { return }
+            diskCleanupChecked = true
+        }
+        guard !diskCleanupRunning else { return }
+        diskCleanupRunning = true
+        writesSinceCleanup = 0
+        let dir = diskDir
+        Task.detached(priority: .utility) {
+            Self.trimDisk(dir: dir)
+            await self.diskCleanupDone()
+        }
+    }
+    private func diskCleanupDone() { diskCleanupRunning = false }
+
+    private static func trimDisk(dir: URL) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]) else { return }
+        var entries: [(url: URL, size: Int, date: Date)] = []
+        var total = 0
+        for f in files {
+            let v = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = v?.fileSize ?? 0
+            total += size
+            entries.append((f, size, v?.contentModificationDate ?? .distantPast))
+        }
+        guard total > diskLimitBytes else { return }
+        let target = diskLimitBytes * 4 / 5
+        for e in entries.sorted(by: { $0.date < $1.date }) {
+            if total <= target { break }
+            if (try? fm.removeItem(at: e.url)) != nil { total -= e.size }
+        }
+    }
     private let diskDir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ns-images")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
 
+    /// 并发上限 6。release 把槽位直接转交队首 waiter（不先减后加），
+    /// waiter 醒来不再 running += 1，避免 actor 重入时新请求抢先
+    /// 占槽、waiter 又叠加计数突破上限（P2）。
     private func acquire() async {
         if running < 6 { running += 1; return }
         await withCheckedContinuation { waiters.append($0) }
-        running += 1
+        // 槽位已由 release 转交，running 计数不变。
     }
     private func release() {
-        running -= 1
-        if !waiters.isEmpty { waiters.removeFirst().resume() }
+        if !waiters.isEmpty {
+            waiters.removeFirst().resume()  // 槽位转交，running 不变
+        } else {
+            running = max(0, running - 1)
+        }
     }
 
     func image(urls: [String], maxPixel: CGFloat = 160) async -> UIImage? {
@@ -415,7 +666,8 @@ actor ImageLoader {
         guard !candidates.isEmpty else { return nil }
         let key = uid.map { "avatar-uid-\($0)" }
             ?? "avatar-url-" + SHA256.hash(data: Data(candidates[0].utf8)).map { String(format: "%02x", $0) }.joined()
-        if let m = memory[key] { return m }
+        scheduleDiskCleanupIfNeeded()
+        if let m = cached(key) { return m }
         if let t = inflight[key] { return await t.value }
         let task = Task<UIImage?, Never> {
             await self.loadAvatar(key: key, candidates: candidates, maxPixel: max(256, maxPixel))
@@ -439,7 +691,7 @@ actor ImageLoader {
         if let data = try? Data(contentsOf: file) {
             if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true),
                img.size.width >= 8 {
-                memory[key] = img; return img
+                store(img, key: key); return img
             }
             try? FileManager.default.removeItem(at: file)   // corrupt/HTML cache: drop, refetch
         }
@@ -451,7 +703,8 @@ actor ImageLoader {
                 // relaunch shows them instantly without re-rendering.
                 let toCache = Self.isSVG(data) ? (img.pngData() ?? data) : data
                 try? toCache.write(to: file, options: .atomic)
-                memory[key] = img
+                scheduleDiskCleanupIfNeeded(afterWrite: true)
+                store(img, key: key)
                 return img
             }
             // candidate failed (404 / CF HTML / not an image): try next, cache nothing
@@ -520,7 +773,8 @@ actor ImageLoader {
 
     func image(url: String, maxPixel: CGFloat = 160) async -> UIImage? {
         let key = "\(url)|\(Int(maxPixel))"
-        if let m = memory[key] { return m }
+        scheduleDiskCleanupIfNeeded()
+        if let m = cached(key) { return m }
         if let t = inflight[key] { return await t.value }
         let task = Task<UIImage?, Never> { await self.load(key: key, url: url, maxPixel: maxPixel) }
         inflight[key] = task
@@ -533,7 +787,7 @@ actor ImageLoader {
         let file = diskDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file) {
             if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel) {
-                memory[key] = img; return img
+                store(img, key: key); return img
             }
             try? FileManager.default.removeItem(at: file)
         }
@@ -557,7 +811,8 @@ actor ImageLoader {
                let img = await Self.decode(data, maxPixel: maxPixel) {
                 try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
                 try? data.write(to: file, options: .atomic)
-                memory[key] = img
+                scheduleDiskCleanupIfNeeded(afterWrite: true)
+                store(img, key: key)
                 return img
             }
         }
@@ -576,7 +831,7 @@ actor ImageLoader {
     /// 换头像后清掉该 uid 的内存+磁盘缓存，下次显示重新拉新头像。
     func invalidateAvatar(uid: Int) {
         let key = "avatar-uid-\(uid)"
-        memory[key] = nil
+        memory.removeObject(forKey: key as NSString)
         let file = diskDir.appendingPathComponent(
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         try? FileManager.default.removeItem(at: file)
@@ -587,7 +842,7 @@ actor ImageLoader {
         // Recreate immediately: without this, every later disk write fails
         // silently until relaunch and avatars stop being cached.
         try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
-        memory.removeAll()
+        memory.removeAllObjects()
     }
 }
 

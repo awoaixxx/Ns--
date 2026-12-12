@@ -1,7 +1,7 @@
 import Foundation
 
-/// 点赞 / 鸡腿 / 点踩（sry 2026-12-12 修改说明）：三者接口
-/// 均为 commentId + action add/remove，可取消切换；
+/// 点赞 / 鸡腿 / 点踩：三者接口均为单向
+/// commentId + action "add"，不支持取消（发 remove 被拒）；
 /// 计数字段 upvoteCount/likeCount/dislikeCount，状态字段
 /// upvoted/liked/disliked。收藏不在此枚举内（postId 切换）。
 enum ReactionKind: String, Identifiable {
@@ -382,7 +382,28 @@ func englishRelative(_ raw: String) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.contains("ago") || s.isEmpty { return s }
     if s.contains("刚刚") { return "just now" }
-    let num = Int(s.filter { $0.isNumber }) ?? 0
+    func relative(_ d: Date) -> String {
+        let diff = Int(Date().timeIntervalSince(d))
+        if diff < 60 { return "just now" }
+        if diff < 3600 { return "\(diff/60)min ago" }
+        if diff < 86400 { return "\(diff/3600)h ago" }
+        return "\(diff/86400)d ago"
+    }
+    // 中文绝对日期「2026年04月27日（可带时分秒）」必须先按日期解析，
+    // 不能落到下方「年/月」相对分支被拼成 20260427mo ago。
+    if s.contains("年"), s.contains("月"), s.contains("日") {
+        for f in ["yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"] {
+            let df = DateFormatter(); df.dateFormat = f
+            df.locale = Locale(identifier: "zh_CN")
+            df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            if let d = df.date(from: s) { return relative(d) }
+        }
+        return s
+    }
+    // 中文相对时间：取第一个整数（「1小时30分钟前」按小时计），
+    // 不把全串数字拼接。
+    let num = Int(String(s.drop(while: { !$0.isNumber })
+                          .prefix(while: { $0.isNumber }))) ?? 0
     if s.contains("秒") { return "\(max(num,1))s ago" }
     if s.contains("分钟") { return "\(num)min ago" }
     if s.contains("小时") { return "\(num)h ago" }
@@ -393,24 +414,12 @@ func englishRelative(_ raw: String) -> String {
     let iso = ISO8601DateFormatter()
     iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let isoDate = iso.date(from: s) ?? { iso.formatOptions = [.withInternetDateTime]; return iso.date(from: s) }()
-    if let d = isoDate {
-        let diff = Int(Date().timeIntervalSince(d))
-        if diff < 60 { return "just now" }
-        if diff < 3600 { return "\(diff/60)min ago" }
-        if diff < 86400 { return "\(diff/3600)h ago" }
-        return "\(diff/86400)d ago"
-    }
+    if let d = isoDate { return relative(d) }
     // yyyy-MM-dd HH:mm
     let fmts = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm"]
     for f in fmts {
         let df = DateFormatter(); df.dateFormat = f; df.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        if let d = df.date(from: String(s.prefix(19))) {
-            let diff = Int(Date().timeIntervalSince(d))
-            if diff < 60 { return "just now" }
-            if diff < 3600 { return "\(diff/60)min ago" }
-            if diff < 86400 { return "\(diff/3600)h ago" }
-            return "\(diff/86400)d ago"
-        }
+        if let d = df.date(from: String(s.prefix(19))) { return relative(d) }
     }
     return s
 }

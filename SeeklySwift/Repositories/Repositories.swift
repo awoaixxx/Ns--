@@ -37,6 +37,12 @@ private func jsonStr(_ d: [String: Any], _ keys: [String]) -> String? {
     for k in keys { if let v = d[k] as? String, !v.isEmpty { return v } }
     return nil
 }
+/// 区分「服务端明确返回空字符串」与「字段缺失」（P1-6）：
+/// 前者返回 ""（网页清空要能覆盖本地），后者返回 nil（保留本地预填）。
+private func jsonStrAllowEmpty(_ d: [String: Any], _ keys: [String]) -> String? {
+    for k in keys { if let v = d[k] as? String { return v } }
+    return nil
+}
 /// getInfo detail.roles[].display_text（对照 NS Connect loadProfile：
 /// roleNames = roles.compactMap(\.displayText)，如交易中介/管理/服主）。
 func roleNames(from detail: [String: Any]) -> [String] {
@@ -51,6 +57,21 @@ func roleNames(from detail: [String: Any]) -> [String] {
 private func checkSuccess(_ obj: Any) throws {
     if let d = obj as? [String: Any], let ok = d["success"] as? Bool, !ok {
         throw NSErr.msg(jsonStr(d, ["message", "msg", "error"]) ?? "操作失败（服务端拒绝）")
+    }
+}
+
+enum HotPeriod: String, CaseIterable, Identifiable {
+    case day = "日榜"
+    case week = "周榜"
+    case month = "月榜"
+    var id: String { rawValue }
+
+    fileprivate var apiURLs: [String] {
+        switch self {
+        case .day:   return ["https://api.bimg.eu.org/daily.json", "https://api.bimg.eu.org/hot.json"]
+        case .week:  return ["https://api.bimg.eu.org/weekly.json"]
+        case .month: return ["https://api.bimg.eu.org/monthly.json"]
+        }
     }
 }
 
@@ -192,9 +213,12 @@ struct PostRepository {
         return await Task.detached { HTMLParse.parsePostList(html) }.value
     }
 
-    func hot() async throws -> [PostSummary] {
-        // 热榜不是 NodeSeek 官方接口，而是第三方热榜插件的公开 JSON（不带登录 Cookie）。
-        if let url = URL(string: "https://api.bimg.eu.org/hot.json") {
+    func hot(period: HotPeriod = .day) async throws -> [PostSummary] {
+        // 第三方热榜插件公开 JSON（不带登录 Cookie）。
+        // 日榜 daily 失败回退 hot；周榜 weekly；月榜 monthly
+        // （服务端暂无独立月榜端点时返回非 200，走下方推荐页兜底）。
+        for urlStr in period.apiURLs {
+            guard let url = URL(string: urlStr) else { continue }
             var req = URLRequest(url: url, timeoutInterval: 8)
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             if let (data, resp) = try? await URLSession.shared.data(for: req),
@@ -222,6 +246,15 @@ struct PostRepository {
                 if !out.isEmpty { return out }
             }
         }
+        // 兜底：月榜接口不可用时抓推荐阅读前两页去重按浏览排序；
+        // 日/周榜接口不可用时退回首页按浏览排序。
+        if period == .month {
+            let p1 = (try? await list(category: .recommend, sort: .newComment, page: 1)) ?? []
+            let p2 = (try? await list(category: .recommend, sort: .newComment, page: 2)) ?? []
+            var seen = Set<Int>()
+            let deduped = (p1 + p2).filter { seen.insert($0.id).inserted }
+            if !deduped.isEmpty { return deduped.sorted { $0.views > $1.views } }
+        }
         let posts = try await list(category: .all, sort: .newComment, page: 1)
         return posts.sorted { $0.views > $1.views }
     }
@@ -231,7 +264,15 @@ struct PostRepository {
         let p = max(1, page)
         switch tab {
         case "favorites", "collections":
-            // 收藏列表接口只返回当前登录账号自己的收藏（无 uid 参数）
+            // 收藏列表接口只返回当前登录账号自己的收藏（无 uid 参数，
+            // 接口不支持查他人）：明确传了他人 uid 时拒绝，绝不把
+            // 自己的收藏冒充他人的返回。uid=0 为「我的收藏」入口。
+            if uid > 0 {
+                let myUID = await MainActor.run { SessionStore.shared.currentUser?.uid }
+                if let myUID, myUID != uid {
+                    throw NSErr.msg("暂不支持查看他人的收藏")
+                }
+            }
             let obj = try await HTTPClient.shared.requestJSON("/api/statistics/list-collection?page=\(p)")
             try checkSuccess(obj)
             let items = (obj as? [String: Any])?["collections"] as? [[String: Any]] ?? []
@@ -373,7 +414,7 @@ struct PostRepository {
                               name: sanitizedDisplayName(rawName, uid: realUID),
                               avatarURL: "/avatar/\(realUID).png",
                               level: level,
-                              signature: jsonStr(detail, ["signature_markdown", "signatureMarkdown", "signature"]),
+                              signature: jsonStrAllowEmpty(detail, ["signature_markdown", "signatureMarkdown", "signature"]),
                               following: (detail["followed"] as? Bool) ?? false,
                               coin: jsonInt(detail, ["coin"]),
                               stardust: jsonInt(detail, ["stardust"]),
@@ -381,8 +422,8 @@ struct PostRepository {
                               commentCount: jsonInt(detail, ["nComment"]),
                               follows: jsonInt(detail, ["follows"]),
                               fans: jsonInt(detail, ["fans"]),
-                              bio: jsonStr(detail, ["bio"]),
-                              readme: jsonStr(detail, ["readme"]),
+                              bio: jsonStrAllowEmpty(detail, ["bio"]),
+                              readme: jsonStrAllowEmpty(detail, ["readme"]),
                               joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
                               roles: roleNames(from: detail))
             } catch { lastError = error }
@@ -567,7 +608,10 @@ struct ActionRepository {
     /// token 是网页组件的固定值）。调用方先把图裁成方形 PNG。
     func uploadAvatar(pngData: Data) async throws {
         let boundary = "NodeSeekBoundary-\(UUID().uuidString)"
-        var req = URLRequest(url: URL(string: NSConfig.base + "/api/avatar/upload")!)
+        guard let uploadURL = URL(string: NSConfig.base + "/api/avatar/upload") else {
+            throw NSErr.msg("非法地址")
+        }
+        var req = URLRequest(url: uploadURL)
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.setValue("simple-token", forHTTPHeaderField: "x-csrf-challenge")
@@ -628,8 +672,8 @@ struct ActionRepository {
             guard let id = jsonInt(r, ["id"]) else { return nil }
             let sender = jsonInt(r, ["member_id", "sender_id"])
             let peer = jsonInt(r, ["peer_id", "receiver_id"])
-            var diff = jsonInt(r, ["diff", "amount", "count", "stardust"]) ?? 0
-            if diff > 0, sender == uid, peer != uid { diff = -diff }
+            // diff 已自带正负号（member_id 为账本本人），不再取反
+            let diff = jsonInt(r, ["diff", "amount", "count", "stardust"]) ?? 0
             let type = jsonStr(r, ["type"]) ?? ""
             let reason = jsonStr(r, ["reason", "description", "remark"])
                 ?? (type == "transfer" ? "转账" : type == "upvote" ? "点赞" : type)
@@ -638,7 +682,8 @@ struct ActionRepository {
                                   timeText: englishRelative(jsonStr(r, ["created_at", "time"]) ?? ""))
         }
         let cursor = jsonInt(d, ["cursor"]) ?? records.last?.id
-        let hasMore = (d["hasMore"] as? Bool) ?? (d["has_more"] as? Bool) ?? (records.count >= 20)
+        let hasMore = (d["exist_more"] as? Bool) ?? (d["hasMore"] as? Bool)
+            ?? (d["has_more"] as? Bool) ?? (records.count >= 20)
         return (records, cursor, hasMore)
     }
 
@@ -658,27 +703,27 @@ struct ActionRepository {
         return cid
     }
 
-    /// 点赞/鸡腿/点踩 + 收藏（sry 2026-12-12 修改说明，
-    /// 接口对照 NS Connect Post/Comment*AutomationScript +
-    /// NodeSeekCommentSubmitter，MIT）：
+    /// 点赞/鸡腿/点踩 + 收藏：
     /// - 点赞 POST /api/statistics/upvote
     /// - 鸡腿 POST /api/statistics/like
     /// - 点踩 POST /api/statistics/dislike
-    ///   三者均 {commentId, action:"add"/"remove"}，可取消
-    ///   切换（推翻 1.1.18 的只有 add）；主楼传主楼
-    ///   commentId，不是 postId。
+    ///   三者均为单向接口，只支持 {commentId, action:"add"}，
+    ///   发 "remove" 会被服务端拒绝，故仓库层固定 add（P0-2）；
+    ///   主楼传主楼 commentId，不是 postId。
     /// - 收藏 POST /api/statistics/collection
-    ///   {postId, action:"add"/"remove"}，可切换（文档未提，
-    ///   保持 1.1.18 实现）。
+    ///   {postId, action:"add"/"remove"}，可切换。
     /// 返回服务端最新数量：三动作响应 current，收藏响应
     /// postCollectionCount；响应没带数量时返回 nil，调用方
     /// 按 +1/-1 更新。success=false 由 post() 抛真实错误。
     @discardableResult
     func reactComment(commentID: Int, kind: ReactionKind,
                       postID: Int? = nil, remove: Bool = false) async throws -> Int? {
+        // remove 参数仅为兼容现有调用方保留：三动作单向不可取消，
+        // 固定发 "add"，绝不发 "remove"（收藏走 react 的 favorite 分支）。
+        _ = remove
         let obj = try await post(
             kind.apiPath,
-            ["commentId": commentID, "action": remove ? "remove" : "add"],
+            ["commentId": commentID, "action": "add"],
             referer: postID.map { "\(NSConfig.base)/post-\($0)-1" })
         return (obj as? [String: Any]).flatMap { jsonInt($0, ["current"]) }
     }
@@ -707,23 +752,31 @@ struct ActionRepository {
         guard let rk = ReactionKind(rawValue: kind) else {
             throw NSErr.msg("未知操作 \(kind)")
         }
-        return try await reactPost(postID: postID, mainCommentID: nil,
-                                   kind: rk, remove: remove)
+        _ = remove // 点赞/鸡腿/点踩单向，只发 add（收藏分支才用 remove）
+        return try await reactPost(postID: postID, mainCommentID: nil, kind: rk)
     }
     @discardableResult
     func unfavorite(postID: Int) async throws -> Int? {
         return try await react(postID: postID, kind: "favorite", remove: true)
     }
 
-    func follow(uid: Int) async throws {
-        // 接口分 add/del，先查当前关注状态再决定（请求体 followed_member_id）
-        var following = false
-        if let obj = try? await HTTPClient.shared.requestJSON("/api/account/getInfo/\(uid)"),
-           let d = obj as? [String: Any], let detail = d["detail"] as? [String: Any] {
-            following = (detail["followed"] as? Bool) ?? false
-        }
-        _ = try await post(following ? "/api/fans/del" : "/api/fans/add",
+    /// 显式设置关注状态（调用方已知目标状态时用这个，不查状态不猜）。
+    func setFollowing(uid: Int, follow: Bool) async throws {
+        _ = try await post(follow ? "/api/fans/add" : "/api/fans/del",
                            ["followed_member_id": uid], referer: NSConfig.base + "/")
+    }
+
+    func follow(uid: Int) async throws {
+        // 切换关注：先查当前状态再决定 add/del。查状态失败或
+        // followed 字段缺失时直接抛错，绝不默认未关注反发 add
+        // （已关注时误发 add / 想取关却变关注）。
+        let obj = try await HTTPClient.shared.requestJSON("/api/account/getInfo/\(uid)")
+        guard let d = obj as? [String: Any],
+              let detail = d["detail"] as? [String: Any],
+              let following = detail["followed"] as? Bool else {
+            throw NSErr.msg("无法确认当前关注状态，请稍后再试")
+        }
+        try await setFollowing(uid: uid, follow: !following)
     }
 
     /// 今日签到状态：GET /api/attendance/board?page=1，record 为空=未签，
@@ -742,15 +795,16 @@ struct ActionRepository {
         return (false, nil)
     }
 
-    func checkIn() async throws -> String {
-        // POST /api/attendance?random=1 固定鸡腿 x5 / random=0 试试手气
-        // （对照 NS Connect 自动签到设计文档确认的站点脚本行为），无请求体。
+    func checkIn(random: Bool = false) async throws -> String {
+        // POST /api/attendance?random=false 固定 5 鸡腿；
+        // random=true 为随机签到。无请求体。响应 gain 为今日增量，
+        // current 是账户总余额，不能当增量读。
         let obj = try await HTTPClient.shared.requestJSON(
-            "/api/attendance?random=1", method: "POST",
+            "/api/attendance?random=\(random ? "true" : "false")", method: "POST",
             extra: ["Referer": "\(NSConfig.base)/board", "Accept": "application/json"])
         try checkSuccess(obj)
         if let d = obj as? [String: Any] {
-            if let gain = jsonInt(d, ["current", "gain"]) { return "签到成功，鸡腿 +\(gain)" }
+            if let gain = jsonInt(d, ["gain", "amount"]) { return "签到成功，鸡腿 +\(gain)" }
             if let m = jsonStr(d, ["message", "msg"]) { return m }
         }
         return "签到成功"
@@ -768,7 +822,9 @@ struct ActionRepository {
         }
         let (ext, mime) = Self.imageType(data)
         let name = "image.\(ext)"
-        let url = URL(string: "https://api.nodeimage.com/api/upload")!
+        guard let url = URL(string: "https://api.nodeimage.com/api/upload") else {
+            throw NSErr.msg("非法地址")
+        }
         var req = URLRequest(url: url); req.httpMethod = "POST"
         req.timeoutInterval = 60
         let boundary = "----NS\(UUID().uuidString)"
@@ -808,12 +864,24 @@ struct ActionRepository {
 
 /// NodeImage API Key，存 Keychain（旧版 UserDefaults 里的自动迁移过来）。
 enum NodeImageKey {
-    private static let keychainKey = "nodeimage.apiKey"
+    /// 按账号隔离（P1-7）：Key 存在 nodeimage.apiKey.{accountID}，
+    /// 切号不会串用上个号的图床 Key。旧版全局 Key 首次读取时
+    /// 迁移到当前账号名下并删除全局键。
+    private static var keychainKey: String {
+        let account = UserDefaults.standard.string(forKey: "ns.currentAccount") ?? "main"
+        return "nodeimage.apiKey.\(account)"
+    }
+    private static let legacyKey = "nodeimage.apiKey"
     static func load() -> String? {
         if let d = Keychain.load(key: keychainKey),
            let s = String(data: d, encoding: .utf8), !s.isEmpty { return s }
-        if let old = UserDefaults.standard.string(forKey: "nodeimage.apiKey"), !old.isEmpty {
-            save(old); UserDefaults.standard.removeObject(forKey: "nodeimage.apiKey")
+        if let d = Keychain.load(key: legacyKey),
+           let s = String(data: d, encoding: .utf8), !s.isEmpty {
+            save(s); Keychain.delete(key: legacyKey)
+            return s
+        }
+        if let old = UserDefaults.standard.string(forKey: legacyKey), !old.isEmpty {
+            save(old); UserDefaults.standard.removeObject(forKey: legacyKey)
             return old
         }
         return nil
@@ -847,6 +915,7 @@ enum NodeImageKey {
     }
     static func clear() {
         Keychain.delete(key: keychainKey)
+        Keychain.delete(key: legacyKey)
         UserDefaults.standard.removeObject(forKey: "nodeimage.apiKey")
     }
     static var isAuthorized: Bool { !(load() ?? "").isEmpty }
@@ -856,9 +925,10 @@ enum NodeImageKey {
 final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = UploadSession()
     private var progressHandler: (@Sendable (Double) -> Void)?
+    private let handlerLock = NSLock()
     func upload(_ req: URLRequest, body: Data,
                 onProgress: @escaping @Sendable (Double) -> Void) async throws -> (Data, URLResponse) {
-        progressHandler = onProgress
+        handlerLock.lock(); progressHandler = onProgress; handlerLock.unlock()
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await session.upload(for: req, from: body)
@@ -867,7 +937,8 @@ final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable
                     didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
                     totalBytesExpectedToSend: Int64) {
         guard totalBytesExpectedToSend > 0 else { return }
-        progressHandler?(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+        handlerLock.lock(); let handler = progressHandler; handlerLock.unlock()
+        handler?(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
     }
 }
 
@@ -945,10 +1016,11 @@ struct MessageRepository {
             extra: ["Referer": "\(NSConfig.base)/notification"])
         try checkSuccess(obj)
         let items = (obj as? [String: Any])?["msgArray"] as? [[String: Any]] ?? []
-        let myUID = await MainActor.run { SessionStore.shared.currentUser?.uid ?? 0 }
+        // uid 是对方：sender_id 不是对方即自己发的，不依赖
+        // currentUser（未加载/切号时判 mine 会全错位）。
         return items.map { d in
             ChatMessage(id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
-                        mine: myUID != 0 && jsonInt(d, ["sender_id"]) == myUID,
+                        mine: jsonInt(d, ["sender_id"]).map { $0 != uid } ?? false,
                         text: jsonStr(d, ["content"]) ?? "",
                         timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""))
         }
@@ -971,8 +1043,13 @@ struct TranslateService {
         }
         var out: [String] = []
         for c in chunks where !c.trimmingCharacters(in: .whitespaces).isEmpty {
-            let q = c.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-            let url = URL(string: "https://api.mymemory.translated.net/get?q=\(q)&langpair=zh-CN|en")!
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = "api.mymemory.translated.net"
+            comps.path = "/get"
+            comps.queryItems = [URLQueryItem(name: "q", value: c),
+                                URLQueryItem(name: "langpair", value: "zh-CN|en")]
+            guard let url = comps.url else { throw NSErr.msg("非法地址") }
             let (data, resp) = try await URLSession.shared.data(from: url)
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1005,7 +1082,9 @@ enum SeekMailKey {
 
 struct SeekMailRepository {
     private func request(_ path: String, key: String) async throws -> Any {
-        let url = URL(string: "https://seek.li/openapi/v1" + path)!
+        guard let url = URL(string: "https://seek.li/openapi/v1" + path) else {
+            throw NSErr.msg("非法地址")
+        }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -1208,7 +1287,7 @@ struct LotteryRepository {
                              count: Int, startFloor: Int,
                              removeDuplicates: Bool) -> [Floor] {
         var seen = Set<Int>(), duplicates = Set<Int>()
-        for (index, item) in floors.enumerated() where index >= startFloor {
+        for (index, item) in floors.enumerated() where item.floor >= startFloor {
             if !seen.insert(item.memberID).inserted { duplicates.insert(index) }
         }
         return order(seed: randomness, count: floors.count)
@@ -1280,24 +1359,28 @@ struct AuthorMeta: Codable, Hashable {
 /// 磁盘（7 天），并发上限 4，避免十几个 getInfo 同时打出被限流整页全空。
 actor AuthorMetaCache {
     static let shared = AuthorMetaCache()
-    private var cache: [Int: AuthorMeta] = [:]
+    // 每条目带自己的写入时间戳：saveDisk 不再把全部条目刷成
+    // 当前时间，7 天过期才能真正生效。
+    private var cache: [Int: Entry] = [:]
     private var loaded = false
     private let key = "authorMetaCacheV1"
     private struct Entry: Codable { var meta: AuthorMeta; var ts: Double }
+    private func isFresh(_ e: Entry, now: Double) -> Bool { now - e.ts < 7 * 86400 }
     private func loadDisk() {
         guard !loaded else { return }
         loaded = true
         guard let data = UserDefaults.standard.data(forKey: key),
               let raw = try? JSONDecoder().decode([String: Entry].self, from: data) else { return }
         let now = Date().timeIntervalSince1970
-        for (k, v) in raw where now - v.ts < 7 * 86400 {
-            if let uid = Int(k) { cache[uid] = v.meta }
+        for (k, v) in raw where isFresh(v, now: now) {
+            if let uid = Int(k) { cache[uid] = v }
         }
     }
     private func saveDisk() {
         let now = Date().timeIntervalSince1970
+        cache = cache.filter { isFresh($0.value, now: now) }
         let raw = Dictionary(uniqueKeysWithValues: cache.map {
-            (String($0.key), Entry(meta: $0.value, ts: now))
+            (String($0.key), $0.value)
         })
         if let data = try? JSONEncoder().encode(raw) {
             UserDefaults.standard.set(data, forKey: key)
@@ -1306,10 +1389,12 @@ actor AuthorMetaCache {
     func metas(for uids: [Int],
                fetch: @escaping @Sendable (Int) async -> AuthorMeta?) async -> [Int: AuthorMeta] {
         loadDisk()
+        let now = Date().timeIntervalSince1970
         var out: [Int: AuthorMeta] = [:]
         var todo: [Int] = []
         for u in uids {
-            if let v = cache[u] { out[u] = v } else { todo.append(u) }
+            if let e = cache[u], isFresh(e, now: now) { out[u] = e.meta }
+            else { todo.append(u) }
         }
         guard !todo.isEmpty else { return out }
         var fetched: [Int: AuthorMeta] = [:]
@@ -1326,7 +1411,8 @@ actor AuthorMetaCache {
             fetched.merge(part) { a, _ in a }
         }
         if !fetched.isEmpty {
-            for (u, v) in fetched { cache[u] = v; out[u] = v }
+            let ts = Date().timeIntervalSince1970
+            for (u, v) in fetched { cache[u] = Entry(meta: v, ts: ts); out[u] = v }
             saveDisk()
         }
         return out

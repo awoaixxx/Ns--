@@ -42,6 +42,11 @@ struct LoginWebView: UIViewRepresentable {
         private var timer: Timer?
         private var done = false
         private var checking = false
+        private var finishing = false
+        private var beginTask: Task<Void, Never>?
+        private var checkTask: Task<Void, Never>?
+        private var retryTask: Task<Void, Never>?
+        private var navFailures = 0
 
         // NodeSeekPageScripts.outerHTMLWithCapturedConfig (NS Connect):
         // plain outerHTML misses window.__config__.user, which is where
@@ -58,7 +63,7 @@ struct LoginWebView: UIViewRepresentable {
         """
 
         func begin(onSuccess: @escaping () -> Void) {
-            Task { @MainActor in
+            beginTask = Task { @MainActor in
                 guard let wv = webView, !done else { return }
                 // Inject only Cloudflare cookies from the shared store.
                 let store = wv.configuration.websiteDataStore.httpCookieStore
@@ -66,16 +71,27 @@ struct LoginWebView: UIViewRepresentable {
                 where NSCookieClass.isCloudflare(name: c.name) {
                     await store.setCookie(c)
                 }
-                guard !done else { return }
+                guard !done, !Task.isCancelled else { return }
                 wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
                 timer?.invalidate()
                 timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                     guard let self, !self.done, let wv = self.webView else { return }
-                    Task { @MainActor in await self.checkLoginStatus(wv, onSuccess: onSuccess) }
+                    self.checkTask = Task { @MainActor in
+                        await self.checkLoginStatus(wv, onSuccess: onSuccess)
+                    }
                 }
             }
         }
-        func stop() { timer?.invalidate(); timer = nil }
+        /// 关闭/销毁时置 done 并取消全部在途任务，定时器与回调不再残留；
+        /// 正在 finish 的那次检查不取消（它要完成落盘与 onSuccess）。
+        func stop() {
+            done = true
+            timer?.invalidate(); timer = nil
+            beginTask?.cancel(); beginTask = nil
+            retryTask?.cancel(); retryTask = nil
+            if !finishing { checkTask?.cancel() }
+            checkTask = nil
+        }
 
         @MainActor private func checkLoginStatus(_ wv: WKWebView,
                                                  onSuccess: @escaping () -> Void) async {
@@ -85,18 +101,22 @@ struct LoginWebView: UIViewRepresentable {
             checking = true
             defer { checking = false }
             guard let html = (try? await wv.evaluateJavaScript(Self.capturedConfigScript)) as? String,
-                  !html.isEmpty,
+                  !html.isEmpty, !done, !Task.isCancelled,
                   let user = HTMLParse.parseCurrentUser(html) else { return }
             let cookies = await wv.configuration.websiteDataStore.httpCookieStore.allCookies()
                 .filter { NSConfig.isNodeSeekDomain($0.domain) }
-            guard cookies.contains(where: { NSCookieClass.isAccountSession($0) }) else { return }
+            guard !done, !Task.isCancelled,
+                  cookies.contains(where: { NSCookieClass.isAccountSession($0) }) else { return }
             await finish(cookies: cookies, user: user, onSuccess: onSuccess)
         }
 
         @MainActor private func finish(cookies: [HTTPCookie], user: NSUser,
                                        onSuccess: @escaping () -> Void) async {
             guard !done else { return }
-            done = true; stop()
+            done = true; finishing = true
+            timer?.invalidate(); timer = nil
+            beginTask?.cancel(); beginTask = nil
+            retryTask?.cancel(); retryTask = nil
             SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)",
                                              name: user.name, uid: user.uid)
             if let fresh = try? await PostRepository().currentUser() {
@@ -111,7 +131,33 @@ struct LoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            navFailures = 0
             // Poll timer covers this too; didFinish just makes it snappier.
+        }
+        func webView(_ webView: WKWebView,
+                     didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            handleNavFailure(webView, error)
+        }
+        func webView(_ webView: WKWebView,
+                     didFail navigation: WKNavigation!,
+                     withError error: Error) {
+            handleNavFailure(webView, error)
+        }
+        /// 导航失败（建连失败/中断）：有限次自动重载登录页，
+        /// 不无限重试；用户取消类错误忽略，关闭后 done 拦截。
+        private func handleNavFailure(_ webView: WKWebView, _ error: Error) {
+            guard !done else { return }
+            if (error as? URLError)?.code == .cancelled { return }
+            guard navFailures < 2 else { return }
+            navFailures += 1
+            retryTask?.cancel()
+            retryTask = Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !self.done, !Task.isCancelled,
+                      let webView else { return }
+                webView.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
+            }
         }
     }
 }
@@ -188,7 +234,16 @@ struct ProfileView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: toast)
-            .task { await refreshUser(); await refreshCheckInState() }
+            .task(id: session.currentID) {
+                // 切号/添加账号后重置上一账号状态并重拉资料与签到态，
+                // 不把旧账号的已签到/图床授权带到新账号。
+                checkedToday = false
+                checkingIn = false
+                nodeImageAuthorized = NodeImageKey.isAuthorized
+                await refreshUser()
+                guard !Task.isCancelled else { return }
+                await refreshCheckInState()
+            }
             .refreshable { await refreshUser() }
             .scrollBounceBehavior(.always)
         }
@@ -566,19 +621,24 @@ struct ProfileView: View {
     }
     private func refreshCheckInState() async {
         guard loggedIn else { return }
+        let targetID = session.currentID
         if let uid = user?.uid, AutoCheckIn.isDoneToday(uid: uid) {
             checkedToday = true; return
         }
         if let status = try? await ActionRepository().checkInStatus() {
+            guard session.currentID == targetID else { return }
             checkedToday = status.checked
             if status.checked, let uid = user?.uid { AutoCheckIn.markDone(uid: uid) }
         }
     }
     private func refreshUser() async {
         guard session.isLoggedIn || session.currentUser != nil else { return }
+        let targetID = session.currentID
         if let u = try? await PostRepository().currentUser() {
+            // 拉取期间又切了号：旧账号资料不回写到新账号。
+            guard session.currentID == targetID else { return }
             session.setCurrentUser(u); session.sessionExpired = false
-        } else if session.currentUser != nil {
+        } else if session.currentUser != nil, session.currentID == targetID {
             session.sessionExpired = true
         }
     }
@@ -779,7 +839,10 @@ struct BlockedListView: View {
             Button("取消", role: .cancel) { newName = "" }
             Button("屏蔽", role: .destructive) { Task { await add() } }
         } message: { Text("屏蔽后帖子列表与评论区会隐藏对方内容") }
-        .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
+        .alert("提示", isPresented: Binding(get: { toast != nil },
+                                              set: { if !$0 { toast = nil } })) {
+            Button("好") { toast = nil }
+        }
             message: { Text(toast ?? "") }
         .task { await load() }
         .refreshable { await load() }
@@ -811,6 +874,8 @@ struct FavoritesView: View {
     @EnvironmentObject var local: LocalStore
     @State private var posts: [PostSummary] = []
     @State private var page = 1
+    @State private var hasMore = true
+    @State private var pageSize = 0
     @State private var loading = false
     @State private var error: String?
     @State private var target: PostListTarget?
@@ -827,7 +892,7 @@ struct FavoritesView: View {
                 if posts.isEmpty && !loading && error == nil {
                     Text("暂无收藏").foregroundColor(.secondary).padding(30)
                 }
-                if !posts.isEmpty {
+                if !posts.isEmpty && hasMore {
                     Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
                         .font(.footnote).padding(16).disabled(loading)
                 }
@@ -837,16 +902,20 @@ struct FavoritesView: View {
         .hidesBottomBar()
         .postListDestination($target)
         .task { await loadMore() }
-        .refreshable { page = 1; posts = []; await loadMore() }
+        .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; await loadMore() }
         .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
-        guard !loading else { return }
+        guard !loading, hasMore else { return }
         loading = true; defer { loading = false }
         do {
             let more = try await PostRepository().userPosts(uid: 0, tab: "favorites", page: page)
             let seen = Set(posts.map { $0.listID })
             posts += more.filter { !seen.contains($0.listID) }
+            // 接口无总数：以见过的最大整页条数为页大小，返回不足
+            // 一整页（或为空）即末页，不再显示「加载更多」。
+            pageSize = max(pageSize, more.count)
+            hasMore = !more.isEmpty && more.count >= pageSize
             if !more.isEmpty { page += 1 }
             error = nil
         } catch { self.error = "加载失败：\(error.localizedDescription)" }
@@ -900,7 +969,10 @@ struct ConnectionsView: View {
         }
         .navigationTitle(kind == "fans" ? "粉丝" : "关注").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
-        .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }
+        .alert("提示", isPresented: Binding(get: { toast != nil },
+                                              set: { if !$0 { toast = nil } })) {
+            Button("好") { toast = nil }
+        }
             message: { Text(toast ?? "") }
         .task { await load() }
         .refreshable { await load() }
@@ -1154,9 +1226,13 @@ struct AccountsView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    session.switchAccount(a.id)
+                    let targetID = a.id
+                    session.switchAccount(targetID)
                     Task {
-                        if let u = try? await PostRepository().currentUser() { session.setCurrentUser(u) }
+                        if let u = try? await PostRepository().currentUser(),
+                           session.currentID == targetID {
+                            session.setCurrentUser(u)
+                        }
                     }
                     dismiss()
                 }
@@ -1165,8 +1241,8 @@ struct AccountsView: View {
                 }
             }
             Button {
-                // new account: fresh login, snapshot saved under its uid
-                Task { await WebCookieSync.pushToWebView([]) }
+                // 新账号走 LoginWebView 的 nonPersistent() 隔离存储，
+                // 不清共享 WebView Cookie（会误伤当前账号的过盾/会话）。
                 showLogin = true; dismiss()
             } label: { Label("添加账号", systemImage: "plus.circle") }
         }
@@ -1352,6 +1428,8 @@ struct MyContentListView: View {
     @EnvironmentObject var local: LocalStore
     @State private var posts: [PostSummary] = []
     @State private var page = 1
+    @State private var hasMore = true
+    @State private var pageSize = 0
     @State private var loading = false
     @State private var error: String?
     @State private var target: PostListTarget?
@@ -1369,7 +1447,7 @@ struct MyContentListView: View {
                     Text(tab == "comments" ? "暂无评论" : "暂无主题帖")
                         .foregroundColor(.secondary).padding(30)
                 }
-                if !posts.isEmpty {
+                if !posts.isEmpty && hasMore {
                     Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
                         .font(.footnote).padding(16).disabled(loading)
                 }
@@ -1379,16 +1457,20 @@ struct MyContentListView: View {
         .hidesBottomBar()
         .postListDestination($target)
         .task { if posts.isEmpty { await loadMore() } }
-        .refreshable { page = 1; posts = []; await loadMore() }
+        .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; await loadMore() }
         .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
-        guard !loading else { return }
+        guard !loading, hasMore else { return }
         loading = true; defer { loading = false }
         do {
             let more = try await PostRepository().userPosts(uid: uid, tab: tab, page: page)
             let seen = Set(posts.map { $0.listID })
             posts += more.filter { !seen.contains($0.listID) }
+            // 接口无总数：以见过的最大整页条数为页大小，返回不足
+            // 一整页（或为空）即末页，不再显示「加载更多」。
+            pageSize = max(pageSize, more.count)
+            hasMore = !more.isEmpty && more.count >= pageSize
             if !more.isEmpty { page += 1 }
             error = nil
         } catch { self.error = "加载失败：\(error.localizedDescription)" }
@@ -1416,6 +1498,7 @@ struct EditProfileView: View {
     }
     @State private var saving = false
     @State private var toast: String?
+    @State private var savedOK = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var pickedImage: UIImage?
@@ -1481,8 +1564,13 @@ struct EditProfileView: View {
                 photoItem = nil
             }
         }
-        .alert("提示", isPresented: .constant(toast != nil)) {
-            Button("好") { toast = nil }
+        .alert("提示", isPresented: Binding(get: { toast != nil },
+                                              set: { if !$0 { toast = nil } })) {
+            Button("好") {
+                toast = nil
+                // 保存成功在确认回调里 dismiss，不与弹窗退场冲突。
+                if savedOK { savedOK = false; dismiss() }
+            }
         } message: { Text(toast ?? "") }
         .task { await load() }
     }
@@ -1499,12 +1587,15 @@ struct EditProfileView: View {
     private func load() async {
         // 回填当前值：getInfo?readme=1&signature=1 的 bio/signature_markdown/readme
         // （签名键名是 signature_markdown，旧代码读 signatureMarkdown 导致回填为空）。
-        // 逐字段合并：拉到的非空值覆盖，拉到空但本地有值时保留本地，
-        // 避免保存时把已有签名/Bio/Readme 清空；拉取整体失败则禁止保存。
+        // 拉取成功即采信服务端值，包括已被网页清空的空字段
+        // （空覆盖本地旧值）；拉取整体失败才保留本地预填并
+        // 禁止保存，绝不因失败把已有签名/Bio/Readme 清空。
         if let full = try? await PostRepository().user(uid: user.uid, includeSignature: true) {
-            if let v = full.bio, !v.isEmpty { bio = v }
-            if let v = full.signature, !v.isEmpty { signature = v }
-            if let v = full.readme, !v.isEmpty { readme = v }
+            // 服务端明确返回空串才覆盖清空；字段缺失（nil）保留本地预填，
+            // 避免兜底路径没带 signature 时误清签名（P1-6）。
+            if let v = full.bio { bio = v }
+            if let v = full.signature { signature = v }
+            if let v = full.readme { readme = v }
             loaded = true
         } else {
             loadFailed = true
@@ -1512,6 +1603,7 @@ struct EditProfileView: View {
         }
     }
     private func save() async {
+        savedOK = false
         saving = true; defer { saving = false }
         do {
             try await ActionRepository().updateIntroduction(
@@ -1522,13 +1614,16 @@ struct EditProfileView: View {
                 u.readme = readme.isEmpty ? nil : readme
                 session.setCurrentUser(u)
             }
+            savedOK = true
             toast = "保存成功"
             onSaved()
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            dismiss()
-        } catch { toast = "保存失败：\(error.localizedDescription)" }
+        } catch {
+            savedOK = false
+            toast = "保存失败：\(error.localizedDescription)"
+        }
     }
     private func uploadAvatar(_ img: UIImage) async {
+        savedOK = false
         uploadingAvatar = true; defer { uploadingAvatar = false }
         // 居中裁成方形再缩到 256，PNG 上传（网页组件裁 100×100，这里给足清晰度）
         guard let png = Self.squarePNG(img, side: 256) else {

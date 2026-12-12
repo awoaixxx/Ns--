@@ -2,8 +2,8 @@ import SwiftUI
 import PhotosUI
 
 /// 收藏点击后的确认弹窗（1.1.18 保持：先弹窗确认，点确认
-/// 才发请求；add/remove 可切换）。点赞/鸡腿/点踩的确认在
-/// ReactionBar 内按 ReactionKind 文案走（sry 修改说明）。
+/// 才发请求；收藏 add/remove 可切换）。点赞/鸡腿/点踩单向
+/// add 不可取消，确认在 ReactionBar 内按 ReactionKind 文案走。
 struct ReactionConfirm: Identifiable {
     let id = UUID()
     var message: String
@@ -22,6 +22,9 @@ final class DetailViewModel: ObservableObject {
     @Published var refreshing = false
     @Published var error: String?
     @Published var loadedPages = 1
+    /// 触底加载下一页失败信息：与 error 分开，详情已显示时
+    /// 也能在底部展示可点重试，不卡死在转圈。
+    @Published var loadNextError: String?
     /// 已加载各页的平铺评论（按楼层索引）：楼中楼建树的数据源。
     /// 子楼常在父楼的下一页，跨页合并后嵌套关系才不断。
     @Published private(set) var allByFloor: [Int: CommentItem] = [:]
@@ -29,30 +32,42 @@ final class DetailViewModel: ObservableObject {
     @Published private(set) var currentPageFloors: [Int] = []
     let postID: Int
     init(postID: Int) { self.postID = postID }
+    /// commentTree 缓存：replyText 每打一字都会重算 body，
+    /// 树只在评论数据变化（ingest/反应）时重建。
+    private var treeVersion = 0
+    private var cachedTree: [CommentItem]?
+    private var cachedTreeVersion = -1
+    private var cachedTreePageMode: Bool?
     private func ingest(_ d: PostDetail, reset: Bool) {
         if reset { allByFloor = [:] }
         for c in d.comments { allByFloor[c.floor] = c }
         currentPageFloors = d.comments.map { $0.floor }
+        treeVersion += 1
     }
     func load() async {
         loading = true; defer { loading = false }
         do {
             let d = try await PostRepository().detail(id: postID, page: 1)
             detail = d; ingest(d, reset: true)
-            loadedPages = 1; error = nil
+            loadedPages = 1; error = nil; loadNextError = nil
         } catch { self.error = error.localizedDescription }
     }
     func loadNextPage() async {
         guard let d = detail, loadedPages < d.totalPages, !loading else { return }
-        loading = true; defer { loading = false }
+        let nextPage = loadedPages + 1
+        loading = true; loadNextError = nil
+        defer { loading = false }
         do {
-            let next = try await PostRepository().detail(id: postID, page: loadedPages + 1)
-            var merged = d
-            let ids = Set(d.comments.map { $0.id })
+            let next = try await PostRepository().detail(id: postID, page: nextPage)
+            // await 后读最新 detail 再合并：请求期间的点赞/鸡腿/
+            // 收藏等互动态不被请求前的旧快照覆盖。
+            guard var merged = detail else { return }
+            let ids = Set(merged.comments.map { $0.id })
             merged.comments += next.comments.filter { !ids.contains($0.id) }
             merged.totalPages = next.totalPages
-            detail = merged; ingest(next, reset: false); loadedPages += 1
-        } catch { self.error = error.localizedDescription }
+            detail = merged; ingest(next, reset: false)
+            loadedPages = max(loadedPages, nextPage)
+        } catch { self.loadNextError = error.localizedDescription }
     }
     func goPage(_ p: Int) async {
         loading = true; defer { loading = false }
@@ -102,21 +117,25 @@ final class DetailViewModel: ObservableObject {
                     id: postID, page: d.totalPages)
                 await refreshLatestPages(from: last)
             }
-            error = nil
+            error = nil; loadNextError = nil
         } catch { self.error = error.localizedDescription }
     }
     /// last 为刚拉到的原最后一页（带新总页数/总回复数）。
     private func refreshLatestPages(from last: PostDetail) async {
-        guard var merged = detail else { return }
+        guard detail != nil else { return }
         let newTotal = max(last.totalPages, 1)
-        if newTotal > loadedPages + 1 {
-            for page in (loadedPages + 1)..<newTotal {
+        // 覆盖 (loadedPages+1)...newTotal（含新增的末页），
+        // 只跳过已拉到的 last.page 本身，避免新末页永不被请求。
+        if loadedPages < newTotal {
+            for page in (loadedPages + 1)...newTotal where page != last.page {
                 if let extra = try? await PostRepository().detail(id: postID, page: page) {
                     ingest(extra, reset: false)
                 }
             }
         }
         ingest(last, reset: false)
+        // 补页 await 期间的互动态保留：合并进最新 detail。
+        guard var merged = detail else { return }
         merged.totalPages = newTotal
         merged.totalComments = last.totalComments
         merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
@@ -135,9 +154,8 @@ final class DetailViewModel: ObservableObject {
         nd.chickened = old.chickened; nd.disliked = old.disliked
         nd.mainCommentID = old.mainCommentID
     }
-    /// 主楼三动作成功后即时更新数量与选中态（add/remove
-    /// 可切换）。current 为服务端返回的最新数量，没带时
-    /// 按 +1/-1（不低于 0）。
+    /// 主楼三动作成功后即时更新数量与选中态（单向 add）。
+    /// current 为服务端返回的最新数量，没带时按 +1（不低于 0）。
     func applyMainReaction(kind: ReactionKind, remove: Bool, current: Int?) {
         guard var d = detail else { return }
         let delta = remove ? -1 : 1
@@ -182,6 +200,7 @@ final class DetailViewModel: ObservableObject {
             }
             detail = d
         }
+        treeVersion += 1
     }
 
     /// 楼中楼只套一层：根楼下全部后代（回复根楼的、回复子楼的、
@@ -191,6 +210,10 @@ final class DetailViewModel: ObservableObject {
     /// 翻页：根楼只取当前页（父楼不在本页的子楼在本页作根楼显示，
     /// 带「回复 @对方」），其后代从全部已加载页里平铺挂在它下一层。
     func commentTree(pageMode: Bool) -> [CommentItem] {
+        if let cachedTree, cachedTreeVersion == treeVersion,
+           cachedTreePageMode == pageMode {
+            return cachedTree
+        }
         let all = allByFloor
         var childrenOf: [Int: [CommentItem]] = [:]
         for c in all.values {
@@ -198,16 +221,23 @@ final class DetailViewModel: ObservableObject {
                 childrenOf[p, default: []].append(c)
             }
         }
-        /// 某楼下的全部后代（不限层数）。
-        func descendants(of floor: Int) -> [CommentItem] {
-            (childrenOf[floor] ?? []).flatMap { [$0] + descendants(of: $0.floor) }
+        /// 某楼下的全部后代（不限层数），visited 防环：
+        /// 自回复/互相引用成环时不无限递归、根楼不重复出现。
+        func descendants(of floor: Int, visited: inout Set<Int>) -> [CommentItem] {
+            guard visited.insert(floor).inserted else { return [] }
+            var out: [CommentItem] = []
+            for child in childrenOf[floor] ?? [] where !visited.contains(child.floor) {
+                out.append(child)
+                out += descendants(of: child.floor, visited: &visited)
+            }
+            return out
         }
         // 只套一层：全部后代按楼层号平铺在根楼下一层，子楼自身
         // children 清空，不再有各自的展开/收起，一条不丢。
-        // 父楼层号一定小于子楼（解析层保证），递归不会成环。
         func build(_ c: CommentItem) -> CommentItem {
+            var visited: Set<Int> = []
             var out = c
-            out.children = descendants(of: c.floor)
+            out.children = descendants(of: c.floor, visited: &visited)
                 .sorted { $0.floor < $1.floor }
                 .map { var child = $0; child.children = []; return child }
             return out
@@ -218,15 +248,23 @@ final class DetailViewModel: ObservableObject {
             rootFloors = currentPageFloors.filter { f in
                 guard let c = all[f] else { return false }
                 guard let p = c.parentFloor else { return true }
-                return !pageSet.contains(p)
+                // 自回复（parentFloor == floor）视为根楼，不丢弃。
+                return p == c.floor || !pageSet.contains(p)
             }
         } else {
             rootFloors = all.values
-                .filter { $0.parentFloor == nil || all[$0.parentFloor!] == nil }
+                .filter {
+                    $0.parentFloor == nil || $0.parentFloor == $0.floor
+                        || all[$0.parentFloor!] == nil
+                }
                 .map { $0.floor }
         }
-        return rootFloors.sorted().compactMap { all[$0] }
+        let result = rootFloors.sorted().compactMap { all[$0] }
             .map { build($0) }
+        cachedTree = result
+        cachedTreeVersion = treeVersion
+        cachedTreePageMode = pageMode
+        return result
     }
 }
 
@@ -323,7 +361,11 @@ struct PostDetailView: View {
             EditorSheet(mode: .reply(postID: summary.id, initial: replyText,
                                      expandFormats: true)) {
                 replyText = ""
-                Task { await vm.load() }
+                // 多页帖回复后只刷新最新页，不重置回第 1 页。
+                Task {
+                    await vm.refreshLatest(
+                        pageMode: settings.commentMode != "scroll")
+                }
             }
             .presentationDetents([.large])
         }
@@ -354,27 +396,49 @@ struct PostDetailView: View {
                                             content: d.rawContent,
                                             category: Category.fromSlug(d.categorySlug) ?? .daily,
                                             rank: d.requiredLevel ?? summary.requiredLevel ?? 0)) {
-                    Task { await vm.load() }
+                    Task {
+                        await vm.refreshLatest(
+                            pageMode: settings.commentMode != "scroll")
+                    }
                 }
             }
         }
-        // 收藏确认与提示共用一个 alert：同视图叠两个 alert
-        // 修饰符真机可能只认一个，确认弹窗会弹不出来。
-        // 三动作确认弹窗在 ReactionBar 内。
-        .alert(Text(pendingReaction != nil ? "确认操作" : "提示"),
+        // toast 改非模态浮层 banner（见下方 overlay）：不再与
+        // ReactionBar 确认 alert / 收藏确认 alert 抢呈现丢提示。
+        // alert 只留收藏确认；三动作确认弹窗在 ReactionBar 内。
+        .alert(Text("确认操作"),
                isPresented: Binding(
-                get: { toast != nil || pendingReaction != nil },
-                set: { if !$0 { toast = nil; pendingReaction = nil } })) {
+                get: { pendingReaction != nil },
+                set: { if !$0 { pendingReaction = nil } })) {
             if let pending = pendingReaction {
                 Button("取消", role: .cancel) {}
                 Button(pending.confirmTitle) {
                     Task { await performFavorite() }
                 }
-            } else {
-                Button("好", role: .cancel) {}
             }
         } message: {
-            Text(pendingReaction?.message ?? toast ?? "")
+            Text(pendingReaction?.message ?? "")
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(settings.font(14))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 64)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { self.toast = nil }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: toast)
+        .task(id: toast) {
+            guard toast != nil else { return }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled { toast = nil }
         }
         .sheet(isPresented: $showLogin) { LoginSheet() }
         .task { if vm.detail == nil { await vm.load() } }
@@ -497,19 +561,44 @@ struct PostDetailView: View {
         Divider()
 
         ForEach(vm.commentTree(pageMode: settings.commentMode != "scroll")) { c in
-            CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
+            CommentRow(comment: c, postID: d.id,
+                       onChanged: {
+                           Task {
+                               await vm.refreshLatest(
+                                   pageMode: settings.commentMode != "scroll")
+                           }
+                       },
                        onMention: { target = .mention(uid: $0, name: $1) },
                        onPost: { target = .post(pid: $0) },
                        onReacted: { cid, kind, remove, current in
                            vm.applyCommentReaction(commentID: cid, kind: kind,
                                                    remove: remove, current: current)
-                       })
+                       },
+                       onToast: { toast = $0 })
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
             if vm.loadedPages < d.totalPages {
-                ProgressView().frame(maxWidth: .infinity).padding(16)
-                    .task { await vm.loadNextPage() }
+                if let e = vm.loadNextError {
+                    Button {
+                        Task { await vm.loadNextPage() }
+                    } label: {
+                        VStack(spacing: 4) {
+                            Text(e).font(.footnote).foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                            Text("加载失败，点击重试")
+                                .font(settings.font(14)).foregroundColor(settings.accent)
+                        }
+                        .frame(maxWidth: .infinity).padding(16)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    // id 绑定 loadedPages：翻页成功后自动续拉下一页，
+                    // 失败切到上方重试按钮，不卡死转圈。
+                    ProgressView().frame(maxWidth: .infinity).padding(16)
+                        .task(id: vm.loadedPages) { await vm.loadNextPage() }
+                }
             }
         } else {
             HStack(spacing: 16) {
@@ -553,8 +642,8 @@ struct PostDetailView: View {
         Color.clear.frame(height: 20)
     }
 
-    /// 主楼操作栏：点赞/鸡腿/点踩走 ReactionBar（二次确认、
-    /// 数量常显含 0、高亮、防连点、add/remove 可取消），
+    /// 主楼操作栏：点赞/鸡腿/点踩走 ReactionBar（首次二次确认、
+    /// 数量常显含 0、高亮、防连点、单向不可取消），
     /// 收藏保持 1.1.18 确认弹窗 + 数量 + 可切换。
     private func actionRow(_ d: PostDetail) -> some View {
         ReactionBar(
@@ -681,7 +770,7 @@ struct PostDetailView: View {
         do {
             try await ActionRepository().reply(postID: summary.id, content: replyText)
             replyText = ""; replyFocused = false
-            await vm.load()
+            await vm.refreshLatest(pageMode: settings.commentMode != "scroll")
         } catch {
             toast = "发送失败：\(error.localizedDescription)\n内容已保留，可点展开图标用完整编辑器重试"
         }
@@ -697,6 +786,9 @@ struct CommentRow: View {
     /// 评论三动作成功回调（commentID, kind, 是否取消,
     /// 服务端最新数量）。
     var onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil
+    /// toast 上抛给详情页非模态 banner，避免与 ReactionBar
+    /// 确认 alert 冲突丢提示（本行不再自带 toast alert）。
+    var onToast: ((String) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -709,16 +801,17 @@ struct CommentRow: View {
     @State private var showEdit = false
     @State private var showReply = false
     @State private var showShare = false
-    @State private var toast: String?
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
          onPost: ((Int) -> Void)? = nil,
          onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil,
+         onToast: ((String) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
         self.onPost = onPost
         self.onReacted = onReacted
+        self.onToast = onToast
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         _expanded = State(initialValue: AppSettings.shared.autoExpand)
     }
@@ -728,7 +821,9 @@ struct CommentRow: View {
         // 只显示本楼实际回复的人：平铺子楼的回复对象可能是同层
         // 另一子楼，不是根楼，不能拿根楼作者兜底显示错人。
         if depth > 0 { return comment.replyToName }
-        return comment.parentFloor != nil ? comment.replyToName : nil
+        // 自回复视为根楼，不显示「回复 @自己」。
+        guard let p = comment.parentFloor, p != comment.floor else { return nil }
+        return comment.replyToName
     }
     /// 嵌套层剥掉指向父楼的引用块和前导 @楼层前缀，只留正文；
     /// 引用别处内容的引用块保留；剥空则保留原文。
@@ -779,9 +874,13 @@ struct CommentRow: View {
                 Button { showShare = true } label: { Image(systemName: "arrowshape.turn.up.right") }
                 Menu {
                     Button { showReply = true } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
-                    Button { showEdit = true } label: { Label("重新编辑", systemImage: "pencil") }
+                    // 重新编辑只对自己的评论显示。
+                    if let authorUID = comment.authorUID,
+                       authorUID == session.currentUser?.uid {
+                        Button { showEdit = true } label: { Label("重新编辑", systemImage: "pencil") }
+                    }
                     Button {
-                        UIPasteboard.general.string = comment.rawText; toast = "已复制"
+                        UIPasteboard.general.string = comment.rawText; onToast?("已复制")
                     } label: { Label("复制内容", systemImage: "doc.on.doc") }
                     Button {
                         onMention?(comment.authorUID ?? 0, comment.author)
@@ -834,7 +933,7 @@ struct CommentRow: View {
                         onReacted?(cid, kind, remove, current)
                     }
                 },
-                onToast: { toast = $0 }
+                onToast: { onToast?($0) }
             )
             if !comment.children.isEmpty {
                 // 楼中楼只套一层：全部后代同一缩进+竖线平铺在根楼下；
@@ -850,7 +949,7 @@ struct CommentRow: View {
                                 CommentRow(comment: child, postID: postID,
                                            onChanged: onChanged,
                                            onMention: onMention, onPost: onPost,
-                                           onReacted: onReacted,
+                                           onReacted: onReacted, onToast: onToast,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID)
@@ -891,21 +990,13 @@ struct CommentRow: View {
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
         }
-        // 三动作确认弹窗在 ReactionBar 内；这里只提示 toast。
-        .alert(Text("提示"),
-               isPresented: Binding(
-                get: { toast != nil },
-                set: { if !$0 { toast = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(toast ?? "")
-        }
+        // 三动作确认弹窗在 ReactionBar 内；toast 上抛详情页 banner。
         .sheet(isPresented: $showLogin) { LoginSheet() }
     }
 }
 
 // MARK: - 点赞 / 鸡腿 / 点踩操作栏（sry 修改说明：二次确认、
-// 计数显示、高亮态、防连点，add/remove 可取消切换）
+// 计数显示、高亮态、防连点；接口单向 add，已操作再点 toast）
 // 与文档的适配：数量常显含 0（去掉文档的 >0 判断）；收藏带
 // 数量且点按走外层 1.1.18 确认弹窗；未登录点按先走登录页；
 // 成功后回调外层同步视图模型（换页/刷新不回退旧计数），
@@ -1017,6 +1108,12 @@ private struct ReactionBar: View {
             onToast("未找到该评论 ID，无法操作")
             return
         }
+        // 点赞/鸡腿/点踩接口单向 add、不可取消：已操作再点
+        // 直接 toast，不弹取消确认（收藏可取消，不走这里）。
+        if isActive(kind) {
+            onToast("已\(kind.title)，暂不支持取消")
+            return
+        }
         pendingKind = kind
     }
 
@@ -1121,25 +1218,25 @@ private struct ReactionBar: View {
             chickened = initialChickened
             disliked = initialDisliked
         }
+        // 确认弹窗只用于首次 add（已操作在 request 里直接 toast）。
         .alert(
-            pendingKind.map { $0.confirmTitle(isCancel: isActive($0)) } ?? "",
+            pendingKind.map { $0.confirmTitle(isCancel: false) } ?? "",
             isPresented: Binding(
                 get: { pendingKind != nil },
                 set: { if !$0 { pendingKind = nil } }
             ),
             presenting: pendingKind
         ) { kind in
-            let cancel = isActive(kind)
             Button("取消", role: .cancel) { pendingKind = nil }
             Button(
-                cancel ? "确认取消" : "确认",
-                role: (kind == .dislike && !cancel) ? .destructive : nil
+                "确认",
+                role: kind == .dislike ? .destructive : nil
             ) {
                 pendingKind = nil
-                Task { await execute(kind, isCancel: cancel) }
+                Task { await execute(kind, isCancel: false) }
             }
         } message: { kind in
-            Text(kind.confirmMessage(target: targetLabel, isCancel: isActive(kind)))
+            Text(kind.confirmMessage(target: targetLabel, isCancel: false))
         }
     }
 

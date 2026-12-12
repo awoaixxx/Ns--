@@ -67,23 +67,31 @@ final class ScrollChromeController: ObservableObject {
         if currentY <= 0 {
             // Back at the top the TOP bar always shows. The bottom bar
             // does not auto-expand here either: a shrunk/locked capsule
-            // stays shrunk until tapped.
-            topOffset = 0
+            // stays shrunk until tapped. Boundary value already 0:
+            // do not republish @Published every frame.
+            if topOffset != 0 { topOffset = 0 }
             lastScrollY[id] = currentY
             return
         }
         if let last = lastScrollY[id] {
             let delta = currentY - last
-            // Top bar: follows the scroll both ways (down hides, up shows).
-            topOffset = min(topHideDistance, max(0, topOffset + delta))
-            // Bottom bar: while locked, scroll deltas never move it.
-            // Before the latch engages it still follows both ways; once
-            // it reaches the fully-shrunk capsule it latches.
-            if !bottomLocked {
-                let suppressingShrink = delta > 0 && Date() < suppressBottomUntil
-                if !suppressingShrink {
-                    bottomOffset = min(bottomHideDistance, max(0, bottomOffset + delta))
-                    if bottomOffset >= bottomHideDistance { bottomLocked = true }
+            if delta != 0 {
+                // Top bar: follows the scroll both ways (down hides, up shows).
+                // Assign only on change: clamped at a boundary, further
+                // scrolling in the same direction must not republish.
+                let newTop = min(topHideDistance, max(0, topOffset + delta))
+                if newTop != topOffset { topOffset = newTop }
+                // Bottom bar: while locked, scroll deltas never move it.
+                // Before the latch engages it still follows both ways; once
+                // it reaches the fully-shrunk capsule it latches.
+                if !bottomLocked {
+                    let suppressingShrink = delta > 0 && Date() < suppressBottomUntil
+                    if !suppressingShrink {
+                        let newBottom = min(bottomHideDistance,
+                                            max(0, bottomOffset + delta))
+                        if newBottom != bottomOffset { bottomOffset = newBottom }
+                        if bottomOffset >= bottomHideDistance { bottomLocked = true }
+                    }
                 }
             }
         }
@@ -117,16 +125,15 @@ final class ScrollChromeController: ObservableObject {
         }
     }
 
-    /// Tab switch: the new tab's root page starts with both bars shown
-    /// and no pushed pages. This is not scroll auto-expand; it is the
-    /// root-page state. Also the safety net for pushedDepth: any count
-    /// leaked by a destroyed navigation stack is cleared here, and a
-    /// late onDisappear from the old stack is clamped at 0 below.
+    /// Tab switch: the new tab's root page starts with both bars shown.
+    /// This is not scroll auto-expand; it is the root-page state.
+    /// pushedDepth is per-tab state now (tabs stay alive, see
+    /// RootView): RootView saves/restores it around the switch via
+    /// setPushedDepth, reset() must not zero another tab's count.
     func reset() {
         lastScrollY.removeAll()
         bottomLocked = false
         suppressBottomUntil = .distantPast
-        pushedDepth = 0
         guard topOffset != 0 || bottomOffset != 0 else { return }
         withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
             topOffset = 0
@@ -134,7 +141,13 @@ final class ScrollChromeController: ObservableObject {
         }
     }
 
+    func setPushedDepth(_ depth: Int) {
+        let clamped = max(0, depth)
+        if pushedDepth != clamped { pushedDepth = clamped }
+    }
+
     func pushedPageAppeared() { pushedDepth += 1 }
+    // pushedPageDisappeared clamps at 0 (late disappearances).
     func pushedPageDisappeared() { pushedDepth = max(0, pushedDepth - 1) }
 }
 

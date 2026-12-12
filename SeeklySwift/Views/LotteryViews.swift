@@ -113,6 +113,7 @@ struct LotteryCard: View {
     @State private var winnersFailReason: String?
     @State private var retryTick = 0
     @State private var now = Date()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var isDrawn: Bool {
         guard let date = info.drawDate else { return winners != nil }
@@ -143,7 +144,8 @@ struct LotteryCard: View {
                 }
             }
             Divider()
-            if isDrawn {
+            // drawDate 缺失也展示名单区：加载/失败重试不被隐藏。
+            if isDrawn || info.drawDate == nil {
                 drawnSection
             }
             HStack(spacing: 8) {
@@ -157,6 +159,10 @@ struct LotteryCard: View {
                 }
                 if let date = info.drawDate {
                     Text(verbatim: "开奖时间 \(Self.format(date))")
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("开奖时间未知")
                         .font(settings.font(13))
                         .foregroundColor(.secondary)
                 }
@@ -181,28 +187,44 @@ struct LotteryCard: View {
             }
         }
         .task(id: "\(info.url.absoluteString)#\(retryTick)") {
+            let tick = retryTick
             // 还没到开奖时间：等到点再抓（最多等 1 小时内的一次，
-            // 更久的靠下次进详情刷新），不提前误报已开奖。
+            // 更久的靠回前台/下次进详情刷新），不提前误报已开奖。
             if let date = info.drawDate, date > Date() {
                 let wait = date.timeIntervalSinceNow
                 guard wait <= 3600 else { return }
-                try? await Task.sleep(nanoseconds: UInt64((wait + 2) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(max(0, wait + 2) * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 now = Date()
             }
-            guard winners == nil, !loadingWinners else { return }
+            guard winners == nil else { return }
             loadingWinners = true
             winnersFailed = false
             winnersFailReason = nil
             do {
-                winners = try await LotteryRepository().winners(info: info)
+                let result = try await LotteryRepository().winners(info: info)
+                guard tick == retryTick, !Task.isCancelled else {
+                    if tick == retryTick { loadingWinners = false }
+                    return
+                }
+                winners = result
             } catch {
-                if !Task.isCancelled {
+                if tick == retryTick, !Task.isCancelled {
                     winnersFailed = true
                     winnersFailReason = (error as? LotteryError)?.message
                 }
             }
-            loadingWinners = false
+            if tick == retryTick { loadingWinners = false }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 回前台刷新：>1 小时未等到的开奖、或后台期间已开奖，
+            // 在此重新判定并抓名单。
+            guard phase == .active else { return }
+            now = Date()
+            if winners == nil, !loadingWinners,
+               info.drawDate == nil || info.drawDate! <= now {
+                retryTick += 1
+            }
         }
     }
 
@@ -213,6 +235,11 @@ struct LotteryCard: View {
                 .font(settings.font(14, weight: .bold))
                 .foregroundColor(.orange)
             if let winners {
+                if winners.isEmpty {
+                    Text("暂无中奖名单")
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
+                }
                 ForEach(winners) { w in
                     HStack(spacing: 10) {
                         Text(verbatim: String(w.rank))
@@ -263,6 +290,10 @@ struct LotteryCard: View {
                         .foregroundColor(settings.accent)
                         .buttonStyle(.plain)
                 }
+            } else if info.drawDate == nil {
+                Text("开奖时间未知，正在尝试加载中奖名单…")
+                    .font(settings.font(13))
+                    .foregroundColor(.secondary)
             }
         }
     }

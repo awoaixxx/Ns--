@@ -123,6 +123,7 @@ struct AvatarView: View {
     @State private var image: UIImage?
     @State private var loadedKey = ""
     @State private var retryTick = 0
+    @State private var loadFailed = false
     private var identity: String { "\(uid ?? 0)|\(pageURL ?? "")" }
     private var defaultColor: Color {
         let palette: [Color] = [.orange, .blue, .green, .purple, .pink, .teal, .indigo, .brown]
@@ -152,16 +153,19 @@ struct AvatarView: View {
         .clipShape(Circle())
         .task(id: "\(identity)#\(retryTick)") {
             let key = identity
-            if loadedKey != key { image = nil }
+            if loadedKey != key { image = nil; loadFailed = false }
             if let img = await ImageLoader.shared.avatar(uid: uid, pageURL: pageURL,
                                                          maxPixel: size * 3) {
-                image = img; loadedKey = key
+                guard !Task.isCancelled else { return }
+                image = img; loadedKey = key; loadFailed = false
+            } else if !Task.isCancelled {
+                loadFailed = true
             }
         }
         .onAppear {
-            // Failed before (placeholder showing): retry when it reappears.
-            // Failures are never cached, so this can succeed next time.
-            if image == nil || loadedKey != identity { retryTick += 1 }
+            // 只在上次确实失败时重现重试；首次出现/加载中不取消
+            // 在途请求重发。失败不缓存，重试可能成功。
+            if loadFailed { loadFailed = false; retryTick += 1 }
         }
     }
 }
@@ -239,9 +243,12 @@ struct RemoteImageView: View {
     var declaredHeight: Double? = nil
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var loadedURL = ""
+    @State private var retryTick = 0
+    @State private var containerWidth: CGFloat = 0
     var body: some View {
         Group {
-            if let image {
+            if let image, loadedURL == url {
                 // 普通图不放大：照 NS Connect scaledSize scale=min(1,…)
                 // 显示宽不超过原图宽（声明宽优先），小图不再撑满整宽；
                 // 大图整宽、高上限 420 等比缩小。SVG 徽章按原始宽高比
@@ -262,19 +269,32 @@ struct RemoteImageView: View {
                     .font(.footnote).foregroundColor(.secondary)
                     .frame(maxWidth: .infinity).padding(.vertical, 18)
                     .background(Color.secondary.opacity(0.08)).cornerRadius(10)
-                    .onTapGesture { failed = false; Task { await load() } }
+                    .onTapGesture { retryTick += 1 }
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
             }
         }
-        .task(id: url) { await load() }
+        // 实测容器宽：窄容器（引用/楼中楼）高度按容器宽算，
+        // 不再按整屏宽算高导致留白/裁切。
+        .background(
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { if g.size.width > 0 { containerWidth = g.size.width } }
+                    .onChange(of: g.size.width) { _, w in
+                        if w > 0 { containerWidth = w }
+                    }
+            }
+        )
+        .task(id: "\(url)#\(retryTick)") { await load() }
     }
     private func resolvedSize(for image: UIImage, maxWidth: CGFloat) -> CGSize {
         let imgW = max(image.size.width, 1)
         let imgH = max(image.size.height, 1)
         if sticker {
+            // 贴纸固定高 65pt、宽按比例；容器更窄时等比缩小，
+            // 不拉伸变形。
             let w = min(maxWidth, 65 * imgW / imgH)
-            return CGSize(width: w, height: 65)
+            return CGSize(width: w, height: w * imgH / imgW)
         }
         let naturalW: CGFloat
         if let dw = declaredWidth, dw > 0 {
@@ -294,13 +314,21 @@ struct RemoteImageView: View {
         return CGSize(width: w, height: h)
     }
     private var displayHeight: CGFloat {
-        guard let image else { return sticker ? 65 : 120 }
-        return resolvedSize(for: image, maxWidth: UIScreen.main.bounds.width - 32).height
+        guard let image, loadedURL == url else { return sticker ? 65 : 120 }
+        let width = containerWidth > 0
+            ? containerWidth : UIScreen.main.bounds.width - 32
+        return resolvedSize(for: image, maxWidth: width).height
     }
     private func load() async {
+        // 换 URL 先重置状态，不闪上一张图/旧失败态。
+        let requested = url
+        image = nil; failed = false; loadedURL = ""
         let abs = url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
-        image = await ImageLoader.shared.image(url: abs, maxPixel: 1200)
-        failed = image == nil
+        let result = await ImageLoader.shared.image(url: abs, maxPixel: 1200)
+        guard !Task.isCancelled, requested == url else { return }
+        image = result
+        loadedURL = requested
+        failed = result == nil
     }
 }
 
@@ -547,12 +575,17 @@ private struct MagicTabsView: View {
     @State private var selected = 0
     @Environment(\.colorScheme) private var scheme
 
+    /// 标签缩减后 selected 可能越界，展示与取页一律钳制。
+    private var clampedSelected: Int {
+        min(max(selected, 0), max(tabs.count - 1, 0))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(tabs.indices, id: \.self) { i in
-                        let active = i == selected
+                        let active = i == clampedSelected
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) { selected = i }
                         } label: {
@@ -568,9 +601,13 @@ private struct MagicTabsView: View {
                     }
                 }
             }
-            if tabs.indices.contains(selected) {
-                BlocksView(blocks: tabs[selected].blocks, onMention: onMention, onPost: onPost)
+            if tabs.indices.contains(clampedSelected) {
+                BlocksView(blocks: tabs[clampedSelected].blocks,
+                           onMention: onMention, onPost: onPost)
             }
+        }
+        .onChange(of: tabs.count) { _, count in
+            if selected >= count { selected = max(0, count - 1) }
         }
     }
 }
@@ -585,16 +622,7 @@ private struct ANSITerminalView: View {
     @State private var boxWidth: CGFloat = UIScreen.main.bounds.width - 32
 
     private var maxColumns: CGFloat {
-        let plain = ANSIParser.strip(raw)
-        var maxCols = 40
-        for line in plain.split(separator: "\n", omittingEmptySubsequences: false) {
-            var cols = 0
-            for scalar in line.unicodeScalars {
-                cols += scalar.value > 0x2E7F ? 2 : 1
-            }
-            if cols > maxCols { maxCols = cols }
-        }
-        return CGFloat(maxCols)
+        CGFloat(ANSIParser.maxColumns(raw))
     }
 
     private var computedFontSize: CGFloat {
@@ -653,12 +681,54 @@ private struct ANSITerminalView: View {
 
 private enum ANSIParser {
     private static let defaultFG = Color(red: 0.88, green: 0.90, blue: 0.93)
+    private static let regex = try? NSRegularExpression(pattern: "\u{1B}\\[([0-9;]*)m")
+
+    // 解析结果缓存：body 每次重算不再同步编译正则/重解析全文。
+    // 键 = raw + 量化字号，NSCache 自动淘汰，上限 24 条。
+    private final class AttributedBox {
+        let value: AttributedString
+        init(_ v: AttributedString) { value = v }
+    }
+    private static let attributedCache: NSCache<NSString, AttributedBox> = {
+        let c = NSCache<NSString, AttributedBox>()
+        c.countLimit = 24
+        return c
+    }()
+    private static let columnsCache: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 24
+        return c
+    }()
 
     static func strip(_ input: String) -> String {
         input.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
     }
 
+    static func maxColumns(_ input: String) -> Int {
+        let key = input as NSString
+        if let cached = columnsCache.object(forKey: key) { return cached.intValue }
+        var maxCols = 40
+        for line in strip(input).split(separator: "\n", omittingEmptySubsequences: false) {
+            var cols = 0
+            for scalar in line.unicodeScalars {
+                cols += scalar.value > 0x2E7F ? 2 : 1
+            }
+            if cols > maxCols { maxCols = cols }
+        }
+        columnsCache.setObject(NSNumber(value: maxCols), forKey: key)
+        return maxCols
+    }
+
     static func attributed(_ input: String, fontSize: CGFloat) -> AttributedString {
+        let quantized = (fontSize * 10).rounded() / 10
+        let key = "\(quantized)\u{1}\(input)" as NSString
+        if let cached = attributedCache.object(forKey: key) { return cached.value }
+        let result = parse(input, fontSize: quantized)
+        attributedCache.setObject(AttributedBox(result), forKey: key)
+        return result
+    }
+
+    private static func parse(_ input: String, fontSize: CGFloat) -> AttributedString {
         let cleaned = input.replacingOccurrences(of: "\r", with: "")
         var result = AttributedString()
         var fg: Color = defaultFG
@@ -680,7 +750,7 @@ private enum ANSIParser {
         }
 
         let ns = cleaned as NSString
-        guard let regex = try? NSRegularExpression(pattern: "\u{1B}\\[([0-9;]*)m") else {
+        guard let regex else {
             appendSegment(cleaned)
             return result
         }
@@ -813,14 +883,20 @@ enum RichLink {
         if url.scheme == "seekly" {
             let seg = url.pathComponents.dropFirst().first
                 .map { $0.removingPercentEncoding ?? $0 } ?? ""
+            // 无对应回调时不返回 handled，不吞点击。
             if url.host == "user", let uid = Int(seg), uid > 0 {
+                guard let onMention else { return nil }
                 let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first { $0.name == "name" }?.value ?? ""
-                onMention?(uid, q)
+                onMention(uid, q)
             } else if url.host == "mention", !seg.isEmpty {
-                onMention?(0, seg)
+                guard let onMention else { return nil }
+                onMention(0, seg)
             } else if url.host == "post", let pid = Int(seg), pid > 0 {
-                onPost?(pid)
+                guard let onPost else { return nil }
+                onPost(pid)
+            } else {
+                return nil
             }
             return .handled
         }
@@ -850,7 +926,8 @@ enum RichLink {
                .queryItems?.first { $0.name == "t" }?.value?
                .trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty {
-            onMention?(0, name)
+            guard let onMention else { return nil }
+            onMention(0, name)
             return .handled
         }
         // /space/{uid} 与 /space/{name}（NS Connect isUserProfilePath
@@ -858,9 +935,13 @@ enum RichLink {
         if comps.count == 2, comps[0] == "space" {
             let seg = comps[1].removingPercentEncoding ?? comps[1]
             if let uid = Int(seg), uid > 0 {
-                onMention?(uid, "")
+                guard let onMention else { return nil }
+                onMention(uid, "")
             } else if !seg.isEmpty {
-                onMention?(0, seg)
+                guard let onMention else { return nil }
+                onMention(0, seg)
+            } else {
+                return nil
             }
             return .handled
         }
@@ -870,12 +951,15 @@ enum RichLink {
             let parts = comps[0].dropFirst(5).split(separator: "-")
             if let first = parts.first, let pid = Int(first), pid > 0,
                parts.count <= 2 {
-                onPost?(pid)
+                guard let onPost else { return nil }
+                onPost(pid)
                 return .handled
             }
         }
-        // 其余站内路径：app 内已登录 WebView，绝不落系统浏览器。
-        onInternalWeb?(resolved)
+        // 其余站内路径：app 内已登录 WebView；无回调时不吞点击，
+        // 返回 nil 交调用方处理。
+        guard let onInternalWeb else { return nil }
+        onInternalWeb(resolved)
         return .handled
     }
 }

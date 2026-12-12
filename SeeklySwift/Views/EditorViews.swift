@@ -16,14 +16,21 @@ struct MarkdownTextView: UIViewRepresentable {
         return tv
     }
     func updateUIView(_ tv: UITextView, context: Context) {
-        if tv.text != text { tv.text = text }
         controller.textView = tv
+        // 中文输入法组合态（markedText）期间不回写文本，
+        // 否则会打断拼音组合、丢字。
+        guard tv.markedTextRange == nil else { return }
+        if tv.text != text { tv.text = text }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MarkdownTextView
         init(_ p: MarkdownTextView) { parent = p }
-        func textViewDidChange(_ tv: UITextView) { parent.text = tv.text }
+        func textViewDidChange(_ tv: UITextView) {
+            // 组合态不回写 binding；组合结束会再触发一次 didChange 同步。
+            guard tv.markedTextRange == nil else { return }
+            parent.text = tv.text
+        }
     }
 }
 
@@ -63,13 +70,20 @@ final class EditorController: ObservableObject {
         let lineRange = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: 0))
         let line = ns.substring(with: lineRange)
         if line.hasPrefix(prefix) {
-            let new = ns.replacingCharacters(in: NSRange(location: lineRange.location, length: (prefix as NSString).length), with: "")
+            let preLen = (prefix as NSString).length
+            let new = ns.replacingCharacters(in: NSRange(location: lineRange.location, length: preLen), with: "")
             tv.text = new; binding.wrappedValue = new
+            // 取消前缀后恢复选区（整体左移前缀长度，不越过行首）。
+            tv.selectedRange = NSRange(
+                location: max(lineRange.location, range.location - preLen),
+                length: range.length)
         } else if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 空行在行首插入，不替换（可能跨多行的）当前选区。
             let ins = prefix + placeholder
-            let new = ns.replacingCharacters(in: range, with: ins)
+            let new = ns.replacingCharacters(
+                in: NSRange(location: lineRange.location, length: 0), with: ins)
             tv.text = new; binding.wrappedValue = new
-            tv.selectedRange = NSRange(location: range.location + (prefix as NSString).length,
+            tv.selectedRange = NSRange(location: lineRange.location + (prefix as NSString).length,
                                        length: (placeholder as NSString).length)
         } else {
             let new = ns.replacingCharacters(in: NSRange(location: lineRange.location, length: 0), with: prefix)
@@ -99,12 +113,15 @@ struct MarkdownToolbar: View {
     @ObservedObject var controller: EditorController
     var onPreview: () -> Void
     var onPickImage: () -> Void
+    /// 图片上传中禁用选图，防并发上传互相覆盖插入位置。
+    var pickImageDisabled: Bool = false
     @State private var expanded: Bool
     init(text: Binding<String>, controller: EditorController,
          onPreview: @escaping () -> Void, onPickImage: @escaping () -> Void,
-         startExpanded: Bool = false) {
+         startExpanded: Bool = false, pickImageDisabled: Bool = false) {
         _text = text; self.controller = controller
         self.onPreview = onPreview; self.onPickImage = onPickImage
+        self.pickImageDisabled = pickImageDisabled
         _expanded = State(initialValue: startExpanded)
     }
     var body: some View {
@@ -156,7 +173,7 @@ struct MarkdownToolbar: View {
             // 常驻行：图片点按直接选图上传（不弹格式菜单），
             // 四角框展开按钮切换更多格式面板。
             HStack(spacing: 4) {
-                tool("photo", "图片") { onPickImage() }
+                tool("photo", "图片", disabled: pickImageDisabled) { onPickImage() }
                 tool("link", "链接") {
                     controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
                 }
@@ -179,15 +196,17 @@ struct MarkdownToolbar: View {
         }
         .background(.ultraThinMaterial)
     }
-    private func tool(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func tool(_ icon: String, _ label: String, disabled: Bool = false,
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.system(size: 16))
                 Text(label).font(.system(size: 9))
             }
             .frame(width: 46, height: 40)
-            .foregroundColor(.primary)
+            .foregroundColor(disabled ? .secondary : .primary)
         }
+        .disabled(disabled)
     }
 }
 
@@ -220,19 +239,37 @@ struct EditorSheet: View {
     @State private var uploading = false
     @State private var uploadProgress: Double = 0
     @State private var confirmFee: String?
+    @State private var showDiscardConfirm = false
     @StateObject private var controller = EditorController()
+    /// 打开时的初始内容：放弃确认只在真正改过时才弹，
+    /// 编辑已有评论/帖子未改动直接取消不打扰。
+    private let initialText: String
+    private let initialTitle: String
+    private let initialCategory: Category
+    private let initialRank: Int
 
     init(mode: Mode, onDone: @escaping () -> Void) {
         self.mode = mode; self.onDone = onDone
         switch mode {
-        case .reply(_, let initial, _): _text = State(initialValue: initial)
-        case .edit(_, let initial): _text = State(initialValue: initial)
+        case .reply(_, let initial, _):
+            _text = State(initialValue: initial)
+            initialText = initial; initialTitle = ""
+            initialCategory = .daily; initialRank = 0
+        case .edit(_, let initial):
+            _text = State(initialValue: initial)
+            initialText = initial; initialTitle = ""
+            initialCategory = .daily; initialRank = 0
         case .editPost(_, let t, let c, let cat, let r):
             _text = State(initialValue: c)
             _title = State(initialValue: t)
             _category = State(initialValue: cat)
             _rank = State(initialValue: r)
-        default: _text = State(initialValue: "")
+            initialText = c; initialTitle = t
+            initialCategory = cat; initialRank = r
+        case .newPost:
+            _text = State(initialValue: "")
+            initialText = ""; initialTitle = ""
+            initialCategory = .daily; initialRank = 0
         }
     }
     private var expandFormats: Bool {
@@ -251,8 +288,18 @@ struct EditorSheet: View {
         }
     }
     private var canSend: Bool {
-        !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // 上传中不许发布：图片 Markdown 还没插入正文，提前发会丢图。
+        !sending && !uploading
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!isPostMode || !title.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
+    private var isPreviewing: Bool { isPostMode && showPreviewTab }
+    private var hasUnsavedChanges: Bool {
+        text != initialText || title != initialTitle
+            || (isPostMode && (category != initialCategory || rank != initialRank))
+    }
+    private func requestDismiss() {
+        if hasUnsavedChanges { showDiscardConfirm = true } else { dismiss() }
     }
     var body: some View {
         NavigationStack {
@@ -290,7 +337,7 @@ struct EditorSheet: View {
                         }
                     }
                 }
-                if showStickers {
+                if showStickers && !isPreviewing {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
                         ForEach(local.stickers, id: \.self) { s in
                             Button(s) { controller.insert(s, binding: $text) }.font(.system(size: 26))
@@ -307,6 +354,8 @@ struct EditorSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.ultraThinMaterial)
                 }
+                // 预览 Tab 隐藏编辑工具栏：预览态插语法看不见效果还改文。
+                if !isPreviewing {
                 Divider()
                 HStack(spacing: 0) {
                     MarkdownToolbar(text: $text, controller: controller,
@@ -314,10 +363,12 @@ struct EditorSheet: View {
                                         if isPostMode { showPreviewTab = true } else { showPreview = true }
                                     },
                                     onPickImage: {
+                                        guard !uploading else { return }
                                         if NodeImageKey.isAuthorized { showPhotoPicker = true }
                                         else { showNodeImageAuth = true }
                                     },
-                                    startExpanded: expandFormats)
+                                    startExpanded: expandFormats,
+                                    pickImageDisabled: uploading)
                     Button { showStickers.toggle() } label: {
                         Image(systemName: "face.smiling").font(.system(size: 18))
                             .frame(width: 44, height: 44)
@@ -334,13 +385,14 @@ struct EditorSheet: View {
                     .foregroundColor(.primary)
                     .accessibilityLabel("收起键盘")
                 }
+                }
             }
             .navigationBarHidden(isPostMode)
             .navigationTitle(navTitle).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !isPostMode {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(settings.t("取消")) { dismiss() }
+                        Button(settings.t("取消")) { requestDismiss() }
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button(sending ? "发送中…" : settings.t("发送")) { Task { await send() } }
@@ -369,18 +421,27 @@ struct EditorSheet: View {
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
+                guard !uploading else { photoItem = nil; return }
                 Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        uploading = true; uploadProgress = 0
-                        do {
-                            let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { p in
-                                Task { @MainActor in uploadProgress = p }
-                            }
-                            controller.insert("\n![图片](\(url))\n", binding: $text)
-                        } catch { self.error = "图片上传失败：\(error.localizedDescription)" }
-                        uploading = false
+                    uploading = true; uploadProgress = 0
+                    defer { uploading = false; photoItem = nil }
+                    let data: Data
+                    do {
+                        guard let loaded = try await item.loadTransferable(type: Data.self) else {
+                            self.error = "读取所选图片失败，请重新选择"
+                            return
+                        }
+                        data = loaded
+                    } catch {
+                        self.error = "读取所选图片失败：\(error.localizedDescription)"
+                        return
                     }
-                    photoItem = nil
+                    do {
+                        let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { p in
+                            Task { @MainActor in uploadProgress = p }
+                        }
+                        controller.insert("\n![图片](\(url))\n", binding: $text)
+                    } catch { self.error = "图片上传失败：\(error.localizedDescription)" }
                 }
             }
             .alert("提示", isPresented: .constant(error != nil)) {
@@ -390,13 +451,22 @@ struct EditorSheet: View {
                 Button("取消", role: .cancel) { confirmFee = nil }
                 Button("继续") { confirmFee = nil; Task { await send() } }
             } message: { Text(confirmFee ?? "") }
+            // 有未发送改动时禁止下滑误关，取消走放弃确认。
+            .interactiveDismissDisabled(hasUnsavedChanges || uploading || sending)
+            .confirmationDialog("放弃编辑？", isPresented: $showDiscardConfirm,
+                                titleVisibility: .visible) {
+                Button("放弃", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            } message: {
+                Text("未发送的内容将丢失")
+            }
         }
     }
 
     // 图3顶栏：取消胶囊 / 发新帖 / 发布胶囊
     private var postHeader: some View {
         HStack {
-            Button { dismiss() } label: {
+            Button { requestDismiss() } label: {
                 Text("取消").font(settings.font(16))
                     .padding(.horizontal, 22).padding(.vertical, 10)
                     .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
@@ -467,6 +537,7 @@ struct EditorSheet: View {
         .buttonStyle(.plain)
     }
     private func attemptSend() {
+        guard canSend else { return }
         // 收费确认：内版发帖 5 鸡腿；已有主题改私有 10 鸡腿
         if case .newPost = mode, category == .inside {
             confirmFee = "内版发帖收取 5 鸡腿手续费，继续发布？"
@@ -477,6 +548,7 @@ struct EditorSheet: View {
         }
     }
     private func send() async {
+        guard !uploading, !sending else { return }
         sending = true; defer { sending = false }
         do {
             switch mode {
@@ -741,7 +813,27 @@ struct NodeImageAuthWebView: UIViewRepresentable {
                 }
             }
         }
-        func stop() { timer?.invalidate(); timer = nil }
+        func stop() {
+            // 关闭后置 done，定时器/延时提取/桥消息全部失效（P1-7）
+            done = true
+            timer?.invalidate(); timer = nil
+            popupWebView?.removeFromSuperview(); popupWebView = nil
+        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            reportNavigationFailure(webView, error)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            reportNavigationFailure(webView, error)
+        }
+        private func reportNavigationFailure(_ webView: WKWebView, _ error: Error) {
+            guard !done, webView === self.webView else { return }
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+            if !failureReported {
+                failureReported = true
+                onFailure?("授权页面加载失败：\(error.localizedDescription)")
+            }
+        }
 
         private func extract() {
             guard !done, let wv = webView,

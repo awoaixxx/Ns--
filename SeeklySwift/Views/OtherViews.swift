@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import PhotosUI
 
 struct HistoryView: View {
     @ObservedObject var chrome: ScrollChromeController
@@ -47,62 +48,120 @@ struct SearchView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var target: PostListTarget?
-    @State private var hot: [PostSummary] = []
+    @State private var hotPeriod: HotPeriod = .day
+    @State private var hotCache: [HotPeriod: [PostSummary]] = [:]
+    @State private var hotLoading = false
+    @State private var searchTask: Task<Void, Never>?
+    /// 递增令牌：旧搜索被取消后其 defer/回写不得清掉新搜索的加载态或覆盖结果。
+    @State private var searchToken = 0
     @FocusState private var focused: Bool
+
+    private var currentHot: [PostSummary] { hotCache[hotPeriod] ?? [] }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    // 1. 搜索框
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundColor(.secondary)
                         TextField("搜索帖子", text: $keyword)
                             .focused($focused).submitLabel(.search)
-                            .onSubmit { Task { await search(keyword) } }
+                            .onSubmit { triggerSearch(keyword) }
                         if !keyword.isEmpty {
-                            Button { keyword = ""; results = [] } label: {
+                            Button {
+                                searchTask?.cancel()
+                                searchToken += 1
+                                keyword = ""
+                                results = []
+                                error = nil
+                                loading = false
+                            } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                             }
                         }
                     }
                     .padding(12).background(Color.secondary.opacity(0.1)).cornerRadius(14)
                     .padding(16)
-                    if results.isEmpty && !loading && !hot.isEmpty {
-                        HStack(spacing: 6) {
+
+                    // 2. 搜索历史（排在热榜上方）
+                    if results.isEmpty && !loading && !local.searchKeywords.isEmpty {
+                        HStack {
+                            Text("搜索历史").font(settings.font(15, weight: .semibold))
+                            Spacer()
+                            Button("清空") { local.clearKeywords() }.font(.footnote)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], spacing: 10) {
+                            ForEach(local.searchKeywords, id: \.self) { k in
+                                Button(k) {
+                                    keyword = k
+                                    triggerSearch(k)
+                                }
+                                .font(.footnote)
+                                .lineLimit(1)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Color.secondary.opacity(0.1))
+                                .cornerRadius(16)
+                                .foregroundColor(.primary)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                    }
+
+                    // 3. 热榜（日榜 / 周榜 / 月榜）
+                    if results.isEmpty && !loading {
+                        HStack(spacing: 8) {
                             Image(systemName: "flame.fill").foregroundColor(.red)
                             Text("热榜").font(settings.font(15, weight: .semibold))
                             Spacer()
-                        }.padding(.horizontal, 16).padding(.top, 4)
-                        ForEach(Array(hot.prefix(10).enumerated()), id: \.element.id) { i, post in
-                            HStack(spacing: 4) {
-                                Text(verbatim: String(i + 1)).font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(i < 3 ? .red : .secondary).frame(width: 28)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { target = .post(post); local.recordView(post) }
-                                PostRow(post: post,
-                                        onOpen: { target = .post(post); local.recordView(post) })
-                            }
-                            Divider().padding(.leading, 16)
-                        }
-                    }
-                    if results.isEmpty && !loading {
-                        if !local.searchKeywords.isEmpty {
-                            HStack {
-                                Text("搜索历史").font(settings.font(15, weight: .semibold))
-                                Spacer()
-                                Button("清空") { local.clearKeywords() }.font(.footnote)
-                            }.padding(.horizontal, 16)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], spacing: 10) {
-                                ForEach(local.searchKeywords, id: \.self) { k in
-                                    Button(k) { keyword = k; Task { await search(k) } }
-                                        .font(.footnote).padding(.horizontal, 12).padding(.vertical, 7)
-                                        .background(Color.secondary.opacity(0.1)).cornerRadius(16)
-                                        .foregroundColor(.primary)
+                            Picker("", selection: $hotPeriod) {
+                                ForEach(HotPeriod.allCases) { p in
+                                    Text(p.rawValue).tag(p)
                                 }
-                            }.padding(16)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 186)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+
+                        if hotLoading && currentHot.isEmpty {
+                            ProgressView().padding(24)
+                        } else if currentHot.isEmpty {
+                            Button("热榜加载失败，点击重试") {
+                                Task { await loadHot(period: hotPeriod, force: true) }
+                            }
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .padding(24)
+                        } else {
+                            ForEach(Array(currentHot.prefix(20).enumerated()), id: \.element.id) { i, post in
+                                HStack(spacing: 4) {
+                                    Text(verbatim: String(i + 1))
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(i < 3 ? .red : .secondary)
+                                        .frame(width: 28)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { target = .post(post); local.recordView(post) }
+                                    PostRow(post: post,
+                                            onOpen: { target = .post(post); local.recordView(post) })
+                                }
+                                Divider().padding(.leading, 16)
+                            }
                         }
                     }
+
                     if loading { ProgressView().padding(20) }
-                    if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
+                    if let error {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .padding(16)
+                    }
                     ForEach(results, id: \.listID) { post in
                         VStack(spacing: 0) {
                             PostRow(post: post,
@@ -114,21 +173,60 @@ struct SearchView: View {
                 }
                 .scrollChromeTracker(id: "search")
             }
+            .refreshable {
+                if results.isEmpty {
+                    await loadHot(period: hotPeriod, force: true)
+                } else {
+                    searchTask?.cancel()
+                    searchToken += 1
+                    await performSearch(keyword, token: searchToken)
+                }
+            }
+            .scrollBounceBehavior(.always)
             .scrollChrome(chrome, id: "search")
             .navigationTitle(settings.t("搜索"))
             .postListDestination($target)
             .onChange(of: target?.id) { _, id in if id != nil { chrome.expand() } }
-            .task { hot = (try? await PostRepository().hot()) ?? [] }
+            .task(id: hotPeriod) { await loadHot(period: hotPeriod, force: false) }
         }
     }
-    private func search(_ k: String) async {
-        let t = k.trimmingCharacters(in: .whitespaces)
+
+    private func loadHot(period: HotPeriod, force: Bool) async {
+        if !force, let cached = hotCache[period], !cached.isEmpty {
+            hotLoading = false
+            return
+        }
+        hotLoading = true
+        // 切到别的周期后，旧请求的收尾不得清掉新周期的加载态。
+        defer { if hotPeriod == period { hotLoading = false } }
+        if let list = try? await PostRepository().hot(period: period), !list.isEmpty {
+            hotCache[period] = list
+        }
+    }
+
+    private func triggerSearch(_ k: String) {
+        searchTask?.cancel()
+        searchToken += 1
+        let token = searchToken
+        searchTask = Task { await performSearch(k, token: token) }
+    }
+
+    private func performSearch(_ k: String, token: Int) async {
+        let t = k.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        local.addKeyword(t); loading = true; error = nil
-        defer { loading = false }
-        do { results = try await PostRepository().search(t, page: 1)
-            if results.isEmpty { error = "没有找到相关帖子" } }
-        catch { self.error = error.localizedDescription }
+        local.addKeyword(t)
+        loading = true
+        error = nil
+        defer { if token == searchToken { loading = false } }
+        do {
+            let list = try await PostRepository().search(t, page: 1)
+            guard !Task.isCancelled, token == searchToken else { return }
+            results = list
+            if list.isEmpty { error = "没有找到相关帖子" }
+        } catch {
+            guard !Task.isCancelled, token == searchToken else { return }
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -136,62 +234,86 @@ struct SearchView: View {
 struct MessagesView: View {
     @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
-    @State private var tab = 0 // 0私信 1回复 2@ 3系统
+    @EnvironmentObject var session: SessionStore
+    @State private var tab = 0 // 0私信 1回复 2@我
     @State private var threads: [MessageThread] = []
     @State private var notices: [NoticeItem] = []
     @State private var loading = false
     @State private var error: String?
     @State private var msgTarget: MsgTarget?
+    /// 上次加载所属账号：切号后先清旧账号列表，免得加载失败时还留着上个号的私信/通知。
+    @State private var loadedAccountID: String?
+
     enum MsgTarget: Identifiable, Hashable {
         case chat(MessageThread)
         case user(uid: Int, name: String)
+        case post(Int)
         var id: String {
             switch self {
             case .chat(let t): return "c-\(t.uid)"
             case .user(let uid, let name): return "u-\(uid)-\(name)"
+            case .post(let pid): return "p-\(pid)"
             }
         }
     }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("", selection: $tab) {
-                    Text("私信").tag(0); Text("回复").tag(1); Text("@我").tag(2); Text("系统").tag(3)
+                    Text("私信").tag(0)
+                    Text("回复").tag(1)
+                    Text("@我").tag(2)
                 }
-                .pickerStyle(.segmented).padding(14)
+                .pickerStyle(.segmented)
+                .padding(14)
+
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if loading { ProgressView().padding(24) }
-                        if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
+                        if let error {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .padding(16)
+                        }
                         if tab == 0 {
                             ForEach(threads) { t in
                                 HStack(spacing: 12) {
-                                        UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
-                                                       onTap: { msgTarget = .user(uid: $0, name: $1) }) {
-                                            AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: sanitizedDisplayName(t.name, uid: t.uid))
-                                        }
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack {
-                                                UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
-                                                               onTap: { msgTarget = .user(uid: $0, name: $1) }) {
-                                                    Text(sanitizedDisplayName(t.name, uid: t.uid))
-                                                        .font(settings.font(15, weight: .semibold))
-                                                        .foregroundColor(.primary)
-                                                        .padding(.vertical, 2).contentShape(Rectangle())
-                                                }
-                                                Spacer()
-                                                Text(t.timeText).font(.footnote).foregroundColor(.secondary)
+                                    UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                                                   onTap: { msgTarget = .user(uid: $0, name: $1) }) {
+                                        AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46,
+                                                   name: sanitizedDisplayName(t.name, uid: t.uid))
+                                    }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid),
+                                                           onTap: { msgTarget = .user(uid: $0, name: $1) }) {
+                                                Text(sanitizedDisplayName(t.name, uid: t.uid))
+                                                    .font(settings.font(15, weight: .semibold))
+                                                    .foregroundColor(.primary)
+                                                    .padding(.vertical, 2)
+                                                    .contentShape(Rectangle())
                                             }
-                                            HStack {
-                                                Text(t.lastText).font(settings.font(14)).foregroundColor(.secondary).lineLimit(1)
-                                                Spacer()
-                                                if t.unread > 0 {
-                                                    Text(verbatim: String(t.unread)).font(.caption2).foregroundColor(.white)
-                                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                                        .background(Color.red).clipShape(Capsule())
-                                                }
+                                            Spacer()
+                                            Text(t.timeText).font(.footnote).foregroundColor(.secondary)
+                                        }
+                                        HStack {
+                                            Text(t.lastText)
+                                                .font(settings.font(14))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if t.unread > 0 {
+                                                Text(verbatim: String(t.unread))
+                                                    .font(.caption2)
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                                    .background(Color.red)
+                                                    .clipShape(Capsule())
                                             }
                                         }
+                                    }
                                 }
                                 .padding(.horizontal, 16).padding(.vertical, 10)
                                 .contentShape(Rectangle())
@@ -203,18 +325,54 @@ struct MessagesView: View {
                             }
                         } else {
                             ForEach(notices) { n in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        if n.unread { Circle().fill(Color.red).frame(width: 7, height: 7) }
-                                        Text(n.title.isEmpty ? "通知" : n.title)
-                                            .font(settings.font(15, weight: .semibold))
-                                        Spacer()
-                                        Text(n.timeText).font(.footnote).foregroundColor(.secondary)
+                                HStack(alignment: .top, spacing: 10) {
+                                    // 消息场景（非帖子列表）：点头像进对方主页，整行进帖子。
+                                    if let uid = n.uid, uid > 0 {
+                                        UserProfileTap(uid: uid, name: "",
+                                                       onTap: { msgTarget = .user(uid: $0, name: $1) }) {
+                                            AvatarView(uid: uid, pageURL: n.avatarURL, size: 38, name: n.title)
+                                        }
+                                    } else {
+                                        Color.clear.frame(width: 38, height: 38)
                                     }
-                                    Text(n.body).font(settings.font(14)).foregroundColor(.secondary)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            if n.unread {
+                                                Circle().fill(Color.red).frame(width: 7, height: 7)
+                                            }
+                                            Text(n.title.isEmpty ? "通知" : n.title)
+                                                .font(settings.font(15, weight: .semibold))
+                                                .foregroundColor(.primary)
+                                                .lineLimit(2)
+                                            Spacer()
+                                            Text(n.timeText).font(.footnote).foregroundColor(.secondary)
+                                        }
+                                        HStack {
+                                            Text(n.body)
+                                                .font(settings.font(14))
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(2)
+                                            Spacer()
+                                            if n.postID != nil {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundColor(.secondary.opacity(0.6))
+                                            }
+                                        }
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 16).padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if let pid = n.postID, pid > 0 {
+                                        chrome.expand()
+                                        msgTarget = .post(pid)
+                                    } else if let uid = n.uid, uid > 0 {
+                                        chrome.expand()
+                                        msgTarget = .user(uid: uid, name: "")
+                                    }
+                                }
                                 Divider().padding(.leading, 16)
                             }
                             if notices.isEmpty && !loading && error == nil {
@@ -232,22 +390,50 @@ struct MessagesView: View {
             .navigationTitle(settings.t("消息"))
             .navigationDestination(item: $msgTarget) { t in
                 switch t {
-                case .chat(let thread): ChatView(thread: thread)
-                case .user(let uid, let name): UserProfileView(uid: uid, name: name)
+                case .chat(let thread):
+                    ChatView(thread: thread)
+                case .user(let uid, let name):
+                    UserProfileView(uid: uid, name: name)
+                case .post(let pid):
+                    PostDetailView(summary: PostSummary(
+                        id: pid, title: "", author: "", authorUID: nil,
+                        avatarURL: nil, level: nil, timeText: "", category: "",
+                        views: 0, comments: 0, countsKnown: false))
                 }
             }
-            .task(id: tab) { await load() }
+            .task(id: "\(session.currentID)-\(tab)") { await load() }
         }
     }
+
     private func load() async {
-        loading = true; error = nil; defer { loading = false }
+        let currentTab = tab
+        let accountID = session.currentID
+        loading = true
+        error = nil
+        if loadedAccountID != accountID {
+            threads = []
+            notices = []
+            loadedAccountID = accountID
+        }
+        if currentTab != 0 { notices = [] }
+        defer { if tab == currentTab { loading = false } }
         do {
-            if tab == 0 { threads = try await MessageRepository().threads() }
-            else {
-                let type = ["", "reply", "mention", "system"][tab]
-                notices = try await MessageRepository().notifications(type: type)
+            if currentTab == 0 {
+                let list = try await MessageRepository().threads()
+                guard !Task.isCancelled, tab == currentTab,
+                      session.currentID == accountID else { return }
+                threads = list
+            } else {
+                let type = currentTab == 1 ? "reply" : "mention"
+                let list = try await MessageRepository().notifications(type: type)
+                guard !Task.isCancelled, tab == currentTab,
+                      session.currentID == accountID else { return }
+                notices = list
             }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            guard !Task.isCancelled, tab == currentTab else { return }
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -256,58 +442,215 @@ struct ChatView: View {
     @EnvironmentObject var settings: AppSettings
     @State private var messages: [ChatMessage] = []
     @State private var text = ""
+    @State private var loading = false
     @State private var error: String?
     @State private var sending = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var showNodeImageAuth = false
+    @State private var uploadingImage = false
+
+    private var canSend: Bool {
+        !sending && !uploadingImage && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 10) {
+                        if loading && messages.isEmpty {
+                            ProgressView().padding(24)
+                        }
+                        if !loading && messages.isEmpty && error == nil {
+                            Text("暂无私信记录").font(.footnote).foregroundColor(.secondary).padding(30)
+                        }
                         ForEach(messages) { m in
                             HStack {
-                                if m.mine { Spacer() }
-                                VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
-                                    Text(m.text).font(settings.font(15))
-                                        .padding(.horizontal, 12).padding(.vertical, 8)
-                                        .background(m.mine ? Color.orange : Color.secondary.opacity(0.14))
-                                        .foregroundColor(m.mine ? .white : .primary)
-                                        .cornerRadius(16)
+                                if m.mine { Spacer(minLength: 48) }
+                                VStack(alignment: m.mine ? .trailing : .leading, spacing: 3) {
+                                    ChatBubbleContent(text: m.text, mine: m.mine)
                                     Text(m.timeText).font(.caption2).foregroundColor(.secondary)
                                 }
-                                if !m.mine { Spacer() }
-                            }.id(m.id)
+                                if !m.mine { Spacer(minLength: 48) }
+                            }
+                            .id(m.id)
                         }
-                    }.padding(16)
+                    }
+                    .padding(16)
                 }
+                .refreshable { await load() }
                 .onChange(of: messages.count) { _, _ in
-                    if let last = messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                    if let last = messages.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
-            if let error { Text(error).font(.footnote).foregroundColor(.red).padding(.horizontal, 16) }
+
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+            }
+
             HStack(spacing: 10) {
-                TextField("发送私信", text: $text, axis: .vertical).lineLimit(1...4)
+                Button {
+                    if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                    else { showNodeImageAuth = true }
+                } label: {
+                    if uploadingImage {
+                        ProgressView().controlSize(.small).frame(width: 28, height: 28)
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.system(size: 20))
+                            .foregroundColor(.secondary)
+                            .frame(width: 28, height: 28)
+                    }
+                }
+                .accessibilityLabel("上传图片")
+                .disabled(uploadingImage || sending)
+
+                TextField("发送私信", text: $text, axis: .vertical)
+                    .lineLimit(1...4)
                     .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color.secondary.opacity(0.1)).cornerRadius(20)
+                    .background(Color.secondary.opacity(0.1))
+                    .cornerRadius(20)
+
                 Button(sending ? "…" : settings.t("发送")) { Task { await send() } }
-                    .disabled(sending || text.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .foregroundColor(settings.accent)
-            }.padding(12)
+                    .disabled(!canSend)
+                    .foregroundColor(canSend ? settings.accent : .secondary)
+            }
+            .padding(12)
         }
-        .navigationTitle(sanitizedDisplayName(thread.name, uid: thread.uid)).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(sanitizedDisplayName(thread.name, uid: thread.uid))
+        .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
         .task { await load() }
+        .sheet(isPresented: $showNodeImageAuth) {
+            NodeImageAuthSheet { showPhotoPicker = true }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task { await uploadPhoto(item) }
+        }
     }
+
     private func load() async {
-        do { messages = try await MessageRepository().conversation(uid: thread.uid) }
-        catch { self.error = error.localizedDescription }
-    }
-    private func send() async {
-        sending = true; defer { sending = false }
+        loading = true
+        defer { loading = false }
         do {
-            try await MessageRepository().send(uid: thread.uid, content: text)
-            messages.append(ChatMessage(id: UUID().uuidString, mine: true, text: text, timeText: "just now"))
+            messages = try await MessageRepository().conversation(uid: thread.uid)
+            error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func send() async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sending else { return }
+        sending = true
+        error = nil
+        defer { sending = false }
+        do {
+            try await MessageRepository().send(uid: thread.uid, content: trimmed)
+            messages.append(ChatMessage(id: UUID().uuidString, mine: true, text: trimmed, timeText: "just now"))
             text = ""
-        } catch { self.error = "发送失败：\(error.localizedDescription)" }
+        } catch {
+            self.error = "发送失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func uploadPhoto(_ item: PhotosPickerItem) async {
+        guard !uploadingImage else { photoItem = nil; return }
+        uploadingImage = true
+        error = nil
+        defer {
+            uploadingImage = false
+            photoItem = nil
+        }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                error = "读取所选图片失败"
+                return
+            }
+            let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { _ in }
+            if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
+            text += "![图片](\(url))\n"
+        } catch {
+            self.error = "图片上传失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+/// 私信气泡渲染：自动拆分文本与 Markdown 图片 `![...](url)`
+private struct ChatBubbleContent: View {
+    let text: String
+    let mine: Bool
+    @EnvironmentObject var settings: AppSettings
+
+    private enum Segment: Identifiable {
+        case text(Int, String)
+        case image(Int, String)
+        var id: Int {
+            switch self {
+            case .text(let i, _), .image(let i, _): return i
+            }
+        }
+    }
+
+    private var segments: [Segment] {
+        let pattern = #"!\[[^\]]*\]\((https?://[^)\s]+)\)"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else {
+            return [.text(0, text)]
+        }
+        let ns = text as NSString
+        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [.text(0, text)] }
+        var out: [Segment] = []
+        var cursor = 0
+        var idx = 0
+        for m in matches {
+            if m.range.location > cursor {
+                let piece = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !piece.isEmpty { out.append(.text(idx, piece)); idx += 1 }
+            }
+            let url = ns.substring(with: m.range(at: 1))
+            out.append(.image(idx, url)); idx += 1
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { out.append(.text(idx, tail)) }
+        }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
+            ForEach(segments) { seg in
+                switch seg {
+                case .text(_, let str):
+                    Text(str)
+                        .font(settings.font(15))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(mine ? Color.orange : Color.secondary.opacity(0.14))
+                        .foregroundColor(mine ? .white : .primary)
+                        .cornerRadius(16)
+                case .image(_, let url):
+                    // 当前 RemoteImageView 只有 maxHeight 参数（无文档写的 maxWidth），
+                    // 用 maxHeight 封顶 + 外框限宽适配。
+                    RemoteImageView(url: url, maxHeight: 220)
+                        .frame(maxWidth: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
     }
 }
 
@@ -327,6 +670,20 @@ struct UserProfileView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var following = false
+    /// 关注请求在途锁，防连点把 add/del 发反。
+    @State private var togglingFollow = false
+    /// 主题帖/评论 Tab 的加载态/错误态/分页（P1-9）。
+    /// userPosts(page:) 接口支持分页；无 hasMore 字段，
+    /// 以「下一页为空或全是已见行」判定到底，不假分页。
+    @State private var tabLoading = false
+    @State private var tabError: String?
+    @State private var loadingMoreTab = false
+    @State private var postsPage = 0
+    @State private var commentsPage = 0
+    @State private var postsHasMore = false
+    @State private var commentsHasMore = false
+    /// posts/comments 当前所属 uid，uid 解析/变化时重置 Tab 数据。
+    @State private var tabLoadedUID: Int?
     @State private var selected: PostSummary?
     @State private var toast: String?
     /// 介绍/签名/Readme 的 @ 与站内帖子链接共用单一目的地
@@ -353,7 +710,7 @@ struct UserProfileView: View {
         ScrollView {
             VStack(spacing: 10) {
                 header
-                if !isSelf { actionButtons }
+                if !isSelf && uid > 0 { actionButtons }
                 tabBar
                 if loading { ProgressView().padding(24) }
                 if let error {
@@ -365,7 +722,11 @@ struct UserProfileView: View {
                 }
                 switch tab {
                 case 1:
-                    if posts.isEmpty && !loading {
+                    if tabLoading && posts.isEmpty {
+                        ProgressView().padding(24)
+                    } else if let tabError, posts.isEmpty {
+                        tabErrorRow(tabError)
+                    } else if posts.isEmpty && uid > 0 {
                         Text("暂无主题帖").foregroundColor(.secondary).padding(30)
                     }
                     VStack(spacing: 0) {
@@ -377,8 +738,13 @@ struct UserProfileView: View {
                             }
                         }
                     }
+                    tabFooter(hasMore: postsHasMore, isEmpty: posts.isEmpty)
                 case 2:
-                    if comments.isEmpty && !loading {
+                    if tabLoading && comments.isEmpty {
+                        ProgressView().padding(24)
+                    } else if let tabError, comments.isEmpty {
+                        tabErrorRow(tabError)
+                    } else if comments.isEmpty && uid > 0 {
                         Text("暂无评论").foregroundColor(.secondary).padding(30)
                     }
                     VStack(spacing: 8) {
@@ -403,6 +769,7 @@ struct UserProfileView: View {
                         }.buttonStyle(.plain)
                     }
                     }
+                    tabFooter(hasMore: commentsHasMore, isEmpty: comments.isEmpty)
                 default:
                     overview
                 }
@@ -428,7 +795,7 @@ struct UserProfileView: View {
             }
         }
         .task { await load() }
-        .task(id: tab) { await loadTab() }
+        .task(id: "\(uid)-\(tab)") { await loadTab() }
         .overlay(alignment: .bottom) {
             if let toast {
                 Text(toast).font(.footnote).foregroundColor(.white)
@@ -448,6 +815,8 @@ struct UserProfileView: View {
             Spacer()
             Text(displayName).font(settings.font(16, weight: .semibold)).lineLimit(1)
             Spacer()
+            // uid 未解析（<=0）时复制链接/UID、屏蔽都无意义且会复制错值，直接隐藏菜单。
+            if uid > 0 {
             Menu {
                 Button("复制主页链接") {
                     UIPasteboard.general.string = "\(NSConfig.base)/space/\(uid)"
@@ -471,6 +840,9 @@ struct UserProfileView: View {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.primary).frame(width: 40, height: 40)
             }.glassCapsule(radius: 20)
+            } else {
+                Color.clear.frame(width: 40, height: 40)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
@@ -536,7 +908,10 @@ struct UserProfileView: View {
     private var actionButtons: some View {
         HStack(spacing: 12) {
             Button {
+                guard uid > 0, !togglingFollow else { return }
+                togglingFollow = true
                 Task {
+                    defer { togglingFollow = false }
                     do {
                         try await ActionRepository().follow(uid: uid)
                         following.toggle()
@@ -547,13 +922,14 @@ struct UserProfileView: View {
                     } catch { showToast("操作失败") }
                 }
             } label: {
-                Text(following ? "已关注" : "关注")
+                Text(togglingFollow ? "…" : (following ? "已关注" : "关注"))
                     .font(settings.font(15, weight: .semibold))
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
                     .background(following ? Color.secondary.opacity(0.15) : settings.accent)
                     .foregroundColor(following ? .primary : .white)
                     .cornerRadius(12)
             }
+            .disabled(togglingFollow || uid <= 0)
             NavigationLink {
                 ChatView(thread: MessageThread(uid: uid, name: displayName,
                                                avatarURL: user?.avatarURL,
@@ -645,11 +1021,104 @@ struct UserProfileView: View {
             user = u; following = u.following
         } catch { self.error = error.localizedDescription }
     }
-    private func loadTab() async {
-        if tab == 1 && posts.isEmpty {
-            posts = (try? await PostRepository().userPosts(uid: uid, tab: "posts", page: 1)) ?? []
-        } else if tab == 2 && comments.isEmpty {
-            comments = (try? await PostRepository().userPosts(uid: uid, tab: "comments", page: 1)) ?? []
+    /// Tab 首屏错误行（无数据时）：错误文案 + 重试，不再吞错闪「暂无」。
+    private func tabErrorRow(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Text(message).font(.footnote).foregroundColor(.secondary)
+            Button("重试") { Task { await loadTab(force: true) } }
+                .font(.footnote.weight(.semibold))
+        }.padding(.horizontal, 16).padding(.vertical, 24)
+    }
+
+    /// Tab 底部：加载更多 / 加载中 / 分页错误重试。
+    @ViewBuilder
+    private func tabFooter(hasMore: Bool, isEmpty: Bool) -> some View {
+        if loadingMoreTab {
+            ProgressView().padding(16)
+        } else if let tabError, !isEmpty {
+            HStack(spacing: 10) {
+                Text(tabError).font(.footnote).foregroundColor(.secondary)
+                Button("重试") { Task { await loadMoreTab() } }
+                    .font(.footnote.weight(.semibold))
+            }.padding(.horizontal, 16).padding(.vertical, 12)
+        } else if hasMore && !isEmpty {
+            Button("加载更多") { Task { await loadMoreTab() } }
+                .font(.footnote.weight(.semibold))
+                .padding(.vertical, 14)
+        }
+    }
+
+    private func loadTab(force: Bool = false) async {
+        // 按 @用户名进入时 uid 先为 0：绝不拿 0 去请求；
+        // uid 解析后 .task(id: "\(uid)-\(tab)") 变化会自动重跑本函数。
+        guard uid > 0 else { return }
+        let currentUID = uid
+        let currentTab = tab
+        guard currentTab == 1 || currentTab == 2 else {
+            tabLoading = false
+            return
+        }
+        if tabLoadedUID != currentUID {
+            tabLoadedUID = currentUID
+            posts = []; comments = []
+            postsPage = 0; commentsPage = 0
+            postsHasMore = false; commentsHasMore = false
+            tabError = nil
+        }
+        // 已有缓存数据时切回 Tab 不重拉（下拉/重试走 force）。
+        if !force {
+            if currentTab == 1 && !posts.isEmpty { tabLoading = false; return }
+            if currentTab == 2 && !comments.isEmpty { tabLoading = false; return }
+        }
+        tabLoading = true
+        tabError = nil
+        defer { if tab == currentTab && uid == currentUID { tabLoading = false } }
+        do {
+            let list = try await PostRepository().userPosts(
+                uid: currentUID, tab: currentTab == 1 ? "posts" : "comments", page: 1)
+            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+            if currentTab == 1 {
+                posts = list; postsPage = 1; postsHasMore = !list.isEmpty
+            } else {
+                comments = list; commentsPage = 1; commentsHasMore = !list.isEmpty
+            }
+        } catch {
+            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+            tabError = error.localizedDescription
+        }
+    }
+
+    private func loadMoreTab() async {
+        guard uid > 0, !loadingMoreTab, !tabLoading else { return }
+        let currentUID = uid
+        let currentTab = tab
+        guard currentTab == 1 || currentTab == 2 else { return }
+        let nextPage = (currentTab == 1 ? postsPage : commentsPage) + 1
+        guard (currentTab == 1 ? postsHasMore : commentsHasMore) else { return }
+        loadingMoreTab = true
+        tabError = nil
+        defer { loadingMoreTab = false }
+        do {
+            let list = try await PostRepository().userPosts(
+                uid: currentUID, tab: currentTab == 1 ? "posts" : "comments", page: nextPage)
+            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+            // 按行键去重：下一页为空或全是已见行即到底（接口无 hasMore 字段）。
+            if currentTab == 1 {
+                let seen = Set(posts.map(\.listID))
+                let fresh = list.filter { !seen.contains($0.listID) }
+                posts.append(contentsOf: fresh)
+                postsPage = nextPage
+                postsHasMore = !fresh.isEmpty
+            } else {
+                let seen = Set(comments.map(\.listID))
+                let fresh = list.filter { !seen.contains($0.listID) }
+                comments.append(contentsOf: fresh)
+                commentsPage = nextPage
+                commentsHasMore = !fresh.isEmpty
+            }
+        } catch {
+            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+            tabError = error.localizedDescription
         }
     }
 }
