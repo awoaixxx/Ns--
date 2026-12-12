@@ -22,7 +22,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            build > build.log 2>&1; code=$?; grep -E "error:|warning:.*deprecated" build.log | head -n 80 | while IFS= read -r l; do echo "::error::$l"; done; tail -n 40 build.log; exit $code
+            build > build.log 2>&1; code=$?; grep -E "error:|warning:.*deprecated" build.log | head -n 80 | while IFS= read -r l; do echo "::error::$l"; done || true; tail -n 40 build.log; exit $code
       - name: Publish build log
         if: always()
         run: |
