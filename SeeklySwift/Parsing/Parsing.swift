@@ -309,7 +309,7 @@ enum HTMLParse {
         walk(el)
         if out.isEmpty {
             let t = text(el)
-            if !t.isEmpty { add(.paragraph, t, from: node) }
+            if !t.isEmpty { add(.paragraph, t, from: el) }
         }
         let existing = Set(out.compactMap { $0.imageURL })
         for img in sel(el, "img") {
