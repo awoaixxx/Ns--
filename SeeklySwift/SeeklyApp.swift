@@ -149,8 +149,12 @@ struct RootView: View {
 
     private func tabBar(fullWidth: CGFloat) -> some View {
         let p: CGFloat = chromeProgress
-        let width: CGFloat = fullWidth + (58 - fullWidth) * p
-        let height: CGFloat = 64 - 12 * p
+        // 高度可调（我的 → 顶栏与底栏外观，52–80，默认 64）：
+        // 展开高度 = bottomBarH，收起胶囊略矮，圆角 = 高度/2。
+        let baseH: CGFloat = settings.bottomBarH
+        let shrunkH: CGFloat = max(46, baseH - 12)
+        let width: CGFloat = fullWidth + (max(54, shrunkH + 6) - fullWidth) * p
+        let height: CGFloat = baseH + (shrunkH - baseH) * p
         let rowOpacity: Double = 1 - min(1, max(0, Double((p - 0.62) / 0.33)))
         let iconOpacity: Double = min(1, max(0, Double((p - 0.62) / 0.33)))
         return ZStack {
@@ -167,7 +171,7 @@ struct RootView: View {
         }
         .frame(width: width, height: height)
         // Radius = half the height (zhihu-minus-minus bottom bar:
-        // borderRadius 32 at height 64). Material is the system
+        // borderRadius 32 at the default height 64). Material is the system
         // regular liquid glass of its NativeTabs bar / GlassView
         // track, BlurView fallback intensity 130; no clipShape mask,
         // no shadow, no white sheen around the glass (that grouping

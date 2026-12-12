@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SafariServices
 
 // MARK: - Liquid glass background (iOS 26 UIGlassEffect, fallback frosted)
 //
@@ -547,7 +548,7 @@ struct BlocksView: View {
                            onInternalWeb: { webSheet = WebSheetURL(url: $0) }) != nil {
             return
         }
-        UIApplication.shared.open(url)
+        ExternalLinkOpener.open(url)
     }
     private static func linkAttr(_ text: String, _ url: URL) -> AttributedString {
         var a = AttributedString(text)
@@ -913,9 +914,9 @@ enum RichLink {
                 .queryItems?.first { $0.name == "to" }?.value
             if let to, let target = URL(string: to),
                target.scheme == "http" || target.scheme == "https" {
-                UIApplication.shared.open(target)
+                ExternalLinkOpener.open(target)
             } else {
-                UIApplication.shared.open(resolved)
+                ExternalLinkOpener.open(resolved)
             }
             return .handled
         }
@@ -1110,7 +1111,7 @@ struct RichTextView: View {
                        color: color) { url in
             if RichLink.handle(url, onMention: onMention, onPost: onPost,
                                onInternalWeb: { webSheet = WebSheetURL(url: $0) }) == nil {
-                UIApplication.shared.open(url)
+                ExternalLinkOpener.open(url)
             }
         }
         .sheet(item: $webSheet) { w in
@@ -1396,4 +1397,40 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+
+// MARK: - 外链统一打开器（内置 SFSafariViewController / 系统浏览器）
+// 只管真外链：站内 @/帖子/主页与站内非帖子页在 RichLink.handle
+// 已先行分流（原生导航 / 登录态内嵌 WebView），不会走到这里。
+// 非网页协议（mailto:/tg:// 等）交系统处理，防止 Safari 崩溃。
+@MainActor
+enum ExternalLinkOpener {
+    static func open(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let isWeb = (scheme == "http" || scheme == "https")
+        guard isWeb, AppSettings.shared.openLinksInAppBrowser,
+              let presenter = topViewController() else {
+            UIApplication.shared.open(url)
+            return
+        }
+        let safari = SFSafariViewController(url: url)
+        safari.preferredControlTintColor = UIColor(AppSettings.shared.accent)
+        safari.dismissButtonStyle = .close
+        safari.modalPresentationStyle = .pageSheet
+        presenter.present(safari, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        let root = scenes.first?.windows.first(where: \.isKeyWindow)?.rootViewController
+            ?? scenes.first?.windows.first?.rootViewController
+        var top = root
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
 }

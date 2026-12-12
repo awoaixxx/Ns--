@@ -214,19 +214,15 @@ struct ProfileView: View {
                                 showLogoutConfirm = true
                             } label: {
                                 Text("退出登录")
-                                    .font(settings.font(16, weight: .medium))
+                                    .font(settings.font(15, weight: .medium))
                                     .foregroundColor(.red)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
+                                    .padding(.vertical, 12)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    Text("觅节 · 自己写的 SwiftUI 客户端，非官方应用")
-                        .font(.footnote).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).padding(.vertical, 14)
                     Color.clear.frame(height: 110)
                 }
             }
@@ -278,7 +274,7 @@ struct ProfileView: View {
     }
 
     private var separator: some View {
-        Color(.systemGroupedBackground).frame(height: 10)
+        Color(.systemGroupedBackground).frame(height: 8)
     }
     private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 0) { content() }
@@ -290,38 +286,38 @@ struct ProfileView: View {
     private var headerSection: some View {
         section {
             if let u = user {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
-                        HStack(spacing: 14) {
-                            AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 68, name: u.displayName)
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 8) {
+                        HStack(spacing: 12) {
+                            AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 52, name: u.displayName)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
                                     Text(u.displayName)
-                                        .font(settings.font(20, weight: .bold))
+                                        .font(settings.font(17, weight: .bold))
                                         .foregroundColor(.primary).lineLimit(1)
                                     LevelBadge(level: u.level ?? 0)
                                     RoleBadges(roles: u.roles ?? [])
                                 }
-                                Text(verbatim: metaLine(u)).font(.subheadline).foregroundColor(.secondary)
+                                Text(verbatim: metaLine(u)).font(.footnote).foregroundColor(.secondary)
                             }
                         }
                     }.buttonStyle(.plain)
                     Spacer()
                     NavigationLink { EditProfileView(user: u) { Task { await refreshUser() } } } label: {
                         Image(systemName: "gearshape")
-                            .font(.system(size: 20)).foregroundColor(.secondary)
-                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                            .font(.system(size: 18)).foregroundColor(.secondary)
+                            .frame(width: 34, height: 34).contentShape(Rectangle())
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 16)
+                .padding(.horizontal, 16).padding(.top, 12)
                 statsRow(u)
             } else {
                 Button { showLogin = true } label: {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 12) {
                         Image(systemName: "person.crop.circle.badge.plus")
-                            .font(.system(size: 44)).foregroundColor(settings.accent)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(settings.t("登录")).font(settings.font(18, weight: .semibold))
+                            .font(.system(size: 38)).foregroundColor(settings.accent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(settings.t("登录")).font(settings.font(16, weight: .semibold))
                             Text(session.sessionExpired ? "登录已过期，点击重新登录" : "登录后可发帖、回复、私信")
                                 .font(.footnote).foregroundColor(.secondary)
                         }
@@ -331,7 +327,7 @@ struct ProfileView: View {
                     }.foregroundColor(.primary).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(16)
+                .padding(.horizontal, 16).padding(.vertical, 12)
             }
         }
     }
@@ -342,23 +338,23 @@ struct ProfileView: View {
     }
     @ViewBuilder private func statsRow(_ u: NSUser) -> some View {
         // 四个数字各自可点：鸡腿→流水，星辰→记录，主题帖→我的帖子，评论→我的评论
-        HStack(spacing: 22) {
+        HStack(spacing: 18) {
             statLink(u.coin, "鸡腿") { CreditListView() }
             statLink(u.stardust, "星辰") { StardustListView(uid: u.uid) }
             statLink(u.postCount, "主题帖") { MyContentListView(uid: u.uid, tab: "posts", title: "主题帖") }
             statLink(u.commentCount, "评论") { MyContentListView(uid: u.uid, tab: "comments", title: "评论") }
             Spacer()
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 16)
+        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12)
     }
     @ViewBuilder private func statLink<Dest: View>(_ value: Int?, _ label: String,
                                                    @ViewBuilder dest: () -> Dest) -> some View {
         // 数据行常显：值为 0 显示 0，数据未到也占位显示 0 不整行消失，
         // 刷新后换成真实值（入口照旧可点）。
         NavigationLink { dest() } label: {
-            HStack(spacing: 5) {
-                Text(verbatim: String(value ?? 0)).font(settings.font(17, weight: .bold)).foregroundColor(.primary)
-                Text(label).font(.subheadline).foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                Text(verbatim: String(value ?? 0)).font(settings.font(15, weight: .bold)).foregroundColor(.primary)
+                Text(label).font(.footnote).foregroundColor(.secondary)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -366,26 +362,26 @@ struct ProfileView: View {
     // MARK: 介绍
     private var introSection: some View {
         section {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("介绍").font(settings.font(16, weight: .semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("介绍").font(settings.font(14, weight: .semibold))
                 if let bio = user?.bio, !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(bio).font(settings.font(15)).foregroundColor(.secondary)
+                    Text(bio).font(settings.font(13.5)).foregroundColor(.secondary)
                 } else if user != nil {
                     Text("你还没有填写介绍，去「我的设置」里写点什么吧")
-                        .font(settings.font(15)).foregroundColor(.secondary)
+                        .font(settings.font(13.5)).foregroundColor(.secondary)
                 } else {
                     Text("登录后这里显示你的介绍")
-                        .font(settings.font(15)).foregroundColor(.secondary)
+                        .font(settings.font(13.5)).foregroundColor(.secondary)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 14)
+            .padding(.horizontal, 16).padding(.vertical, 10)
         }
     }
 
     // MARK: 八宫格
     private var gridSection: some View {
         section {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 22) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 14) {
                 Button { requireLogin { Task { await checkIn() } } } label: {
                     gridCell("calendar.badge.checkmark", checkedToday ? "已签到" : "签到", .orange)
                 }.buttonStyle(.plain).disabled(checkingIn)
@@ -399,16 +395,16 @@ struct ProfileView: View {
                 gridLink("envelope", "邮箱", .teal) { MailboxView() }
                 gridLink("photo.on.rectangle", "图床", .purple) { NodeImageManageView() }
             }
-            .padding(.horizontal, 8).padding(.vertical, 18)
+            .padding(.horizontal, 8).padding(.vertical, 12)
         }
     }
     private func gridCell(_ icon: String, _ title: String, _ color: Color) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 22)).foregroundColor(color)
-                .frame(width: 56, height: 56)
+                .font(.system(size: 18)).foregroundColor(color)
+                .frame(width: 42, height: 42)
                 .background(color.opacity(0.13)).clipShape(Circle())
-            Text(title).font(settings.font(14)).foregroundColor(.primary)
+            Text(title).font(settings.font(12)).foregroundColor(.primary)
         }
         .frame(maxWidth: .infinity).contentShape(Rectangle())
     }
@@ -442,7 +438,7 @@ struct ProfileView: View {
                                                      lineWidth: settings.accentIndex == i ? 2 : 0))
                     }.buttonStyle(.plain)
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 11)
+            }.padding(.horizontal, 16).padding(.vertical, 9)
             rowDivider
             settingPicker("字体", icon: "textformat", color: .indigo,
                           selection: $settings.fontName,
@@ -459,13 +455,32 @@ struct ProfileView: View {
                         }
                     }
                 } label: { valueLabel(["小", "中", "大", "特大"][min(max(settings.fontSize, 0), 3)]) }
-            }.padding(.horizontal, 16).padding(.vertical, 11)
+            }.padding(.horizontal, 16).padding(.vertical, 9)
             rowDivider
-            layoutSizeRow
+            NavigationLink { LayoutSizeSettingsView() } label: {
+                HStack(spacing: 12) {
+                    rowIcon("rectangle.compress.vertical", .teal)
+                    Text("布局大小").foregroundColor(.primary)
+                    Spacer()
+                    Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
             rowDivider
             NavigationLink { ChromeBarSettingsView() } label: {
                 rowLabel("顶栏与底栏外观", icon: "rectangle.topthird.inset.filled", color: .cyan, chevron: true)
             }.buttonStyle(.plain)
+            rowDivider
+            settingPicker("链接打开方式", icon: "safari.fill", color: .blue,
+                          selection: $settings.linkOpenMode,
+                          options: [("inApp", "内置 Safari"), ("system", "系统浏览器")],
+                          subtitle: "点击帖子或评论内的外部链接时使用")
             rowDivider
             settingPicker("评论浏览方式", icon: "text.justify.left", color: .brown,
                           selection: $settings.commentMode,
@@ -522,55 +537,17 @@ struct ProfileView: View {
                 } else {
                     Button("授权") { showNodeImageAuth = true }.font(.footnote)
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 11)
+            }.padding(.horizontal, 16).padding(.vertical, 9)
             rowDivider
             NavigationLink { AccountsView(showLogin: $showLogin) } label: {
                 rowLabel("添加账号", icon: "person.badge.plus", color: .blue, chevron: true)
             }.buttonStyle(.plain)
         }
     }
-    /// 布局大小（取代旧紧凑布局开关）：滑杆连续调节帖子列表
-    /// 头像/字号/间距/留白，实时生效并持久保存。
-    private var layoutSizeRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                rowIcon("rectangle.compress.vertical", .teal)
-                Text("布局大小")
-                Spacer()
-                Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
-                    .foregroundColor(.secondary)
-                if abs(settings.layoutScale - 1.0) > 0.001 {
-                    Button("默认") { settings.layoutScale = 1.0 }
-                        .font(.footnote)
-                }
-            }
-            HStack(spacing: 10) {
-                Text("小").font(.footnote).foregroundColor(.secondary)
-                Slider(value: $settings.layoutScale, in: 0.8...1.25)
-                    .tint(.orange)
-                Text("大").font(.footnote).foregroundColor(.secondary)
-            }
-            // 实时预览：与帖子行同样的头像/字号/间距联动
-            HStack(alignment: .top, spacing: 10 * settings.layout) {
-                Circle().fill(Color.orange.opacity(0.25))
-                    .frame(width: 44 * settings.layout, height: 44 * settings.layout)
-                VStack(alignment: .leading, spacing: 4 * settings.layout) {
-                    Text("帖子标题示例")
-                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
-                    Text("作者 · 1h ago · 日常")
-                        .font(settings.font(13 * settings.layoutFontScale))
-                        .foregroundColor(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 10 * settings.layout)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 11)
-    }
-    private var rowDivider: some View { Divider().padding(.leading, 60) }
+    private var rowDivider: some View { Divider().padding(.leading, 56) }
     private func rowIcon(_ icon: String, _ color: Color) -> some View {
-        Image(systemName: icon).font(.system(size: 15)).foregroundColor(color)
-            .frame(width: 32, height: 32).background(color.opacity(0.13)).cornerRadius(8)
+        Image(systemName: icon).font(.system(size: 13.5)).foregroundColor(color)
+            .frame(width: 28, height: 28).background(color.opacity(0.13)).cornerRadius(7)
     }
     private func rowLabel(_ title: String, icon: String, color: Color,
                           subtitle: String? = nil, chevron: Bool = false) -> some View {
@@ -585,7 +562,7 @@ struct ProfileView: View {
                 Image(systemName: "chevron.right").font(.footnote).foregroundColor(.secondary)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 11).contentShape(Rectangle())
+        .padding(.horizontal, 16).padding(.vertical, 9).contentShape(Rectangle())
     }
     private func navRow(_ title: String, icon: String, color: Color,
                         action: @escaping () -> Void) -> some View {
@@ -619,7 +596,7 @@ struct ProfileView: View {
             } label: {
                 valueLabel(options.first { $0.0 == selection.wrappedValue }?.1 ?? "")
             }
-        }.padding(.horizontal, 16).padding(.vertical, 11)
+        }.padding(.horizontal, 16).padding(.vertical, 9)
     }
     private func settingToggle(_ title: String, icon: String, color: Color,
                                isOn: Binding<Bool>, subtitle: String? = nil) -> some View {
@@ -631,7 +608,7 @@ struct ProfileView: View {
             }
             Spacer()
             Toggle("", isOn: isOn).labelsHidden().tint(.orange)
-        }.padding(.horizontal, 16).padding(.vertical, 11)
+        }.padding(.horizontal, 16).padding(.vertical, 9)
     }
 
     private func showToast(_ text: String) {
@@ -1829,6 +1806,33 @@ struct ChromeBarSettingsView: View {
                 Text("透明度与边框")
             }
 
+            // 5.5 顶栏与底栏上下宽度（高度）独立调节
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("顶栏上下宽度（高度）")
+                        Spacer()
+                        Text(verbatim: "\(Int(round(settings.topBarH))) pt")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.topBarHeight, in: 36...60, step: 1)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("底栏上下宽度（高度）")
+                        Spacer()
+                        Text(verbatim: "\(Int(round(settings.bottomBarH))) pt")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.bottomBarHeight, in: 52...80, step: 1)
+                }
+            } header: {
+                Text("尺寸调节（上下分开设置）")
+            }
+
             // 6. 恢复默认
             Section {
                 Button(role: .destructive) {
@@ -1879,8 +1883,8 @@ struct ChromeBarSettingsView: View {
             }
             .padding(14)
 
-            VStack(spacing: 18) {
-                // 模拟顶栏胶囊
+            VStack(spacing: 16) {
+                // 模拟顶栏胶囊（实时跟随 topBarH）
                 HStack(spacing: 8) {
                     Text("全部").font(.caption).foregroundColor(.primary)
                     Text("推荐")
@@ -1893,11 +1897,12 @@ struct ChromeBarSettingsView: View {
                     Text("情报").font(.caption).foregroundColor(.primary)
                     Text("测评").font(.caption).foregroundColor(.primary)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .chromeGlassCapsule(radius: 20, fallbackIntensity: 100)
+                .padding(.horizontal, 12)
+                .frame(height: settings.topBarH)
+                .chromeGlassCapsule(radius: settings.topBarH / 2, fallbackIntensity: 100)
 
-                // 模拟底栏胶囊
-                HStack(spacing: 24) {
+                // 模拟底栏胶囊（实时跟随 bottomBarH）
+                HStack(spacing: 22) {
                     Image(systemName: "house.fill").foregroundColor(settings.accent)
                     Image(systemName: "clock.arrow.circlepath").foregroundColor(.primary)
                     Image(systemName: "magnifyingglass").foregroundColor(.primary)
@@ -1905,8 +1910,9 @@ struct ChromeBarSettingsView: View {
                     Image(systemName: "person").foregroundColor(.primary)
                 }
                 .font(.system(size: 16))
-                .padding(.horizontal, 22).padding(.vertical, 12)
-                .chromeGlassCapsule(radius: 24, fallbackIntensity: 130)
+                .padding(.horizontal, 22)
+                .frame(height: settings.bottomBarH)
+                .chromeGlassCapsule(radius: settings.bottomBarH / 2, fallbackIntensity: 130)
             }
             .padding(.vertical, 12)
         }
@@ -1917,5 +1923,74 @@ struct ChromeBarSettingsView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.secondary.opacity(0.15), lineWidth: 0.5)
         )
+    }
+}
+
+
+// MARK: - 布局大小设置（二级页）
+// 滑块与示例从「我的」设置页移入二级页，设置页只留入口行
+// （当前百分比）。调节实时生效、持久保存，旧值保留。
+struct LayoutSizeSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("当前缩放比例")
+                        Spacer()
+                        Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundColor(.secondary)
+                        if abs(settings.layoutScale - 1.0) > 0.001 {
+                            Button("默认") { settings.layoutScale = 1.0 }
+                                .font(.footnote)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        Text("小").font(.footnote).foregroundColor(.secondary)
+                        Slider(value: $settings.layoutScale, in: 0.8...1.25)
+                            .tint(settings.accent)
+                        Text("大").font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("帖子列表布局缩放")
+            }
+
+            Section {
+                VStack(spacing: 0) {
+                    sampleRow(title: "iOS 客户端布局大小实时预览示例", meta: "云峰 · 4m ago · 技术")
+                    Divider()
+                    sampleRow(title: "【测评】美西三网优化线路晚高峰延迟与丢包测试", meta: "sryios · 1h ago · 测评")
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            } header: {
+                Text("效果演示")
+            }
+        }
+        .navigationTitle("布局大小")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+    }
+
+    private func sampleRow(title: String, meta: String) -> some View {
+        HStack(alignment: .top, spacing: 10 * settings.layout) {
+            Circle().fill(settings.accent.opacity(0.22))
+                .frame(width: 44 * settings.layout, height: 44 * settings.layout)
+            VStack(alignment: .leading, spacing: 4 * settings.layout) {
+                Text(title)
+                    .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                Text(meta)
+                    .font(settings.font(13 * settings.layoutFontScale))
+                    .foregroundColor(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 10 * settings.layout)
     }
 }

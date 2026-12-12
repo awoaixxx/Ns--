@@ -53,6 +53,12 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.autoExpand.v2") var autoExpand = true   // 楼中楼默认展开（照 Seekly 视频），设置里可关
     @AppStorage("set.showSignature") var showSignature = true
     @AppStorage("set.translate") var translateEnabled = false
+    /// 外链打开方式：inApp = 内置 Safari（默认），system = 系统浏览器
+    @AppStorage("set.linkOpenMode") var linkOpenMode = "inApp"
+
+    var openLinksInAppBrowser: Bool {
+        linkOpenMode != "system"
+    }
     @AppStorage("set.language") var language = "system"         // system/zh-Hans/zh-Hant/en
     @AppStorage("set.dnd") var dnd = false
     @AppStorage("set.autoCheckIn") var autoCheckIn = true
@@ -74,6 +80,13 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.chrome.topAutoHide") var topBarAutoHide = true
     /// 底栏滚动自动缩回（true = 滚动缩成胶囊，false = 始终固定展开）
     @AppStorage("set.chrome.bottomAutoHide") var bottomBarAutoHide = true
+    /// 顶栏玻璃胶囊高度（上下宽度，36 ~ 60pt，默认 46pt = 当前高度）
+    @AppStorage("set.chrome.topBarHeight") var topBarHeight = 46.0
+    /// 底栏玻璃胶囊高度（上下宽度，52 ~ 80pt，默认 64pt = 当前高度）
+    @AppStorage("set.chrome.bottomBarHeight") var bottomBarHeight = 64.0
+
+    var topBarH: CGFloat { CGFloat(min(max(topBarHeight, 36), 60)) }
+    var bottomBarH: CGFloat { CGFloat(min(max(bottomBarHeight, 52), 80)) }
 
     static let chromeColorPresets: [ChromeColorPreset] = [
         ChromeColorPreset(id: "auto",   name: "自动冷灰", hex: "",        previewColor: Color(red: 0.89, green: 0.89, blue: 0.91)),
@@ -108,6 +121,8 @@ final class AppSettings: ObservableObject {
         chromeBorderAlpha = 0.10
         topBarAutoHide = true
         bottomBarAutoHide = true
+        topBarHeight = 46.0
+        bottomBarHeight = 64.0
     }
 
     static let accents: [(String, Color)] = [

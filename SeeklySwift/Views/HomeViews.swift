@@ -96,7 +96,7 @@ struct HomeView: View {
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        Color.clear.frame(height: 64).id("home-top")
+                        Color.clear.frame(height: settings.topBarH + 16).id("home-top")
                         if vm.refreshing {
                             HStack(spacing: 8) {
                                 ProgressView()
@@ -144,7 +144,7 @@ struct HomeView: View {
                 }
                 // 下拉刷新直接挂滚动容器并强制可回弹：旧版 refreshable
                 // 挂在 scrollChrome/onChange 修饰链末尾、内容顶部有
-                // 64pt 占位+横幅横向滚动区，真机下拉不触发/无转圈。
+                // 顶栏占位+横幅横向滚动区，真机下拉不触发/无转圈。
                 .refreshable { chrome.expand(); await vm.refresh() }
                 .scrollBounceBehavior(.always)
                 .scrollChrome(chrome, id: "home")
@@ -234,7 +234,11 @@ struct HomeView: View {
     }
 
     private var categoryBar: some View {
-        HStack(spacing: 10) {
+        // 高度可调（我的 → 顶栏与底栏外观，36–60，默认 46）：
+        // 胶囊圆角 = 高度/2，选中 pill 上下内边距随高度联动。
+        let barH = settings.topBarH
+        let pillVPad = max(4, min(10, (barH - 28) / 2))
+        return HStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(Category.allCases) { c in
@@ -246,20 +250,21 @@ struct HomeView: View {
                             Text(c.rawValue)
                                 .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
                                 .foregroundColor(vm.category == c ? settings.accent : .primary)
-                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .padding(.horizontal, 14).padding(.vertical, pillVPad)
                                 // zhihu-minus-minus indicator: primary_26 pill
-                                // (topPill height 34, radius 17) behind the label.
+                                // behind the label.
                                 .background(vm.category == c ? settings.accent.opacity(0.26) : Color.clear)
                                 .clipShape(Capsule())
                         }
                     }
                 }
-                .padding(.horizontal, 6).padding(.vertical, 6)
+                .padding(.horizontal, 6)
             }
-            // zhihu-minus-minus GlassTopNavigation track: height 48,
-            // borderRadius 24, regular liquid glass, BlurView fallback
-            // intensity 100 (see ChromeViews chromeGlassCapsule).
-            .chromeGlassCapsule(radius: 24, fallbackIntensity: 100)
+            .frame(height: barH)
+            // zhihu-minus-minus GlassTopNavigation track: regular
+            // liquid glass, BlurView fallback intensity 100
+            // (see ChromeViews chromeGlassCapsule).
+            .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100)
         }
         .padding(.horizontal, 14).padding(.top, 6)
         // zhihu-minus-minus topGlassNavAnimStyle (glass mode):
