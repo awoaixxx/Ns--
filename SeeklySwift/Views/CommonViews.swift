@@ -416,11 +416,7 @@ struct BlocksView: View {
             NavigationStack {
                 SiteWebView(url: w.url)
                     .navigationTitle("NodeSeek").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("关闭") { webSheet = nil }
-                        }
-                    }
+                    .navigationBarItems(trailing: Button("关闭") { webSheet = nil })
             }
         }
     }
@@ -664,11 +660,7 @@ struct RichTextView: View {
             NavigationStack {
                 SiteWebView(url: w.url)
                     .navigationTitle("NodeSeek").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("关闭") { webSheet = nil }
-                        }
-                    }
+                    .navigationBarItems(trailing: Button("关闭") { webSheet = nil })
             }
         }
     }
