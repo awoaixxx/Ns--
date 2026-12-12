@@ -315,6 +315,8 @@ struct NoticeItem: Identifiable, Hashable {
     var body: String
     var timeText: String
     var postID: Int?
+    /// 通知对应的目标楼层（floor_id）：点进帖子自动跳到该楼。
+    var floor: Int? = nil
     var uid: Int?
     var avatarURL: String?
     var unread: Bool = false

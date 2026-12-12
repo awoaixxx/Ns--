@@ -574,3 +574,35 @@ SOFTWARE.
   月榜回退、图床 Key 迁移需真机验证。
 - 沙箱被 Cloudflare 挡，真实数据未在沙箱验证，
   以真机为准。
+
+## 1.1.24 记录
+
+- 按 sry 2026-12-13 提供的修改说明（基线 97f593c
+  v1.1.23、无第三方来源/许可证标注）实施四项。
+- 左滑返回：SwipeBackEnabler 改宿主视图
+  didMoveToWindow/update 时沿 responder chain + 窗口
+  遍历重新启用 interactivePopGestureRecognizer，
+  delegate 加 transitionCoordinator 判断防转场卡死；
+  PostDetailView 与 UserProfileView（隐藏导航栏的
+  push 页）直接挂载，覆盖消息/搜索/历史/我的等
+  独立 NavigationStack，不只 RootView。
+- 通知跳楼层：NoticeItem 新增 floor 存 floor_id，
+  MsgTarget.post 携带楼层透传 PostDetailView
+  initialFloor；详情先拉第 1 页再加载目标页（翻页
+  模式切目标页 preserveMain，连续滚动 ≤5 页补齐、
+  >5 页直拉目标页合并，目标页失败不影响已显示
+  内容），ScrollViewReader 定位 floor-<n> 居中 +
+  2 秒高亮，目标在子楼时自动展开楼中楼（即使
+  关闭自动展开设置）；楼层不存在/已删正常打开。
+- 去掉详情顶栏分享按钮（推翻此前顶栏分享要求）：
+  右侧只剩 44×44 更多菜单，复制帖子链接/ID、
+  刷新、回复（编辑器）、编辑帖子都在菜单内；
+  评论行分享按钮不变。
+- 顶栏/底栏液态底色加深：iOS 26 UIGlassEffect
+  加柔和冷灰 tint（浅 #E4E4E8 叠色 0.58 / 深
+  #28282D 叠色 0.65，原 tint nil），iOS 17–18
+  降级毛玻璃底色改浅冷灰（原 white 0.85 /
+  black 0.7），描边加深（浅 black 0.10 / 深
+  white 0.15，0.5pt）；保持液态玻璃透明感与
+  滚动收缩行为，不改白实底/灰色底衬。
+- 手势与玻璃效果沙箱无法验证，以真机为准。

@@ -247,12 +247,12 @@ struct MessagesView: View {
     enum MsgTarget: Identifiable, Hashable {
         case chat(MessageThread)
         case user(uid: Int, name: String)
-        case post(Int)
+        case post(pid: Int, floor: Int?)
         var id: String {
             switch self {
             case .chat(let t): return "c-\(t.uid)"
             case .user(let uid, let name): return "u-\(uid)-\(name)"
-            case .post(let pid): return "p-\(pid)"
+            case .post(let pid, let floor): return "p-\(pid)-\(floor ?? 0)"
             }
         }
     }
@@ -367,7 +367,7 @@ struct MessagesView: View {
                                 .onTapGesture {
                                     if let pid = n.postID, pid > 0 {
                                         chrome.expand()
-                                        msgTarget = .post(pid)
+                                        msgTarget = .post(pid: pid, floor: n.floor)
                                     } else if let uid = n.uid, uid > 0 {
                                         chrome.expand()
                                         msgTarget = .user(uid: uid, name: "")
@@ -394,11 +394,12 @@ struct MessagesView: View {
                     ChatView(thread: thread)
                 case .user(let uid, let name):
                     UserProfileView(uid: uid, name: name)
-                case .post(let pid):
+                case .post(let pid, let floor):
                     PostDetailView(summary: PostSummary(
                         id: pid, title: "", author: "", authorUID: nil,
                         avatarURL: nil, level: nil, timeText: "", category: "",
-                        views: 0, comments: 0, countsKnown: false))
+                        views: 0, comments: 0, countsKnown: false),
+                        initialFloor: floor)
                 }
             }
             .task(id: "\(session.currentID)-\(tab)") { await load() }
@@ -780,6 +781,7 @@ struct UserProfileView: View {
         .background(Color.secondary.opacity(0.06))
         .hidesBottomBar()
         .navigationBarHidden(true)
+        .background(SwipeBackEnabler())
         .safeAreaInset(edge: .top) { topBar }
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         // @/签名链接照视频正常推入，不用 fullScreenCover

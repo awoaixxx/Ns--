@@ -977,6 +977,7 @@ struct MessageRepository {
                 body: "\(name)\(floor > 0 ? " 在 #\(floor)" : "") \(type == "mention" ? "@了你" : "回复了你")",
                 timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""),
                 postID: jsonInt(d, ["post_id"]),
+                floor: floor > 0 ? floor : nil,
                 uid: commenter,
                 avatarURL: commenter.map { "/avatar/\($0).png" },
                 unread: (jsonInt(d, ["viewed"]) ?? 1) == 0)

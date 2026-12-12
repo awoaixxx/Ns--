@@ -44,13 +44,56 @@ final class DetailViewModel: ObservableObject {
         currentPageFloors = d.comments.map { $0.floor }
         treeVersion += 1
     }
-    func load() async {
+    /// initialFloor：从「回复/@我」通知进帖子时自动加载目标楼层
+    /// 所在页（每页 10 条）。先拉第 1 页保留完整主楼与总页数，
+    /// 再加载目标页：翻页模式直接切目标页 preserveMain；连续
+    /// 滚动目标页 ≤5 页顺序补齐（楼中楼关系完整），超过 5 页
+    /// 直接拉目标页合并，避免高楼层一次几十个请求。目标页拉取
+    /// 失败不影响已显示的第 1 页，帖子正常打开不卡死。
+    func load(initialFloor: Int? = nil, pageMode: Bool = false) async {
         loading = true; defer { loading = false }
         do {
-            let d = try await PostRepository().detail(id: postID, page: 1)
-            detail = d; ingest(d, reset: true)
-            loadedPages = 1; error = nil; loadNextError = nil
-        } catch { self.error = error.localizedDescription }
+            let first = try await PostRepository().detail(id: postID, page: 1)
+            detail = first
+            ingest(first, reset: true)
+            loadedPages = 1
+            error = nil
+            loadNextError = nil
+
+            guard let floor = initialFloor, floor > 0 else { return }
+            let targetPage = max(1, (floor - 1) / 10 + 1)
+            let clampedPage = min(targetPage, max(first.totalPages, 1))
+            guard clampedPage > 1 else { return }
+
+            if pageMode {
+                if var target = try? await PostRepository().detail(
+                    id: postID, page: clampedPage) {
+                    preserveMain(into: &target)
+                    detail = target
+                    ingest(target, reset: false)
+                    loadedPages = clampedPage
+                }
+            } else {
+                if clampedPage <= 5 {
+                    for pg in 2...clampedPage {
+                        if let extra = try? await PostRepository().detail(
+                            id: postID, page: pg) {
+                            ingest(extra, reset: false)
+                        }
+                    }
+                } else if let target = try? await PostRepository().detail(
+                    id: postID, page: clampedPage) {
+                    ingest(target, reset: false)
+                }
+                if var merged = detail {
+                    merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
+                    detail = merged
+                }
+                loadedPages = clampedPage
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
     func loadNextPage() async {
         guard let d = detail, loadedPages < d.totalPages, !loading else { return }
@@ -270,11 +313,14 @@ final class DetailViewModel: ObservableObject {
 
 struct PostDetailView: View {
     var summary: PostSummary
+    /// 通知跳楼层目标（nil = 普通进入，从主楼看起）。
+    var initialFloor: Int? = nil
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var settings: AppSettings
     @StateObject private var vm: DetailViewModel
-    @State private var showShare = false
     @State private var showEditPost = false
+    @State private var highlightedFloor: Int? = nil
+    @State private var didJumpToInitialFloor = false
     @State private var pendingReaction: ReactionConfirm?
     @State private var reacting = false
     @State private var showLogin = false
@@ -316,33 +362,65 @@ struct PostDetailView: View {
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
 
-    init(summary: PostSummary) {
+    init(summary: PostSummary, initialFloor: Int? = nil) {
         self.summary = summary
+        self.initialFloor = initialFloor
         _vm = StateObject(wrappedValue: DetailViewModel(postID: summary.id))
     }
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if let d = vm.detail {
-                        content(d)
-                    } else if vm.loading {
-                        ProgressView().frame(maxWidth: .infinity).padding(40)
-                    } else if let e = vm.error {
-                        VStack(spacing: 10) {
-                            Text(e).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
-                            Button("重试") { Task { await vm.load() } }
-                        }.frame(maxWidth: .infinity).padding(30)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let d = vm.detail {
+                            content(d)
+                        } else if vm.loading {
+                            ProgressView().frame(maxWidth: .infinity).padding(40)
+                        } else if let e = vm.error {
+                            VStack(spacing: 10) {
+                                Text(e).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
+                                Button("重试") {
+                                    Task {
+                                        await vm.load(initialFloor: initialFloor,
+                                                      pageMode: settings.commentMode != "scroll")
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity).padding(30)
+                        }
+                    }
+                }
+                .refreshable { await vm.load() }
+                .scrollBounceBehavior(.always)
+                .task {
+                    guard vm.detail == nil else { return }
+                    await vm.load(initialFloor: initialFloor,
+                                  pageMode: settings.commentMode != "scroll")
+                    guard let floor = initialFloor, floor > 0,
+                          !didJumpToInitialFloor else { return }
+                    didJumpToInitialFloor = true
+                    // 等 LazyVStack 完成首帧布局再定位；楼层不存在/
+                    // 已删时 scrollTo 无此 id 自动无操作，不卡死。
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo("floor-\(floor)", anchor: .center)
+                    }
+                    highlightedFloor = floor
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    if !Task.isCancelled, highlightedFloor == floor {
+                        withAnimation(.easeOut(duration: 0.4)) {
+                            highlightedFloor = nil
+                        }
                     }
                 }
             }
-            .refreshable { await vm.load() }
-            .scrollBounceBehavior(.always)
             replyBar
         }
         .hidesBottomBar()
         .navigationBarHidden(true)
+        // 隐藏导航栏 push 时系统会关左滑返回：本页挂载即重新
+        // 启用所属栈手势（消息等独立 NavigationStack 同样生效）。
+        .background(SwipeBackEnabler())
         .navigationDestination(item: $target) { t in
             switch t {
             case .mention(let uid, let name):
@@ -353,9 +431,6 @@ struct PostDetailView: View {
                     avatarURL: nil, level: nil, timeText: "", category: "",
                     views: 0, comments: 0, countsKnown: false))
             }
-        }
-        .sheet(isPresented: $showShare) {
-            ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
         }
         .sheet(isPresented: $showReply) {
             EditorSheet(mode: .reply(postID: summary.id, initial: replyText,
@@ -441,7 +516,8 @@ struct PostDetailView: View {
             if !Task.isCancelled { toast = nil }
         }
         .sheet(isPresented: $showLogin) { LoginSheet() }
-        .task { if vm.detail == nil { await vm.load() } }
+        // 跳转任务被 push 取消时高亮不残留。
+        .onDisappear { highlightedFloor = nil }
     }
 
     private var topBar: some View {
@@ -458,36 +534,27 @@ struct PostDetailView: View {
                 }
                 .frame(width: 44, height: 44).glassCapsule(radius: 22)
             }
-            HStack(spacing: 18) {
-                Menu {
-                    Button {
-                        UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
-                        toast = "帖子链接已复制"
-                    } label: { Label("复制帖子链接", systemImage: "link") }
-                    Button {
-                        UIPasteboard.general.string = "\(summary.id)"
-                        toast = "帖子 ID 已复制"
-                    } label: { Label("复制帖子 ID", systemImage: "number") }
-                } label: { Image(systemName: "square.and.arrow.up") }
-                Menu {
-                    Button {
-                        UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
-                        toast = "帖子链接已复制"
-                    } label: { Label("复制帖子链接", systemImage: "link") }
-                    Button {
-                        UIPasteboard.general.string = "\(summary.id)"
-                        toast = "帖子 ID 已复制"
-                    } label: { Label("复制帖子 ID", systemImage: "number") }
-                    Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                    Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
-                    if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,
-                       uid == session.currentUser?.uid {
-                        Button { showEditPost = true } label: { Label("编辑帖子", systemImage: "pencil") }
-                    }
-                } label: { Image(systemName: "ellipsis") }
+            // 1.1.24 去掉顶栏分享按钮：复制链接/ID 在更多菜单里。
+            Menu {
+                Button {
+                    UIPasteboard.general.string = "\(NSConfig.base)/post-\(summary.id)-1"
+                    toast = "帖子链接已复制"
+                } label: { Label("复制帖子链接", systemImage: "link") }
+                Button {
+                    UIPasteboard.general.string = "\(summary.id)"
+                    toast = "帖子 ID 已复制"
+                } label: { Label("复制帖子 ID", systemImage: "number") }
+                Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                Button { showReply = true } label: { Label("回复（编辑器）", systemImage: "square.and.pencil") }
+                if let d = vm.detail, let uid = d.authorUID ?? summary.authorUID,
+                   uid == session.currentUser?.uid {
+                    Button { showEditPost = true } label: { Label("编辑帖子", systemImage: "pencil") }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 44, height: 44)
             }
-            .font(.system(size: 16, weight: .medium))
-            .padding(.horizontal, 18).frame(height: 44)
             .glassCapsule(radius: 22)
         }
         .foregroundColor(.primary)
@@ -574,7 +641,10 @@ struct PostDetailView: View {
                            vm.applyCommentReaction(commentID: cid, kind: kind,
                                                    remove: remove, current: current)
                        },
-                       onToast: { toast = $0 })
+                       onToast: { toast = $0 },
+                       highlightedFloor: highlightedFloor,
+                       autoExpandForFloor: initialFloor)
+            .id("floor-\(c.floor)")
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
@@ -794,6 +864,10 @@ struct CommentRow: View {
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
     var parentName: String? = nil
     var parentUID: Int? = nil
+    /// 通知跳楼层高亮目标（2 秒后清除）。
+    var highlightedFloor: Int? = nil
+    /// 目标楼层在子楼中时自动展开（即使关闭自动展开设置）。
+    var autoExpandForFloor: Int? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var showLogin = false
@@ -806,14 +880,21 @@ struct CommentRow: View {
          onPost: ((Int) -> Void)? = nil,
          onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil,
          onToast: ((String) -> Void)? = nil,
-         depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil) {
+         depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil,
+         highlightedFloor: Int? = nil,
+         autoExpandForFloor: Int? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
         self.onPost = onPost
         self.onReacted = onReacted
         self.onToast = onToast
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
-        _expanded = State(initialValue: AppSettings.shared.autoExpand)
+        self.highlightedFloor = highlightedFloor
+        self.autoExpandForFloor = autoExpandForFloor
+        let containsTarget = autoExpandForFloor.map { target in
+            comment.children.contains { $0.floor == target }
+        } ?? false
+        _expanded = State(initialValue: AppSettings.shared.autoExpand || containsTarget)
     }
     /// 显示的「回复 @对方」：嵌套层用父楼作者；根楼若父楼不在本页
     /// （翻页模式）用解析出的 replyToName，关系不断。
@@ -952,7 +1033,10 @@ struct CommentRow: View {
                                            onReacted: onReacted, onToast: onToast,
                                            depth: depth + 1,
                                            parentName: comment.author,
-                                           parentUID: comment.authorUID)
+                                           parentUID: comment.authorUID,
+                                           highlightedFloor: highlightedFloor,
+                                           autoExpandForFloor: autoExpandForFloor)
+                                .id("floor-\(child.floor)")
                                 if child.id != comment.children.last?.id {
                                     Divider()
                                 }
@@ -977,6 +1061,12 @@ struct CommentRow: View {
         }
         .padding(.horizontal, depth > 0 ? 0 : 16)
         .padding(.vertical, depth > 0 ? 10 : 12)
+        .background(
+            highlightedFloor == comment.floor
+                ? settings.accent.opacity(0.14)
+                : Color.clear
+        )
+        .animation(.easeOut(duration: 0.35), value: highlightedFloor)
         .sheet(isPresented: $showEdit) {
             EditorSheet(mode: .edit(commentID: comment.id, initial: comment.rawText)) { onChanged() }
         }

@@ -248,35 +248,51 @@ import UIKit
 
 final class SwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
     static let shared = SwipeBackDelegate()
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let nav = gestureRecognizer.view as? UINavigationController
-                ?? (gestureRecognizer.view?.superview as? UINavigationController) else {
-            // The gesture's view is the navigation controller's view; walk up
-            // via the responder chain to find its controller.
-            var responder: UIResponder? = gestureRecognizer.view
-            while let r = responder {
-                if let nav = r as? UINavigationController {
-                    return nav.viewControllers.count > 1
-                }
-                responder = r.next
-            }
-            return false
+        if let nav = navigationController(for: gestureRecognizer.view) {
+            // 转场动画未结束时不触发边缘滑动，防导航栈卡死。
+            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
         }
-        return nav.viewControllers.count > 1
+        return false
+    }
+
+    private func navigationController(for view: UIView?) -> UINavigationController? {
+        if let nav = view as? UINavigationController { return nav }
+        var responder: UIResponder? = view
+        while let r = responder {
+            if let nav = r as? UINavigationController { return nav }
+            responder = r.next
+        }
+        return nil
     }
 }
 
-struct SwipeBackEnabler: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        DispatchQueue.main.async { Self.enable(in: view.window) }
-        return view
+/// 挂在任意需要隐藏系统导航栏的页面上：入栈/挂载到 window 时立即
+/// 重新启用所属 UINavigationController（及窗口内各栈）的边缘左滑
+/// 返回。只挂 RootView 时，消息等独立 NavigationStack 内部 push
+/// 隐藏导航栏的详情页不会触发 RootView 更新，手势不会被重新打开。
+private final class SwipeBackHostView: UIView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.enableSwipeBack()
+        }
     }
-    func updateUIView(_ uiView: UIView, context: Context) {
-        DispatchQueue.main.async { Self.enable(in: uiView.window) }
-    }
-    private static func enable(in window: UIWindow?) {
+
+    func enableSwipeBack() {
+        // 1. 优先沿 responder chain 找到当前页面直属的导航控制器
+        var responder: UIResponder? = self
+        while let r = responder {
+            if let nav = r as? UINavigationController,
+               let gesture = nav.interactivePopGestureRecognizer {
+                gesture.isEnabled = true
+                gesture.delegate = SwipeBackDelegate.shared
+            }
+            responder = r.next
+        }
+        // 2. 兜底遍历窗口内所有 NavigationController
         guard let window else { return }
         var stack: [UIViewController] = [window.rootViewController].compactMap { $0 }
         while let vc = stack.popLast() {
@@ -291,6 +307,21 @@ struct SwipeBackEnabler: UIViewRepresentable {
     }
 }
 
+struct SwipeBackEnabler: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = SwipeBackHostView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            (uiView as? SwipeBackHostView)?.enableSwipeBack()
+        }
+    }
+}
+
 // MARK: - Chrome glass capsule (top category bar + bottom tab bar)
 //
 // Material ported 1:1 from zhihu-minus-minus (huamurui/zhihu-minus-minus,
@@ -299,7 +330,9 @@ struct SwipeBackEnabler: UIViewRepresentable {
 //   only when the iOS 26 glass API exists AND Reduce Transparency is
 //   off (useIsLiquidGlassActive / isLiquidGlassSupported); the glass
 //   itself is the system GlassView with glassEffectStyle "regular"
-//   (default), no tint, isInteractive false unless a button asks for it.
+//   (default), isInteractive false unless a button asks for it.
+//   1.1.24 deviation: a soft cool-grey tint is applied (zhihu uses
+//   none) so the capsules read against a pure-white page.
 // - src/components/home/GlassTopNavigation.tsx: the top track is that
 //   regular GlassView as an absolute-fill layer BEHIND the tabs
 //   (pointerEvents none), colorScheme forced light/dark, inside a
@@ -317,8 +350,8 @@ struct SwipeBackEnabler: UIViewRepresentable {
 //   BlurView intensity 100 (top) / 130 (bottom), tint light/dark, over
 //   rgba(255,255,255,0.85) light / rgba(0,0,0,0.7) dark, same hairline
 //   border, same radius (bottom 32/64). Mapped below to
-//   systemThinMaterial (100) / systemMaterial (130) + those exact
-//   ground colours on the blur's contentView.
+//   systemThinMaterial (100) / systemMaterial (130); 1.1.24 deepens
+//   the ground colours to cool grey for contrast on white pages.
 //
 // Why the bars read as solid white before: they used CommonViews'
 // glassCapsule, which wrapped the glass in a SwiftUI .clipShape mask,
@@ -385,13 +418,19 @@ struct ChromeGlassBackground: UIViewRepresentable {
 
         let effectView: UIVisualEffectView
         if glass, let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
-            // GlassView glassEffectStyle="regular", no tint, not interactive.
+            // GlassView glassEffectStyle="regular", not interactive.
+            // 1.1.24: 柔和冷灰 tint 拉出与白色主页面的层级区分，
+            // 保留液态玻璃折射透光（原 tint nil 在白底上几乎透明）。
             let effect = glassClass.init()
             if effect.responds(to: Selector(("setStyle:"))) {
                 effect.setValue(0, forKey: "style") // UIGlassEffectStyleRegular
             }
             if effect.responds(to: Selector(("setTintColor:"))) {
-                effect.setValue(nil, forKey: "tintColor")
+                // 浅色 #E4E4E8 叠色 / 深色 #28282D 叠色
+                let tint = dark
+                    ? UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0.65)
+                    : UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 0.58)
+                effect.setValue(tint, forKey: "tintColor")
             }
             if effect.responds(to: Selector(("setIsInteractive:"))) {
                 effect.setValue(false, forKey: "isInteractive")
@@ -401,14 +440,15 @@ struct ChromeGlassBackground: UIViewRepresentable {
             effectView = UIVisualEffectView(effect: effect)
             effectView.contentView.backgroundColor = .clear
         } else {
-            // BlurView fallback: intensity 100/130, tint light/dark,
-            // ground rgba(255,255,255,0.85) / rgba(0,0,0,0.7).
+            // BlurView fallback: intensity 100/130, tint light/dark.
+            // 1.1.24: 浅冷灰替代纯白底（原 white 0.85 / black 0.7
+            // 在白底页面上对比不足），与液态玻璃 tint 同色系。
             effectView = UIVisualEffectView(
                 effect: UIBlurEffect(style: fallbackIntensity >= 130
                     ? .systemMaterial : .systemThinMaterial))
             effectView.contentView.backgroundColor = dark
-                ? UIColor.black.withAlphaComponent(0.7)
-                : UIColor.white.withAlphaComponent(0.85)
+                ? UIColor(red: 0.14, green: 0.14, blue: 0.16, alpha: 0.80)
+                : UIColor(red: 0.92, green: 0.92, blue: 0.94, alpha: 0.86)
         }
         effectView.backgroundColor = .clear
         effectView.isUserInteractionEnabled = false
@@ -442,12 +482,15 @@ struct ChromeGlassCapsuleModifier: ViewModifier {
                 fallbackIntensity: fallbackIntensity,
                 dark: scheme == .dark,
                 reduceTransparency: reduceTransparency))
-            // borderWidth StyleSheet.hairlineWidth, borderColor
-            // contentBorder (textSecondary 0.16 alpha).
+            // Hairline border; 1.1.24 加深描边（原 secondary 0.16
+            // 在白底上过淡），浅/深色轮廓都清晰。
             .overlay(
                 Capsule()
-                    .strokeBorder(Color.secondary.opacity(0.16),
-                                  lineWidth: 1 / UIScreen.main.scale)
+                    .strokeBorder(
+                        scheme == .dark
+                            ? Color.white.opacity(0.15)
+                            : Color.black.opacity(0.10),
+                        lineWidth: 0.5)
                     .allowsHitTesting(false))
     }
 }
