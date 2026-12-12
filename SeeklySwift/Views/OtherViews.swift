@@ -287,6 +287,7 @@ struct ChatView: View {
 // MARK: - User profile
 struct UserProfileView: View {
     var uid: Int; var name: String = ""
+    @Environment(\.dismiss) var dismiss
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     @State private var user: NSUser?
@@ -295,8 +296,14 @@ struct UserProfileView: View {
     @State private var error: String?
     @State private var toast: String?
     @State private var selected: PostSummary?
-    /// 标题与头部一律显示用户名（传入 name 可能是旧缓存/邮箱时清洗掉）。
-    private var displayName: String { user?.displayName ?? sanitizedDisplayName(name, uid: uid) }
+    /// 标题与头部一律显示真用户名：接口名是占位时用传入的真名，
+    /// 都没有才退回「用户{uid}」，绝不显示「NodeSeek-用户空间」。
+    private var displayName: String {
+        if let u = user, !isPlaceholderName(u.name) { return u.displayName }
+        let passed = sanitizedDisplayName(name, uid: uid)
+        if !isPlaceholderName(passed) { return passed }
+        return user?.displayName ?? passed
+    }
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
@@ -338,7 +345,7 @@ struct UserProfileView: View {
                 }
                 .pickerStyle(.segmented).padding(.horizontal, 16).padding(.bottom, 8)
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts) { post in
+                ForEach(posts, id: \.listID) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 16)
@@ -347,6 +354,16 @@ struct UserProfileView: View {
             }
         }
         .navigationTitle(displayName).navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .accessibilityLabel("返回")
+            }
+        }
         .hidesBottomBar()
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
         .alert("提示", isPresented: .constant(toast != nil)) { Button("好") { toast = nil } }

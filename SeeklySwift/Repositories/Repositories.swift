@@ -77,7 +77,25 @@ struct PostRepository {
         return await Task.detached(priority: .userInitiated) {
             let posts = HTMLParse.parsePostList(html)
             guard p == 1 else { return ([], posts) }
-            var pinned = HTMLParse.parseRotateTopics(html)
+            // 轮播清单 rotateTopics（全部配置根）+ 列表置顶行合并去重；
+            // 轮播条目缺标题/作者时用列表同 id 行补齐，补不到的丢弃，
+            // 保证轮播里每条都是可显示的整行。
+            let byID = Dictionary(posts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var pinned: [PostSummary] = []
+            for var r in HTMLParse.parseRotateTopics(html) {
+                if let row = byID[r.id] {
+                    if r.title.isEmpty { r.title = row.title }
+                    if r.author.isEmpty { r.author = row.author }
+                    if r.authorUID == nil { r.authorUID = row.authorUID }
+                    if r.avatarURL == nil { r.avatarURL = row.avatarURL }
+                    if r.timeText.isEmpty { r.timeText = row.timeText }
+                    if r.category.isEmpty { r.category = row.category }
+                    if r.views == 0 { r.views = row.views }
+                    if r.comments == 0 { r.comments = row.comments }
+                    if r.requiredLevel == nil { r.requiredLevel = row.requiredLevel }
+                }
+                if !r.title.isEmpty { pinned.append(r) }
+            }
             let seen = Set(pinned.map { $0.id })
             pinned += posts.filter { $0.pinned && !seen.contains($0.id) }
             let pinnedIDs = Set(pinned.map { $0.id })
@@ -210,14 +228,26 @@ struct PostRepository {
             let obj = try await HTTPClient.shared.requestJSON("/api/content/list-comments?uid=\(uid)&page=\(p)")
             try checkSuccess(obj)
             let items = (obj as? [String: Any])?["comments"] as? [[String: Any]] ?? []
-            return items.compactMap { d in
-                guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
-                let floor = jsonInt(d, ["floor_id"]) ?? 0
-                return PostSummary(id: pid, title: title, author: "", authorUID: uid,
+            // 同一帖子多条评论 post_id 相同，必须给每行唯一 rowKey，
+            // 否则 ForEach id 重复、行布局错乱出现大片空白。
+            // 评论正文压成一行摘要放 meta，空行过滤掉。
+            return items.enumerated().compactMap { idx, d in
+                guard let pid = jsonInt(d, ["post_id"]) else { return nil }
+                let rawText = jsonStr(d, ["text", "content", "markdown"]) ?? ""
+                let cleanText = rawText
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = jsonStr(d, ["title"]) ?? ""
+                guard !title.isEmpty || !cleanText.isEmpty else { return nil }
+                let floor = jsonInt(d, ["floor_id", "floorId", "floor"]) ?? 0
+                return PostSummary(id: pid, title: title.isEmpty ? cleanText : title,
+                                   author: "", authorUID: uid,
                                    avatarURL: "/avatar/\(uid).png", level: nil,
                                    timeText: floor > 0 ? "#\(floor)" : "",
-                                   category: jsonStr(d, ["text"]) ?? "", views: 0, comments: 0,
-                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
+                                   category: title.isEmpty ? "" : cleanText,
+                                   views: 0, comments: 0,
+                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false,
+                                   rowKey: "c-\(pid)-\(floor)-\(p)-\(idx)")
             }
         case "following":
             // 关注名单接口 /api/fans/follow 只返回当前账号名单且是用户列表，
@@ -239,6 +269,19 @@ struct PostRepository {
         }
     }
 
+    /// 纯文本 @用户名解析 uid（HTML @链接已带 uid 时不走这里）。
+    /// 抓 /space/{name} 解析，成功结果缓存；解析不到返回 nil 不乱跳。
+    func resolveUID(name: String) async -> Int? {
+        if let cached = await MentionUIDCache.shared.get(name) { return cached }
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        guard let html = try? await HTTPClient.shared.getHTML("/space/\(encoded)"),
+              let uid = await Task.detached(priority: .userInitiated, operation: {
+                  HTMLParse.resolveUID(html: html, name: name)
+              }).value else { return nil }
+        await MentionUIDCache.shared.set(name, uid)
+        return uid
+    }
+
     func user(uid: Int) async throws -> NSUser {
         // 用户主页走 /api/account/getInfo/{uid}?readme=1&signature=1，失败再退回抓 /space/{uid}
         // detail 字段（对照 NS Connect NodeSeekUserContentClient.loadProfile）：
@@ -249,9 +292,15 @@ struct PostRepository {
             extra: ["Referer": "\(NSConfig.base)/space/\(uid)"]),
            let d = obj as? [String: Any], (d["success"] as? Bool) == true,
            let detail = d["detail"] as? [String: Any] {
-            let realUID = jsonInt(detail, ["member_id"]) ?? uid
+            let realUID = jsonInt(detail, ["member_id", "memberId", "uid", "id"]) ?? uid
+            var resolvedName = jsonStr(detail, ["member_name", "memberName", "username", "name"]) ?? ""
+            if isPlaceholderName(resolvedName),
+               let html = try? await HTTPClient.shared.getHTML("/space/\(realUID)") {
+                let parsed = await Task.detached { HTMLParse.parseUserPage(html, uid: realUID) }.value
+                if !isPlaceholderName(parsed.name) { resolvedName = parsed.name }
+            }
             return NSUser(uid: realUID,
-                          name: sanitizedDisplayName(jsonStr(detail, ["member_name"]) ?? "", uid: realUID),
+                          name: sanitizedDisplayName(resolvedName, uid: realUID),
                           avatarURL: "/avatar/\(realUID).png",
                           level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])),
                           signature: jsonStr(detail, ["signatureMarkdown", "signature"]),
@@ -883,7 +932,16 @@ func isPlaceholderName(_ name: String) -> Bool {
     let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.isEmpty || t.contains("@") { return true }
     if t.hasPrefix("用户"), Int(t.dropFirst(2)) != nil { return true }
+    if t == "NodeSeek-用户空间" || t == "NodeSeek" || t.hasSuffix("-用户空间") || t == "用户空间" { return true }
     return false
+}
+
+/// @用户名 → uid 缓存（纯文本提及解析用）。
+actor MentionUIDCache {
+    static let shared = MentionUIDCache()
+    private var cache: [String: Int] = [:]
+    func get(_ name: String) -> Int? { cache[name.lowercased()] }
+    func set(_ name: String, _ uid: Int) { cache[name.lowercased()] = uid }
 }
 
 /// uid → 等级缓存（详情补等级用）：内存 + UserDefaults 磁盘（7 天），

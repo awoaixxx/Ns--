@@ -19,6 +19,17 @@ struct PostSummary: Identifiable, Hashable, Codable {
     /// rank/title/post_id（对照 NS Connect DiscussionItem），无计数时为
     /// false，行视图隐藏计数而不是显示假的 0。旧缓存无此键解码为 nil。
     var countsKnown: Bool? = nil
+    /// 列表行唯一键：评论 tab 同一帖子多条评论 post_id 相同，
+    /// ForEach 用 id 会重复导致行布局错乱大片空白，故单独给行键。
+    var rowKey: String? = nil
+    var listID: String { rowKey ?? "\(id)" }
+}
+
+/// 正文/回复里的 @提及：name 为用户名（不含 @），uid 来自
+/// HTML 里 @链接的 /space/{uid}；纯文本 @ 时 uid 为 nil，点击时按名解析。
+struct Mention: Hashable {
+    var name: String
+    var uid: Int? = nil
 }
 
 struct ContentBlock: Identifiable, Hashable {
@@ -28,6 +39,7 @@ struct ContentBlock: Identifiable, Hashable {
     var text: String
     var imageURL: String? = nil
     var linkURL: String? = nil
+    var mentions: [Mention] = []
 }
 
 struct CommentItem: Identifiable, Hashable {
@@ -107,7 +119,10 @@ struct NSUser: Identifiable, Hashable, Codable {
 /// 有 uid 显示「用户{uid}」，否则只显示 @ 前部分。
 func sanitizedDisplayName(_ raw: String, uid: Int?) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if s.isEmpty { return uid.map { "用户\($0)" } ?? "" }
+    // 站点页面标题类占位（主页解析退回 <title> 时会出现），不是用户名
+    if s.isEmpty || s == "NodeSeek-用户空间" || s == "NodeSeek" || s.hasSuffix("-用户空间") || s == "用户空间" {
+        return uid.map { "用户\($0)" } ?? ""
+    }
     if s.contains("@") {
         if let uid, uid > 0 { return "用户\(uid)" }
         return String(s.split(separator: "@").first ?? "")

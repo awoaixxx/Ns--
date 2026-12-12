@@ -255,19 +255,23 @@ struct PostRow: View {
 struct BlocksView: View {
     var blocks: [ContentBlock]
     @EnvironmentObject var settings: AppSettings
+    /// @提及点击目标（uid 已知直接跳；纯文本 @ 按名解析后跳）。
+    @State private var mentionTarget: MentionTarget?
+    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { b in
                 switch b.kind {
                 case .paragraph:
-                    if let link = b.linkURL, let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
+                    if let link = b.linkURL, !link.contains("/space/"),
+                       let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
                         Link(b.text, destination: u).font(settings.font(16)).foregroundColor(settings.accent)
                     } else {
-                        Text(inlineMarkdown(b.text)).font(settings.font(16)).lineSpacing(4)
+                        Text(richText(b)).font(settings.font(16)).lineSpacing(4)
                             .textSelection(.enabled)
                     }
                 case .heading(let lvl):
-                    Text(b.text).font(settings.font(lvl <= 2 ? 20 : 17, weight: .bold))
+                    Text(richText(b)).font(settings.font(lvl <= 2 ? 20 : 17, weight: .bold))
                 case .code:
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(b.text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
@@ -277,7 +281,7 @@ struct BlocksView: View {
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
                         Rectangle().fill(settings.accent.opacity(0.6)).frame(width: 3)
-                        Text(b.text).font(settings.font(15)).foregroundColor(.secondary)
+                        Text(richText(b)).font(settings.font(15)).foregroundColor(.secondary)
                     }
                 case .image:
                     if let u = b.imageURL { RemoteImageView(url: u) }
@@ -287,21 +291,21 @@ struct BlocksView: View {
                     }
                     .background(Color.secondary.opacity(0.08)).cornerRadius(8)
                 case .listItem:
-                    Text(inlineMarkdown(b.text)).font(settings.font(16)).padding(.leading, 6)
+                    Text(richText(b)).font(settings.font(16)).padding(.leading, 6)
                 case .divider:
                     Divider()
                 case .taskItem(let done):
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: done ? "checkmark.square.fill" : "square")
                             .foregroundColor(done ? settings.accent : .secondary)
-                        Text(inlineMarkdown(b.text)).font(settings.font(16))
+                        Text(richText(b)).font(settings.font(16))
                             .foregroundColor(done ? .secondary : .primary)
                     }.padding(.leading, 6)
                 case .details(let title):
                     VStack(alignment: .leading, spacing: 6) {
                         Label(title, systemImage: "chevron.right.circle")
                             .font(settings.font(16, weight: .semibold))
-                        Text(inlineMarkdown(b.text)).font(settings.font(15)).foregroundColor(.secondary)
+                        Text(richText(b)).font(settings.font(15)).foregroundColor(.secondary)
                             .padding(.leading, 14)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -309,7 +313,7 @@ struct BlocksView: View {
                 case .callout(let type):
                     VStack(alignment: .leading, spacing: 4) {
                         Text(type).font(settings.font(14, weight: .bold)).foregroundColor(settings.accent)
-                        Text(inlineMarkdown(b.text)).font(settings.font(15))
+                        Text(richText(b)).font(settings.font(15))
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(settings.accent.opacity(0.08)).cornerRadius(8)
@@ -317,9 +321,79 @@ struct BlocksView: View {
                 }
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            // @提及自定义链接：seekly://user/{uid} 直接进主页；
+            // seekly://mention/{name} 先按用户名解析 uid，解析不到不乱跳。
+            guard url.scheme == "seekly" else { return .systemAction(url) }
+            let name = url.pathComponents.dropFirst().first
+                .map { $0.removingPercentEncoding ?? $0 } ?? ""
+            if url.host == "user", let uid = Int(name), uid > 0 {
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "name" }?.value ?? ""
+                mentionTarget = MentionTarget(uid: uid, name: q)
+            } else if url.host == "mention", !name.isEmpty {
+                Task {
+                    if let uid = await PostRepository().resolveUID(name: name) {
+                        mentionTarget = MentionTarget(uid: uid, name: name)
+                    }
+                }
+            }
+            return .handled
+        })
+        .navigationDestination(item: $mentionTarget) { t in
+            UserProfileView(uid: t.uid, name: t.name)
+        }
     }
     private func inlineMarkdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s)) ?? AttributedString(s)
+    }
+    /// 正文富文本：Markdown 渲染后把 @用户名 标主题色并挂主页链接。
+    /// uid 优先用解析层从 HTML @链接（/space/{uid}）提取的映射；
+    /// 纯文本 @ 走 seekly://mention/{name} 点击时按名解析。
+    /// 邮箱（@ 前是字母数字/./%）、行内代码、已有链接里的 @ 不误伤。
+    private func richText(_ b: ContentBlock) -> AttributedString {
+        var attr = inlineMarkdown(b.text)
+        let plain = String(attr.characters)
+        guard plain.contains("@") else { return attr }
+        // 受保护区间：已有链接 / 行内代码
+        var protected: [Range<Int>] = []
+        for run in attr.runs {
+            let isCode = run.inlinePresentationIntent?.contains(.code) == true
+            if run.link != nil || isCode {
+                let lo = attr.characters.distance(from: attr.startIndex, to: run.range.lowerBound)
+                let hi = attr.characters.distance(from: attr.startIndex, to: run.range.upperBound)
+                protected.append(lo..<hi)
+            }
+        }
+        let byName = Dictionary(b.mentions.map { ($0.name.lowercased(), $0.uid) },
+                                uniquingKeysWith: { a, _ in a })
+        let pattern = #"(?<![A-Za-z0-9._%+\-/@])@([A-Za-z0-9_\-\u4e00-\u9fff]{1,30})"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return attr }
+        let ns = plain as NSString
+        for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
+            var name = ns.substring(with: m.range(at: 1))
+            while name.hasSuffix("-") { name = String(name.dropLast()) }
+            guard !name.isEmpty else { continue }
+            let lo = plain.distance(from: plain.startIndex,
+                                    to: Range(m.range, in: plain)?.lowerBound ?? plain.startIndex)
+            let hi = lo + 1 + name.count
+            if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
+            let start = attr.index(attr.startIndex, offsetByCharacters: lo)
+            let end = attr.index(attr.startIndex, offsetByCharacters: hi)
+            attr[start..<end].foregroundColor = settings.accent
+            if let uid = byName[name.lowercased()] ?? nil {
+                var comps = URLComponents()
+                comps.scheme = "seekly"; comps.host = "user"; comps.path = "/\(uid)"
+                comps.queryItems = [URLQueryItem(name: "name", value: name)]
+                attr[start..<end].link = comps.url
+            } else {
+                var comps = URLComponents()
+                comps.scheme = "seekly"; comps.host = "mention"
+                comps.path = "/" + name
+                attr[start..<end].link = comps.url
+            }
+        }
+        return attr
     }
 }
 

@@ -657,7 +657,7 @@ struct FavoritesView: View {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts) { post in
+                ForEach(posts, id: \.listID) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 16)
@@ -682,8 +682,8 @@ struct FavoritesView: View {
         loading = true; defer { loading = false }
         do {
             let more = try await PostRepository().userPosts(uid: 0, tab: "favorites", page: page)
-            let seen = Set(posts.map { $0.id })
-            posts += more.filter { !seen.contains($0.id) }
+            let seen = Set(posts.map { $0.listID })
+            posts += more.filter { !seen.contains($0.listID) }
             if !more.isEmpty { page += 1 }
             error = nil
         } catch { self.error = "加载失败：\(error.localizedDescription)" }
@@ -1195,7 +1195,7 @@ struct MyContentListView: View {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts) { post in
+                ForEach(posts, id: \.listID) { post in
                     Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                         .buttonStyle(.plain)
                     Divider().padding(.leading, 16)
@@ -1221,8 +1221,8 @@ struct MyContentListView: View {
         loading = true; defer { loading = false }
         do {
             let more = try await PostRepository().userPosts(uid: uid, tab: tab, page: page)
-            let seen = Set(posts.map { $0.id })
-            posts += more.filter { !seen.contains($0.id) }
+            let seen = Set(posts.map { $0.listID })
+            posts += more.filter { !seen.contains($0.listID) }
             if !more.isEmpty { page += 1 }
             error = nil
         } catch { self.error = "加载失败：\(error.localizedDescription)" }

@@ -242,6 +242,28 @@ enum HTMLParse {
     // MARK: Content blocks from an element
     static func blocks(from el: Element) -> [ContentBlock] {
         var out: [ContentBlock] = []
+        // @提及：HTML 里 @用户名 是指向 /space/{uid} 的链接，提取 name→uid；
+        // 纯文本 @名字 由渲染层按名解析。代码块不提取。
+        func mentions(in el: Element) -> [Mention] {
+            var seen = Set<String>(); var ms: [Mention] = []
+            for a in sel(el, "a[href*=/space/]") {
+                let href = (try? a.attr("href")) ?? ""
+                guard let m = href.range(of: #"/space/(\d+)"#, options: .regularExpression),
+                      let uid = Int(href[m].dropFirst(7)) else { continue }
+                var name = text(a)
+                if name.hasPrefix("@") { name = String(name.dropFirst()) }
+                name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { continue }
+                ms.append(Mention(name: name, uid: uid))
+            }
+            return ms
+        }
+        func add(_ kind: ContentBlock.Kind, _ text: String, from el: Element? = nil,
+                 imageURL: String? = nil, linkURL: String? = nil) {
+            let ms = (el != nil && kind != .code && kind != .table) ? mentions(in: el!) : []
+            out.append(ContentBlock(kind: kind, text: text, imageURL: imageURL,
+                                    linkURL: linkURL, mentions: ms))
+        }
         func walk(_ node: Element) {
             for child in node.children() {
                 let tag = child.tagName().lowercased()
@@ -251,48 +273,48 @@ enum HTMLParse {
                     let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if child.children().isEmpty() || (own.count > 0 && imgs.isEmpty) {
                         let full = text(child)
-                        if !full.isEmpty { out.append(ContentBlock(kind: .paragraph, text: full)) }
+                        if !full.isEmpty { add(.paragraph, full, from: child) }
                     } else { walk(child) }
                 case "h1", "h2", "h3", "h4", "h5", "h6":
-                    out.append(ContentBlock(kind: .heading(Int(tag.dropFirst()) ?? 2), text: text(child)))
+                    add(.heading(Int(tag.dropFirst()) ?? 2), text(child), from: child)
                 case "pre":
-                    out.append(ContentBlock(kind: .code, text: (try? child.text()) ?? ""))
+                    add(.code, (try? child.text()) ?? "")
                 case "blockquote":
-                    out.append(ContentBlock(kind: .quote, text: text(child)))
+                    add(.quote, text(child), from: child)
                 case "img":
-                    if let s = imgSrc(child) { out.append(ContentBlock(kind: .image, text: "", imageURL: s)) }
+                    if let s = imgSrc(child) { add(.image, "", imageURL: s) }
                 case "ul", "ol":
-                    for li in child.children() { out.append(ContentBlock(kind: .listItem, text: "• " + text(li))) }
+                    for li in child.children() { add(.listItem, "• " + text(li), from: li) }
                 case "table":
                     let rows = sel(child, "tr").map { tr in
                         tr.children().map { text($0) }.joined(separator: " | ")
                     }
-                    out.append(ContentBlock(kind: .table, text: rows.joined(separator: "\n")))
+                    add(.table, rows.joined(separator: "\n"))
                 case "hr":
-                    out.append(ContentBlock(kind: .divider, text: ""))
+                    add(.divider, "")
                 case "a":
                     let t = text(child)
-                    if !t.isEmpty { out.append(ContentBlock(kind: .paragraph, text: t, linkURL: try? child.attr("href"))) }
+                    if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
                 default:
                     let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !own.isEmpty { out.append(ContentBlock(kind: .paragraph, text: own)) }
+                    if !own.isEmpty { add(.paragraph, own, from: child) }
                     else if !child.children().isEmpty() { walk(child) }
                 }
             }
             if node.children().isEmpty() {
                 let t = text(node)
-                if !t.isEmpty { out.append(ContentBlock(kind: .paragraph, text: t)) }
+                if !t.isEmpty { add(.paragraph, t, from: node) }
             }
         }
         walk(el)
         if out.isEmpty {
             let t = text(el)
-            if !t.isEmpty { out.append(ContentBlock(kind: .paragraph, text: t)) }
+            if !t.isEmpty { add(.paragraph, t, from: node) }
         }
         let existing = Set(out.compactMap { $0.imageURL })
         for img in sel(el, "img") {
             if let s = imgSrc(img), !existing.contains(s), !s.contains("/avatar/") {
-                out.append(ContentBlock(kind: .image, text: "", imageURL: s))
+                add(.image, "", imageURL: s)
             }
         }
         return out
@@ -576,21 +598,43 @@ enum HTMLParse {
     }
 
     /// 首页轮播/置顶：__config__.rotateTopics（官网轮播帖）+ 列表置顶帖合并，
-    /// 轮播在前、去重。rotateTopics 字段形态按站点配置推定并做多键兜底。
+    /// 轮播在前、去重。1.0.9 修：旧实现只查 configRoot 选中的一份配置，
+    /// rotateTopics 在另一份（temp-script / captured-config）时整份漏掉，
+    /// 只剩列表里 1 条置顶行、轮播无从轮换。现在遍历全部配置根并递归
+    /// 找 rotateTopics 数组（含嵌套在 postData/data/config 里的）。
     static func parseRotateTopics(_ html: String) -> [PostSummary] {
-        guard let doc = try? SwiftSoup.parse(html), let root = configRoot(doc) else { return [] }
-        let raw = (root["rotateTopics"] as? [[String: Any]])
-            ?? (root["rotate_topics"] as? [[String: Any]]) ?? []
+        guard let doc = try? SwiftSoup.parse(html) else { return [] }
+        var rawItems: [Any] = []
+        func collect(_ any: Any) {
+            if let d = any as? [String: Any] {
+                for (k, v) in d {
+                    if ["rotateTopics", "rotate_topics", "rotateTopic", "pinnedTopics"].contains(k),
+                       let arr = v as? [Any] {
+                        rawItems += arr
+                    } else { collect(v) }
+                }
+            } else if let arr = any as? [Any] {
+                for v in arr { collect(v) }
+            }
+        }
+        for root in configRoots(doc) { collect(root) }
         var seen = Set<Int>(); var out: [PostSummary] = []
-        for item in raw {
-            let post = (item["post"] as? [String: Any]) ?? item
+        for item in rawItems {
+            // 条目形态：帖子字典 / {post:{...}} / 纯 id 数字（标题由列表合并补）
+            let post: [String: Any]
+            if let d = item as? [String: Any] {
+                post = (d["post"] as? [String: Any]) ?? (d["topic"] as? [String: Any]) ?? d
+            } else if let n = item as? Int {
+                post = ["post_id": n]
+            } else if let str = item as? String, let n = Int(str) {
+                post = ["post_id": n]
+            } else { continue }
             guard let pid = cfgInt(post, ["post_id", "postId", "id", "topic_id", "topicId"]),
-                  pid > 0, !seen.contains(pid),
-                  let title = cfgStr(post, ["title", "post_title", "subject"]) else { continue }
+                  pid > 0, !seen.contains(pid) else { continue }
             seen.insert(pid)
             let uid = cfgInt(post, ["author_id", "authorId", "member_id", "uid", "poster_id"])
             out.append(PostSummary(
-                id: pid, title: title,
+                id: pid, title: cfgStr(post, ["title", "post_title", "subject"]) ?? "",
                 author: cfgStr(post, ["author", "author_name", "member_name", "username", "poster"]) ?? "",
                 authorUID: uid,
                 avatarURL: cfgStr(post, ["avatar", "author_avatar"]) ?? uid.map { "/avatar/\($0).png" },
@@ -602,13 +646,52 @@ enum HTMLParse {
         return out
     }
 
+    /// 纯文本 @用户名 → uid：抓 /space/{name} 页面，从配置里找
+    /// member_name 与名字一致的 member_id，或 canonical /space/{uid}。
+    /// 找不到返回 nil（点击不乱跳）。
+    static func resolveUID(html: String, name: String) -> Int? {
+        guard let doc = try? SwiftSoup.parse(html) else { return nil }
+        func search(_ any: Any) -> Int? {
+            if let d = any as? [String: Any] {
+                if let n = cfgStr(d, ["member_name", "memberName", "username"]),
+                   n.lowercased() == name.lowercased(),
+                   let uid = cfgInt(d, ["member_id", "memberId", "uid", "id"]), uid > 0 {
+                    return uid
+                }
+                for v in d.values { if let r = search(v) { return r } }
+            } else if let arr = any as? [Any] {
+                for v in arr { if let r = search(v) { return r } }
+            }
+            return nil
+        }
+        for root in configRoots(doc) { if let r = search(root) { return r } }
+        if let href = try? sel(doc, "link[rel=canonical]").first?.attr("href"),
+           let m = href.range(of: #"/space/(\d+)"#, options: .regularExpression),
+           let uid = Int(href[m].dropFirst(7)) { return uid }
+        return nil
+    }
+
     static func parseUserPage(_ html: String, uid: Int) -> NSUser {
         guard let doc = try? SwiftSoup.parse(html) else { return NSUser(uid: uid, name: "用户\(uid)") }
-        var name = firstText(doc.body() ?? doc, ["h1", ".username"])
-        if name.isEmpty {
-            name = ((try? doc.title()) ?? "").replacingOccurrences(of: " - NodeSeek", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 用户名优先取页面配置 member_name（与 getInfo 同字段），
+        // 再取标题节点；<title> 是「NodeSeek-用户空间」类占位，不能当用户名。
+        var name = ""
+        // 配置里的 user 是当前登录者，只有 member_id 与主页 uid 一致时
+        // 才能用它的 member_name，否则会把自己名字安到别人主页上。
+        for root in configRoots(doc) {
+            for key in ["member", "profile", "spaceUser", "user"] {
+                if let u = root[key] as? [String: Any],
+                   cfgInt(u, ["member_id", "memberId", "uid", "id"]) == uid,
+                   let n = cfgStr(u, ["member_name", "memberName", "username", "name"]),
+                   !n.isEmpty { name = n; break }
+            }
+            if !name.isEmpty { break }
         }
+        if name.isEmpty {
+            name = firstText(doc.body() ?? doc,
+                             [".user-name", ".username", ".member-name", "h1"])
+        }
+        if name == "NodeSeek-用户空间" || name.hasSuffix("-用户空间") { name = "" }
         let textAll = text(doc.body())
         var sig: String?
         if let s = sel(doc, ".signature, [class*=signature]").first {

@@ -112,3 +112,12 @@ SOFTWARE.
   详情 HTML 与 __config__ 的 poster 均无等级字段，只能逐 uid 取。
 - 置顶轮播样式照用户提供的 Seekly 录屏（整行样式+行下圆点），
   列表紧凑度、点头像/用户名进主页、用户名深黑为用户要求。
+
+## 1.0.9 参考记录
+
+- @提及：HTML 里 @用户名 是指向 /space/{uid} 的链接（与 NS Connect
+  解析作者主页链接同一规律），提取 name→uid 标主题色点进主页；
+  纯文本 @ 按用户名抓 /space/{name} 解析 member_id，解析不到不跳。
+- 置顶轮播数据：rotateTopics 在首页全部配置根（temp-script +
+  captured-config）中递归查找，旧实现只查一份导致漏抓只剩一条。
+- 回复栏展开图标、主页评论行高/用户名/返回箭头为用户要求。

@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 @MainActor
 final class DetailViewModel: ObservableObject {
@@ -50,6 +51,10 @@ struct PostDetailView: View {
     @State private var translated: String?
     @State private var translating = false
     @State private var showStickers = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotoPicker = false
+    @State private var showNodeImageAuth = false
+    @State private var uploadingImage = false
     @FocusState private var replyFocused: Bool
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
@@ -84,7 +89,33 @@ struct PostDetailView: View {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
         }
         .sheet(isPresented: $showReply) {
-            EditorSheet(mode: .reply(postID: summary.id)) { Task { await vm.load() } }
+            EditorSheet(mode: .reply(postID: summary.id, initial: replyText,
+                                     expandFormats: true)) {
+                replyText = ""
+                Task { await vm.load() }
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showNodeImageAuth) {
+            NodeImageAuthSheet { showPhotoPicker = true }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    uploadingImage = true
+                    do {
+                        let url = try await ActionRepository().uploadImage(
+                            data: data, filename: "image.jpg") { _ in }
+                        if !replyText.isEmpty && !replyText.hasSuffix("\n") { replyText += "\n" }
+                        replyText += "![图片](\(url))\n"
+                        replyFocused = true
+                    } catch { toast = "图片上传失败：\(error.localizedDescription)" }
+                    uploadingImage = false
+                }
+                photoItem = nil
+            }
         }
         .sheet(isPresented: $showEditPost) {
             if let d = vm.detail {
@@ -298,9 +329,28 @@ struct PostDetailView: View {
                     Button { showStickers.toggle() } label: {
                         Image(systemName: "face.smiling").foregroundColor(.secondary)
                     }
-                    Button { showReply = true } label: {
-                        Image(systemName: "photo").foregroundColor(.secondary)
+                    // 图片按钮只上传图片（直传 NodeImage 插入回复框），
+                    // 与展开大编辑器分开，不混在一起。
+                    Button {
+                        if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                        else { showNodeImageAuth = true }
+                    } label: {
+                        if uploadingImage {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "photo").foregroundColor(.secondary)
+                        }
                     }
+                    .accessibilityLabel("上传图片")
+                    .disabled(uploadingImage)
+                    // 独立展开图标（四角框）：打开大编辑界面用更多格式，
+                    // 带入回复框已输入内容。
+                    Button { replyFocused = false; showReply = true } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityLabel("展开编辑")
                     if replyFocused {
                         Button { replyFocused = false } label: {
                             Image(systemName: "chevron.down")
@@ -329,7 +379,7 @@ struct PostDetailView: View {
             replyText = ""; replyFocused = false
             await vm.load()
         } catch {
-            toast = "发送失败：\(error.localizedDescription)\n内容已保留，可点图片图标用完整编辑器重试"
+            toast = "发送失败：\(error.localizedDescription)\n内容已保留，可点展开图标用完整编辑器重试"
         }
     }
 }
@@ -445,7 +495,7 @@ struct CommentRow: View {
             EditorSheet(mode: .edit(commentID: comment.id, initial: comment.rawText)) { onChanged() }
         }
         .sheet(isPresented: $showReply) {
-            EditorSheet(mode: .reply(postID: postID)) { onChanged() }
+            EditorSheet(mode: .reply(postID: postID, initial: "", expandFormats: false)) { onChanged() }
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])

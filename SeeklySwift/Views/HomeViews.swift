@@ -43,10 +43,13 @@ struct HomeView: View {
     @State private var selected: PostSummary?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
-    @State private var pinnedIndex = 0
+    @State private var pinnedScrollID: Int?
     @State private var pinnedVisible = false
     @State private var pinnedManualAt = Date.distantPast
     @State private var pinnedAutoAdvancing = false
+    private var pinnedIndex: Int {
+        vm.pinned.firstIndex { $0.id == pinnedScrollID } ?? 0
+    }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -63,7 +66,7 @@ struct HomeView: View {
                                 Button("重试") { Task { await vm.load() } }
                             }.padding(30)
                         }
-                        ForEach(vm.posts) { post in
+                        ForEach(vm.posts, id: \.listID) { post in
                             Button { selected = post; local.recordView(post) } label: { PostRow(post: post) }
                                 .buttonStyle(.plain)
                                 .task { await vm.loadMoreIfNeeded(current: post) }
@@ -149,19 +152,28 @@ struct HomeView: View {
     /// 自动约 4 秒滑下一个循环，手动左右滑分页跟手，手动后重置计时。
     private var pinnedCarousel: some View {
         VStack(spacing: 0) {
-            TabView(selection: $pinnedIndex) {
-                ForEach(Array(vm.pinned.enumerated()), id: \.element.id) { idx, post in
-                    Button { selected = post; local.recordView(post) } label: {
-                        var row = post; row.pinned = true
-                        return PostRow(post: row, titleLines: 2)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .contentShape(Rectangle())
+            // 整行整页横滑分页（paging ScrollView，嵌在纵向列表里
+            // 比 TabView 可靠：手动左右滑跟手、自动滚动同路径）。
+            GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(vm.pinned, id: \.listID) { post in
+                            Button { selected = post; local.recordView(post) } label: {
+                                var row = post; row.pinned = true
+                                return PostRow(post: row, titleLines: 2)
+                                    .frame(width: geo.size.width, height: 96,
+                                           alignment: .topLeading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .id(post.id)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .tag(idx)
+                    .scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $pinnedScrollID)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: 96)
             if vm.pinned.count > 1 {
                 HStack(spacing: 7) {
@@ -175,23 +187,34 @@ struct HomeView: View {
             }
             Divider()
         }
-        .onChange(of: vm.pinned.count) { _, _ in pinnedIndex = 0 }
-        .onChange(of: pinnedIndex) { _, _ in
+        .onChange(of: vm.pinned.map(\.id)) { _, ids in
+            if pinnedScrollID == nil || !ids.contains(pinnedScrollID!) {
+                pinnedScrollID = ids.first
+            }
+        }
+        .onAppear {
+            pinnedVisible = true
+            if pinnedScrollID == nil { pinnedScrollID = vm.pinned.first?.id }
+        }
+        .onDisappear { pinnedVisible = false }
+        .onChange(of: pinnedScrollID) { _, _ in
             if !pinnedAutoAdvancing { pinnedManualAt = Date() }
             pinnedAutoAdvancing = false
         }
-        .onAppear { pinnedVisible = true }
-        .onDisappear { pinnedVisible = false }
-        .task {
+        .task(id: vm.pinned.count) {
+            // 自动轮换：约 4 秒滑下一个循环；手动滑后重置计时；
+            // 列表滚离顶部（顶栏已隐藏）/切后台时暂停。
+            guard vm.pinned.count > 1 else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard pinnedVisible, scenePhase == .active, vm.pinned.count > 1,
                       chrome.topOffset < 20,
                       Date().timeIntervalSince(pinnedManualAt) >= 4 else { continue }
+                let next = vm.pinned[(pinnedIndex + 1) % vm.pinned.count]
                 pinnedAutoAdvancing = true
                 pinnedManualAt = Date()
                 withAnimation(.easeInOut(duration: 0.45)) {
-                    pinnedIndex = (pinnedIndex + 1) % vm.pinned.count
+                    pinnedScrollID = next.id
                 }
             }
         }

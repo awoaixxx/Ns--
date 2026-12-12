@@ -99,7 +99,14 @@ struct MarkdownToolbar: View {
     @ObservedObject var controller: EditorController
     var onPreview: () -> Void
     var onPickImage: () -> Void
-    @State private var expanded = false
+    @State private var expanded: Bool
+    init(text: Binding<String>, controller: EditorController,
+         onPreview: @escaping () -> Void, onPickImage: @escaping () -> Void,
+         startExpanded: Bool = false) {
+        _text = text; self.controller = controller
+        self.onPreview = onPreview; self.onPickImage = onPickImage
+        _expanded = State(initialValue: startExpanded)
+    }
     var body: some View {
         VStack(spacing: 0) {
             if expanded {
@@ -186,7 +193,7 @@ struct MarkdownToolbar: View {
 
 struct EditorSheet: View {
     enum Mode {
-        case reply(postID: Int)
+        case reply(postID: Int, initial: String, expandFormats: Bool)
         case edit(commentID: String, initial: String)
         case newPost
         /// 编辑自己的主题帖：回填标题/正文/分类/可见等级
@@ -218,6 +225,7 @@ struct EditorSheet: View {
     init(mode: Mode, onDone: @escaping () -> Void) {
         self.mode = mode; self.onDone = onDone
         switch mode {
+        case .reply(_, let initial, _): _text = State(initialValue: initial)
         case .edit(_, let initial): _text = State(initialValue: initial)
         case .editPost(_, let t, let c, let cat, let r):
             _text = State(initialValue: c)
@@ -226,6 +234,10 @@ struct EditorSheet: View {
             _rank = State(initialValue: r)
         default: _text = State(initialValue: "")
         }
+    }
+    private var expandFormats: Bool {
+        if case .reply(_, _, let expand) = mode { return expand }
+        return false
     }
     private var isPostMode: Bool {
         switch mode { case .newPost, .editPost: return true; default: return false }
@@ -304,7 +316,8 @@ struct EditorSheet: View {
                                     onPickImage: {
                                         if NodeImageKey.isAuthorized { showPhotoPicker = true }
                                         else { showNodeImageAuth = true }
-                                    })
+                                    },
+                                    startExpanded: expandFormats)
                     Button { showStickers.toggle() } label: {
                         Image(systemName: "face.smiling").font(.system(size: 18))
                             .frame(width: 44, height: 44)
@@ -467,7 +480,7 @@ struct EditorSheet: View {
         sending = true; defer { sending = false }
         do {
             switch mode {
-            case .reply(let pid): try await ActionRepository().reply(postID: pid, content: text)
+            case .reply(let pid, _, _): try await ActionRepository().reply(postID: pid, content: text)
             case .edit(let cid, _): try await ActionRepository().editComment(commentID: cid, content: text)
             case .newPost:
                 _ = try await ActionRepository().newPost(title: title, content: text,
