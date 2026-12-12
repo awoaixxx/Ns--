@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 
 struct HistoryView: View {
+    @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
     @State private var selected: PostSummary?
     var body: some View {
@@ -17,7 +18,9 @@ struct HistoryView: View {
                     }
                     Color.clear.frame(height: 110)
                 }
+                .scrollChromeTracker(id: "history")
             }
+            .scrollChrome(chrome, id: "history")
             .navigationTitle("历史")
             .toolbar {
                 if !local.history.isEmpty {
@@ -27,11 +30,13 @@ struct HistoryView: View {
                 }
             }
             .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+            .onChange(of: selected?.id) { _, id in if id != nil { chrome.expand() } }
         }
     }
 }
 
 struct SearchView: View {
+    @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var settings: AppSettings
     @State private var keyword = ""
@@ -39,6 +44,7 @@ struct SearchView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var selected: PostSummary?
+    @State private var hot: [PostSummary] = []
     @FocusState private var focused: Bool
     var body: some View {
         NavigationStack {
@@ -57,6 +63,23 @@ struct SearchView: View {
                     }
                     .padding(12).background(Color.secondary.opacity(0.1)).cornerRadius(14)
                     .padding(16)
+                    if results.isEmpty && !loading && !hot.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "flame.fill").foregroundColor(.red)
+                            Text("热榜").font(settings.font(15, weight: .semibold))
+                            Spacer()
+                        }.padding(.horizontal, 16).padding(.top, 4)
+                        ForEach(Array(hot.prefix(10).enumerated()), id: \.element.id) { i, post in
+                            Button { selected = post; local.recordView(post) } label: {
+                                HStack(spacing: 4) {
+                                    Text("\(i + 1)").font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(i < 3 ? .red : .secondary).frame(width: 28)
+                                    PostRow(post: post)
+                                }
+                            }.buttonStyle(.plain)
+                            Divider().padding(.leading, 72)
+                        }
+                    }
                     if results.isEmpty && !loading {
                         if !local.searchKeywords.isEmpty {
                             HStack {
@@ -83,10 +106,13 @@ struct SearchView: View {
                     }
                     Color.clear.frame(height: 110)
                 }
+                .scrollChromeTracker(id: "search")
             }
+            .scrollChrome(chrome, id: "search")
             .navigationTitle(settings.t("搜索"))
             .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
-            .onAppear { focused = true }
+            .onChange(of: selected?.id) { _, id in if id != nil { chrome.expand() } }
+            .task { hot = (try? await PostRepository().hot()) ?? [] }
         }
     }
     private func search(_ k: String) async {
@@ -102,6 +128,7 @@ struct SearchView: View {
 
 // MARK: - Messages
 struct MessagesView: View {
+    @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
     @State private var tab = 0 // 0私信 1回复 2@ 3系统
     @State private var threads: [MessageThread] = []
@@ -169,8 +196,10 @@ struct MessagesView: View {
                         }
                         Color.clear.frame(height: 110)
                     }
+                    .scrollChromeTracker(id: "messages")
                 }
-                .refreshable { await load() }
+                .scrollChrome(chrome, id: "messages")
+                .refreshable { chrome.expand(); await load() }
             }
             .navigationTitle(settings.t("消息"))
             .task(id: tab) { await load() }

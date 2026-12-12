@@ -30,7 +30,7 @@ struct RootView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var tab: Tab = .home
-    @State private var chromeHidden = false   // only home list shrinks
+    @StateObject private var chrome = ScrollChromeController()
     @State private var unread = 0
     @State private var keyboardUp = false
 
@@ -38,10 +38,10 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             Group {
                 switch tab {
-                case .home: HomeView(chromeHidden: $chromeHidden, onSearch: { tab = .search })
-                case .history: HistoryView()
-                case .search: SearchView()
-                case .messages: MessagesView()
+                case .home: HomeView(chrome: chrome)
+                case .history: HistoryView(chrome: chrome)
+                case .search: SearchView(chrome: chrome)
+                case .messages: MessagesView(chrome: chrome)
                 case .profile: ProfileView()
                 }
             }
@@ -55,28 +55,28 @@ struct RootView: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardUp = true
+            keyboardUp = true; chrome.keyboardUp = true; chrome.expand()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardUp = false
+            keyboardUp = false; chrome.keyboardUp = false
         }
         .task {
             unread = await MessageRepository().unreadCount()
         }
         .onChange(of: tab) { _, _ in
-            if tab != .home { chromeHidden = false }
+            chrome.reset()
             Task { unread = await MessageRepository().unreadCount() }
         }
     }
 
-    private var shrunk: Bool { chromeHidden && tab == .home && !keyboardUp }
+    private var shrunk: Bool { chrome.hidden && !keyboardUp }
 
     private var tabBar: some View {
         Group {
             if shrunk {
                 // small capsule, current icon only (bottom-left), tap to expand
                 Button {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { chromeHidden = false }
+                    chrome.expand(suppressShrink: true)
                 } label: {
                     tabIcon(tab, selected: true)
                         .frame(width: 58, height: 52)
