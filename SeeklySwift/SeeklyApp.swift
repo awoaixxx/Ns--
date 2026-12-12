@@ -150,11 +150,13 @@ struct RootView: View {
     private func tabBar(fullWidth: CGFloat) -> some View {
         let p: CGFloat = chromeProgress
         // 高度可调（我的 → 顶栏与底栏外观，52–80，默认 64）：
-        // 展开高度 = bottomBarH，收起胶囊略矮，圆角 = 高度/2。
+        // 展开高度跟随 settings.bottomBarH，收起后统一为 52x52
+        // 正圆（与右侧刷新/排序/发帖圆形悬浮按钮对称），
+        // 圆角 = 高度/2 自动成圆。
         let baseH: CGFloat = settings.bottomBarH
-        let shrunkH: CGFloat = max(46, baseH - 12)
-        let width: CGFloat = fullWidth + (max(54, shrunkH + 6) - fullWidth) * p
-        let height: CGFloat = baseH + (shrunkH - baseH) * p
+        let shrunkSize: CGFloat = 52
+        let width: CGFloat = fullWidth + (shrunkSize - fullWidth) * p
+        let height: CGFloat = baseH + (shrunkSize - baseH) * p
         let rowOpacity: Double = 1 - min(1, max(0, Double((p - 0.62) / 0.33)))
         let iconOpacity: Double = min(1, max(0, Double((p - 0.62) / 0.33)))
         return ZStack {

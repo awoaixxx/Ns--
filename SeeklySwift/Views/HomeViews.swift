@@ -318,9 +318,9 @@ private struct PinnedPostCarousel: View {
     }
 
     private var rowHeight: CGFloat {
-        // 跟随字号设置，保证两行标题 + 元信息行不裁切
+        // 紧凑高度：兼容两行标题 + 元信息行不裁切，去掉多余底部留白
         let scale = max(1, settings.baseFontSize / 16.0)
-        return 94 * settings.layout * scale
+        return 76 * settings.layout * scale
     }
 
     var body: some View {
@@ -349,7 +349,6 @@ private struct PinnedPostCarousel: View {
 
             Divider()
                 .padding(.leading, 16)
-                .padding(.top, 2)
         }
         .onAppear {
             isVisible = true
@@ -437,7 +436,8 @@ private struct PinnedPostCarousel: View {
             }
         }
         .padding(.horizontal, horizontalPad)
-        .padding(.vertical, 8)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -540,7 +540,7 @@ private struct PinnedPostRow: View {
                 size: 44 * settings.layout,
                 name: post.author
             )
-            VStack(alignment: .leading, spacing: 6 * settings.layout) {
+            VStack(alignment: .leading, spacing: 4 * settings.layout) {
                 HStack(alignment: .top, spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -565,14 +565,13 @@ private struct PinnedPostRow: View {
                             .background(Color.orange.opacity(0.14)).cornerRadius(5)
                     }
                 }
-                Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
                         Text(post.author)
                             .font(settings.font(13 * settings.layoutFontScale))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 1)
                     }
                     if !metaRest.isEmpty {
                         Text(metaRest)
@@ -592,7 +591,7 @@ private struct PinnedPostRow: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 10 * settings.layout)
-        .padding(.bottom, 6 * settings.layout)
+        .padding(.bottom, 2 * settings.layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
