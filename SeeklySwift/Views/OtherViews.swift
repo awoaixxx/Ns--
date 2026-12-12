@@ -215,6 +215,13 @@ struct MessagesView: View {
     }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
+        if uid <= 0 {
+            if let resolved = await PostRepository().resolveUID(name: name) {
+                uid = resolved
+            } else {
+                error = "用户主页加载失败"; return
+            }
+        }
         do {
             if tab == 0 { threads = try await MessageRepository().threads() }
             else {
@@ -287,7 +294,9 @@ struct ChatView: View {
 
 // MARK: - User profile
 struct UserProfileView: View {
-    var uid: Int
+    /// uid=0 表示按用户名直推进来（@点击），主页内先解析 uid，
+    /// 解析中显示加载、失败可重试，绝不退回 WebView。
+    @State var uid: Int
     var name: String
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
@@ -302,7 +311,7 @@ struct UserProfileView: View {
     @State private var selected: PostSummary?
     @State private var toast: String?
     @State private var mentionTarget: MentionTarget?
-    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
+    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: String { "\(uid)-\(name)" } }
     @State private var postTarget: PostTarget?
     struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
     private var displayName: String {
@@ -483,7 +492,7 @@ struct UserProfileView: View {
         .padding(.horizontal, 12)
     }
     private var metaLine: String {
-        var parts = ["UID \(uid)"]
+        var parts = uid > 0 ? ["UID \(uid)"] : [String]()
         if let days = user?.joinedDays { parts.append("加入 \(days) 天") }
         return parts.joined(separator: " · ")
     }

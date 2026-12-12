@@ -42,13 +42,15 @@ struct GlassBackground: UIViewRepresentable {
            let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
             // Runtime lookup: UIGlassEffect exists on iOS 26+ devices even when
             // built with an older SDK that doesn't declare it.
-            // 1.1.3: regular style + the white sheen gradient below rendered
-            // as a solid white bar on device. Use the clear style
-            // (UIGlassEffect.Style.clear = 1) via KVC when the setter exists,
-            // and no tint at all, so scrolling content shows through.
+            // 1.1.4: clear style (1.1.3) on a white page is
+            // indistinguishable from solid white — device screenshot
+            // still read as white bars. Use the regular style (system
+            // tab-bar glass: frosted, content blurred through) with
+            // NO tint and NO white overlay layer; the white sheen
+            // gradient that caused the 1.1.2 white bar stays removed.
             let effect = glassClass.init()
             if effect.responds(to: Selector(("setStyle:"))) {
-                effect.setValue(1, forKey: "style")
+                effect.setValue(0, forKey: "style")
             }
             if effect.responds(to: Selector(("setTintColor:"))) {
                 effect.setValue(nil, forKey: "tintColor")
@@ -56,9 +58,8 @@ struct GlassBackground: UIViewRepresentable {
             v = UIVisualEffectView(effect: effect)
             v.contentView.backgroundColor = .clear
         } else {
-            // Fallback: ultra-thin blur only. The old 0.85-white ground tint
-            // made the bars read as solid white; no tint now.
-            v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            // Fallback: thin-material blur only, no white ground tint.
+            v = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
             v.contentView.backgroundColor = .clear
         }
         v.backgroundColor = .clear
@@ -189,14 +190,35 @@ struct UserProfileTap<Content: View>: View {
 
 struct RemoteImageView: View {
     var url: String; var maxHeight: CGFloat = 420
+    /// 表情/贴纸图：照 NS Connect DetailImageLayout.fixedStickerHeight
+    /// 固定高 65pt、宽按比例，左对齐跟在文字流后，不整宽放大。
+    var sticker: Bool = false
+    /// HTML 声明宽高（网页行内小图照声明尺寸）。
+    var declaredWidth: Double? = nil
+    var declaredHeight: Double? = nil
     @State private var image: UIImage?
     @State private var failed = false
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: maxHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                // 普通图不放大：照 NS Connect scaledSize scale=min(1,…)
+                // 显示宽不超过原图宽（声明宽优先），小图不再撑满整宽；
+                // 大图整宽、高上限 420 等比缩小。
+                GeometryReader { geo in
+                    let natural = declaredWidth.map { CGFloat($0) } ?? image.size.width
+                    let w = sticker
+                        ? min(geo.size.width, 65 * image.size.width / max(image.size.height, 1))
+                        : min(geo.size.width, max(natural, 1))
+                    let h = sticker ? 65
+                        : min(maxHeight, w * image.size.height / max(image.size.width, 1))
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: w, height: h)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: sticker ? 6 : 10))
+                        .frame(maxWidth: .infinity,
+                               alignment: sticker || w < geo.size.width ? .leading : .center)
+                }
+                .frame(height: displayHeight)
             } else if failed {
                 Label("图片加载失败，点击重试", systemImage: "photo")
                     .font(.footnote).foregroundColor(.secondary)
@@ -208,6 +230,13 @@ struct RemoteImageView: View {
             }
         }
         .task(id: url) { await load() }
+    }
+    private var displayHeight: CGFloat {
+        guard let image else { return sticker ? 65 : 120 }
+        if sticker { return 65 }
+        let w = min(UIScreen.main.bounds.width - 32,
+                    max(declaredWidth.map { CGFloat($0) } ?? image.size.width, 1))
+        return min(maxHeight, w * image.size.height / max(image.size.width, 1))
     }
     private func load() async {
         let abs = url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
@@ -373,7 +402,11 @@ struct BlocksView: View {
                         richView(richText(b), size: 15, color: .secondary)
                     }
                 case .image:
-                    if let u = b.imageURL { RemoteImageView(url: u) }
+                    if let u = b.imageURL {
+                        RemoteImageView(url: u, sticker: b.sticker,
+                                        declaredWidth: b.imageWidth,
+                                        declaredHeight: b.imageHeight)
+                    }
                 case .table:
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(b.text).font(.system(size: 13, design: .monospaced)).padding(10)
@@ -479,11 +512,11 @@ enum RichLink {
                     .queryItems?.first { $0.name == "name" }?.value ?? ""
                 onMention?(uid, q)
             } else if url.host == "mention", !seg.isEmpty {
-                Task {
-                    if let uid = await PostRepository().resolveUID(name: seg) {
-                        onMention?(uid, seg)
-                    }
-                }
+                // 按名直推软件内部主页（uid=0，主页内解析），
+                // 不等解析、不进 WebView（图3 根因：/space/{name}
+                // 落到内嵌网页）。照 NS Connect 路由：用户链接
+                // 一律原生用户页。
+                onMention?(0, seg)
             } else if url.host == "post", let pid = Int(seg), pid > 0 {
                 onPost?(pid)
             }
@@ -492,23 +525,24 @@ enum RichLink {
         let host = url.host ?? ""
         let internalHost = host.isEmpty || host.hasSuffix("nodeseek.com")
         guard internalHost else { return nil }
-        if let uid = HTMLParse.uid(from: path), uid > 0 {
+        // 路径规范化：相对形态 space/{name}、post-{id}（无前导 /）
+        // 旧代码认不出，落到内嵌 WebView（图3）。统一补 /、去尾 /。
+        var norm = path
+        if !norm.hasPrefix("/") { norm = "/" + norm }
+        if norm.count > 1, norm.hasSuffix("/") { norm = String(norm.dropLast()) }
+        if let uid = HTMLParse.uid(from: norm), uid > 0 {
             onMention?(uid, "")
             return .handled
         }
-        if path.hasPrefix("/space/") {
-            let name = String(path.dropFirst(7))
-                .removingPercentEncoding ?? String(path.dropFirst(7))
+        if norm.hasPrefix("/space/") {
+            let raw = String(norm.dropFirst(7))
+            let name = raw.removingPercentEncoding ?? raw
             if !name.isEmpty, Int(name) == nil {
-                Task {
-                    if let uid = await PostRepository().resolveUID(name: name) {
-                        onMention?(uid, name)
-                    }
-                }
+                onMention?(0, name)
                 return .handled
             }
         }
-        if let pid = HTMLParse.postID(from: path), pid > 0, onPost != nil {
+        if let pid = HTMLParse.postID(from: norm), pid > 0, onPost != nil {
             onPost?(pid)
             return .handled
         }
@@ -907,7 +941,10 @@ enum MarkdownRender {
                                                       with: "", options: .regularExpression)
                     .trimmingCharacters(in: .whitespaces)
                 if !textOnly.isEmpty { out.append(ContentBlock(kind: .paragraph, text: textOnly)) }
-                out.append(ContentBlock(kind: .image, text: "", imageURL: img))
+                let low = img.lowercased()
+                out.append(ContentBlock(kind: .image, text: "", imageURL: img,
+                                        sticker: low.contains("/sticker/")
+                                            || low.contains("/emoji/")))
             }
             else if t.hasPrefix("|") { out.append(ContentBlock(kind: .table, text: t.replacingOccurrences(of: "|", with: " | "))) }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }

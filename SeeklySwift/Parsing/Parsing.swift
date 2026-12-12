@@ -42,6 +42,22 @@ enum HTMLParse {
         }
         return nil
     }
+    /// 表情/贴纸图判定，照 NS Connect StickerImageRules +
+    /// DetailImageLayout：URL 含 /static/image/sticker/ 或 /sticker/
+    /// 即表情图，固定高 65pt；另认 img 的 emoji/sticker class 和
+    /// width/height 小尺寸属性（网页行内小图）。
+    static func isSticker(_ el: Element, src: String) -> Bool {
+        let low = src.lowercased()
+        if low.contains("/static/image/sticker/") || low.contains("/sticker/")
+            || low.contains("/emoji/") { return true }
+        let cls = ((try? el.className()) ?? "").lowercased()
+        if cls.contains("emoji") || cls.contains("sticker") { return true }
+        let w = Double((try? el.attr("width")) ?? "")
+        let h = Double((try? el.attr("height")) ?? "")
+        if let w, w > 0, w <= 120, (h ?? 0) <= 120 { return true }
+        if let h, h > 0, h <= 80, (w ?? 0) <= 160 { return true }
+        return false
+    }
     static func level(in text: String) -> Int? {
         let patterns = ["Lv\\.?\\s*(\\d+)", "等级\\s*(\\d+)"]
         for p in patterns {
@@ -299,27 +315,56 @@ enum HTMLParse {
             out.append(ContentBlock(kind: kind, text: text, imageURL: imageURL,
                                     linkURL: linkURL, mentions: ms))
         }
+        func addImage(_ img: Element) {
+            guard let src = imgSrc(img), !src.contains("/avatar/") else { return }
+            out.append(ContentBlock(
+                kind: .image, text: "", imageURL: src,
+                sticker: isSticker(img, src: src),
+                imageWidth: Double((try? img.attr("width")) ?? ""),
+                imageHeight: Double((try? img.attr("height")) ?? "")))
+        }
+        /// 段落/容器内文本与图片按序发出。1.1.3 根因：含图段落走
+        /// walk 只遍历子元素，文本节点被丢弃——正文段落整段消失、
+        /// 只剩表情图撑满整宽（图1 对比网页图2）。现在先发文本
+        /// 段落再发图片；含块级子元素（Tabs/嵌套 div）则递归，
+        /// 直接文本先发，顺序不乱、段落不丢。
+        func emitMixed(_ child: Element) {
+            let blockKids = child.children().contains {
+                ["p","div","section","article","table","pre","ul","ol","blockquote","h1","h2","h3","h4","h5","h6"]
+                    .contains($0.tagName().lowercased())
+            }
+            if blockKids {
+                let own = ((try? child.ownText()) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !own.isEmpty { add(.paragraph, own, from: child) }
+                walk(child)
+                return
+            }
+            let full = inlineText(child)
+            if !full.isEmpty { add(.paragraph, full, from: child) }
+            for img in sel(child, "img") { addImage(img) }
+        }
         func walk(_ node: Element) {
             for child in node.children() {
                 let tag = child.tagName().lowercased()
                 switch tag {
                 case "p", "div", "section", "article":
-                    let imgs = sel(child, "img")
-                    let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if child.children().isEmpty() || (own.count > 0 && imgs.isEmpty) {
-                        let full = inlineText(child)
-                        if !full.isEmpty { add(.paragraph, full, from: child) }
-                    } else { walk(child) }
+                    emitMixed(child)
                 case "h1", "h2", "h3", "h4", "h5", "h6":
                     add(.heading(Int(tag.dropFirst()) ?? 2), inlineText(child), from: child)
                 case "pre":
                     add(.code, (try? child.text()) ?? "")
                 case "blockquote":
-                    add(.quote, inlineText(child), from: child)
+                    let q = inlineText(child)
+                    if !q.isEmpty { add(.quote, q, from: child) }
+                    for img in sel(child, "img") { addImage(img) }
                 case "img":
-                    if let s = imgSrc(child) { add(.image, "", imageURL: s) }
+                    addImage(child)
                 case "ul", "ol":
-                    for li in child.children() { add(.listItem, "• " + inlineText(li), from: li) }
+                    for li in child.children() {
+                        add(.listItem, "• " + inlineText(li), from: li)
+                        for img in sel(li, "img") { addImage(img) }
+                    }
                 case "table":
                     let rows = sel(child, "tr").map { tr in
                         tr.children().map { text($0) }.joined(separator: " | ")
@@ -328,8 +373,13 @@ enum HTMLParse {
                 case "hr":
                     add(.divider, "")
                 case "a":
-                    let t = text(child)
-                    if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
+                    let imgs = sel(child, "img")
+                    if !imgs.isEmpty {
+                        for img in imgs { addImage(img) }
+                    } else {
+                        let t = text(child)
+                        if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
+                    }
                 default:
                     let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !own.isEmpty { add(.paragraph, inlineText(child), from: child) }
@@ -349,7 +399,7 @@ enum HTMLParse {
         let existing = Set(out.compactMap { $0.imageURL })
         for img in sel(el, "img") {
             if let s = imgSrc(img), !existing.contains(s), !s.contains("/avatar/") {
-                add(.image, "", imageURL: s)
+                addImage(img)
             }
         }
         return out
@@ -573,8 +623,9 @@ enum HTMLParse {
     static func replyRelations(markdown: String, postID: Int,
                                currentFloor: Int) -> [(floor: Int, name: String)] {
         guard currentFloor > 0, !markdown.isEmpty else { return [] }
+        let markdown = markdown.replacingOccurrences(of: "&gt;", with: ">")
         let linkPat = #"@([^\s@\[\]]+)\s+\[#(\d+)\]\((?:https?://[^)\s]+)?/post-"#
-            + "\(postID)" + #"-\d+#(\d+)\)"#
+            + "\(postID)" + #"-\d+(?:#(\d+))?\)"#
         guard let re = try? NSRegularExpression(pattern: linkPat) else { return [] }
         var out: [(floor: Int, name: String)] = []
         func collect(_ line: String) {
@@ -582,8 +633,8 @@ enum HTMLParse {
             for m in re.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
                 guard let name = Range(m.range(at: 1), in: line),
                       let label = Range(m.range(at: 2), in: line),
-                      let anchor = Range(m.range(at: 3), in: line),
-                      let f = Int(line[label]), f == Int(line[anchor]),
+                      let f = Int(line[label]),
+                      Range(m.range(at: 3), in: line).map({ Int(line[$0]) == f }) ?? true,
                       f > 0, f < currentFloor,
                       !out.contains(where: { $0.floor == f }) else { continue }
                 out.append((f, String(line[name])))
@@ -620,7 +671,13 @@ enum HTMLParse {
         guard currentFloor > 0 else { return [] }
         var out: [(floor: Int, name: String)] = []
         func collect(_ text: String) {
-            let pats = [#"@([^\s@\[\]]+)\s+\[#(\d+)\]\([^)]*#(\d+)\)"#,
+            // 渲染形态（cfg markdown 缺失时真机实际形态）：
+            // [@name](/space/uid) [[#6]](/post-{id}-1#6) 发布于…
+            // [@name](/space/uid) #6 …；旧两式只认裸 @name [#6](…)
+            // 和 @name #6，引用头全漏——楼中楼真机看不到的根因之一。
+            let pats = [#"\[@([^\]]+)\]\(/space/\d+\)\s+\[\[#(\d+)\]\]\([^)]*#(\d+)\)"#,
+                        #"\[@([^\]]+)\]\(/space/\d+\)\s+#(\d+)\b"#,
+                        #"@([^\s@\[\]]+)\s+\[#(\d+)\]\([^)]*#(\d+)\)"#,
                         #"@([^\s@\[\]]+)\s+#(\d+)\b"#]
             for pat in pats {
                 guard let re = try? NSRegularExpression(pattern: pat) else { continue }
@@ -640,7 +697,7 @@ enum HTMLParse {
         for b in blocks.prefix(3) {
             switch b.kind {
             case .quote:
-                collect(String(b.text.prefix(120)))
+                collect(String(b.text.prefix(200)))
             case .paragraph:
                 let t = b.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if t.hasPrefix("@") { collect(t) }

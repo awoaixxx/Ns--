@@ -174,3 +174,9 @@ SOFTWARE.
   环境在真机上没拦住 @，已弃用。
 - 顶栏/底栏玻璃：UIGlassEffect 改 clear 样式、无 tint，去掉白色
   高光渐变填充与回退白色底衬，只留描边与阴影，栏下内容透出。
+- 1.1.4 对照 NS Connect（tyrad/nodeseek，MIT）：表情图判定
+  StickerImageRules（/static/image/sticker/、/sticker/）+
+  DetailImageLayout.fixedStickerHeight=65、普通图不放大
+  （scaledSize scale=min(1,…)）；@用户链接一律原生主页
+  （AppDeepLink user 路由），按名直推、主页内解析 uid；
+  楼中楼关系补认渲染形态引用头。玻璃改 regular 样式无白层。

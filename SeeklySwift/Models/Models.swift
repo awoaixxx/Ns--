@@ -38,6 +38,12 @@ struct ContentBlock: Identifiable, Hashable {
     var kind: Kind
     var text: String
     var imageURL: String? = nil
+    /// 表情/贴纸图（NS Connect StickerImageRules：/static/image/sticker/
+    /// 或 /sticker/ 路径）：固定高 65pt 显示，不整宽放大。
+    var sticker: Bool = false
+    /// HTML img 的 width/height 属性（网页声明尺寸），小图照此显示。
+    var imageWidth: Double? = nil
+    var imageHeight: Double? = nil
     var linkURL: String? = nil
     var mentions: [Mention] = []
 }

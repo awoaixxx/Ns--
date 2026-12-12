@@ -109,7 +109,7 @@ struct PostDetailView: View {
     /// isPresented 目的地、列表的 PostSummary 目的地类型各不相同，
     /// 同栈多份注册互不干扰。
     @State private var mentionTarget: MentionTarget?
-    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
+    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: String { "\(uid)-\(name)" } }
     @State private var postTarget: PostTarget?
     struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
     @State private var photoItem: PhotosPickerItem?
