@@ -41,18 +41,25 @@ struct GlassBackground: UIViewRepresentable {
         if #available(iOS 26.0, *),
            let glassClass = NSClassFromString("UIGlassEffect") as? UIVisualEffect.Type {
             // Runtime lookup: UIGlassEffect exists on iOS 26+ devices even when
-            // built with an older SDK that doesn't declare it. Default
-            // initialiser = regular style, no tint (GlassView "regular").
-            v = UIVisualEffectView(effect: glassClass.init())
+            // built with an older SDK that doesn't declare it.
+            // 1.1.3: regular style + the white sheen gradient below rendered
+            // as a solid white bar on device. Use the clear style
+            // (UIGlassEffect.Style.clear = 1) via KVC when the setter exists,
+            // and no tint at all, so scrolling content shows through.
+            let effect = glassClass.init()
+            if effect.responds(to: Selector(("setStyle:"))) {
+                effect.setValue(1, forKey: "style")
+            }
+            if effect.responds(to: Selector(("setTintColor:"))) {
+                effect.setValue(nil, forKey: "tintColor")
+            }
+            v = UIVisualEffectView(effect: effect)
             v.contentView.backgroundColor = .clear
         } else {
+            // Fallback: ultra-thin blur only. The old 0.85-white ground tint
+            // made the bars read as solid white; no tint now.
             v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-            // zhihu-minus-minus fallback ground tint (see header note).
-            v.contentView.backgroundColor = UIColor { trait in
-                trait.userInterfaceStyle == .dark
-                    ? UIColor.black.withAlphaComponent(0.7)
-                    : UIColor.white.withAlphaComponent(0.85)
-            }
+            v.contentView.backgroundColor = .clear
         }
         v.backgroundColor = .clear
         v.layer.cornerRadius = cornerRadius
@@ -81,17 +88,13 @@ struct GlassCapsuleModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let sheenTop = scheme == .dark ? 0.16 : 0.28
+        // 1.1.3: no white sheen fill over the glass — that gradient (0.28
+        // white at the top) over regular glass on a white page is what made
+        // the top/bottom bars look solid white instead of liquid
+        // transparent. Capsule = clear glass + hairline highlight border +
+        // soft shadow only; content underneath stays visible.
         content
             .background(GlassBackground(cornerRadius: radius))
-            .background(
-                LinearGradient(
-                    colors: [Color.white.opacity(sheenTop),
-                             Color.white.opacity(0.03),
-                             Color.white.opacity(scheme == .dark ? 0.02 : 0.10)],
-                    startPoint: .top, endPoint: .bottom)
-                    .clipShape(shape)
-                    .allowsHitTesting(false))
             .clipShape(shape)
             .overlay(
                 shape.strokeBorder(
@@ -342,21 +345,24 @@ struct BlocksView: View {
     /// 站内帖子链接（/post-{id}）点击回调；为空时走系统打开绝对链接。
     var onPost: ((Int) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
+    @State private var webSheet: WebSheetURL?
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks) { b in
                 switch b.kind {
                 case .paragraph:
-                    if let link = b.linkURL, !link.contains("/space/"),
-                       !link.contains("/post-"),
+                    if let link = b.linkURL,
                        let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
-                        Link(b.text, destination: u).font(settings.font(16)).foregroundColor(.orange)
+                        // 整段链接同样走委托拦截：站内进 app，外链才出浏览器
+                        var a = AttributedString(b.text)
+                        a.link = u
+                        a.foregroundColor = .orange
+                        richView(a, size: 16, color: .orange, lineSpacing: 4)
                     } else {
-                        // 不能开 textSelection：会吞掉 @提及链接的点击
-                        Text(richText(b)).font(settings.font(16)).lineSpacing(4)
+                        richView(richText(b), size: 16, lineSpacing: 4)
                     }
                 case .heading(let lvl):
-                    Text(richText(b)).font(settings.font(lvl <= 2 ? 20 : 17, weight: .bold))
+                    richView(richText(b), size: lvl <= 2 ? 20 : 17, weight: .bold)
                 case .code:
                     ScrollView(.horizontal, showsIndicators: false) {
                         Text(b.text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
@@ -366,7 +372,7 @@ struct BlocksView: View {
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
                         Rectangle().fill(Color.orange.opacity(0.6)).frame(width: 3)
-                        Text(richText(b)).font(settings.font(15)).foregroundColor(.secondary)
+                        richView(richText(b), size: 15, color: .secondary)
                     }
                 case .image:
                     if let u = b.imageURL { RemoteImageView(url: u) }
@@ -376,21 +382,21 @@ struct BlocksView: View {
                     }
                     .background(Color.secondary.opacity(0.08)).cornerRadius(8)
                 case .listItem:
-                    Text(richText(b)).font(settings.font(16)).padding(.leading, 6)
+                    richView(richText(b), size: 16).padding(.leading, 6)
                 case .divider:
                     Divider()
                 case .taskItem(let done):
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: done ? "checkmark.square.fill" : "square")
                             .foregroundColor(done ? .orange : .secondary)
-                        Text(richText(b)).font(settings.font(16))
-                            .foregroundColor(done ? .secondary : .primary)
+                        richView(richText(b), size: 16,
+                                 color: done ? .secondary : .primary)
                     }.padding(.leading, 6)
                 case .details(let title):
                     VStack(alignment: .leading, spacing: 6) {
                         Label(title, systemImage: "chevron.right.circle")
                             .font(settings.font(16, weight: .semibold))
-                        Text(richText(b)).font(settings.font(15)).foregroundColor(.secondary)
+                        richView(richText(b), size: 15, color: .secondary)
                             .padding(.leading, 14)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -398,7 +404,7 @@ struct BlocksView: View {
                 case .callout(let type):
                     VStack(alignment: .leading, spacing: 4) {
                         Text(type).font(settings.font(14, weight: .bold)).foregroundColor(.orange)
-                        Text(richText(b)).font(settings.font(15))
+                        richView(richText(b), size: 15)
                     }
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(0.08)).cornerRadius(8)
@@ -406,24 +412,36 @@ struct BlocksView: View {
                 }
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            // 站内链接统一拦截（1.1.1 换机制）：@提及 seekly://user/{uid}、
-            // seekly://mention/{name}，以及正文/签名里原生的 /space/{uid}、
-            // /space/{name}、/post-{id}（相对或绝对）都走 app 内导航。
-            // 上一版只认 seekly://，原生站内链接落到 .systemAction 打开
-            // 相对 URL 静默失败，@变色但点不进。外链才交系统浏览器。
-            if let handled = RichLink.handle(url, onMention: onMention, onPost: onPost) {
-                return handled
+        .sheet(item: $webSheet) { w in
+            NavigationStack {
+                SiteWebView(url: w.url)
+                    .navigationTitle("NodeSeek").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("关闭") { webSheet = nil }
+                        }
+                    }
             }
-            if url.scheme == nil || url.scheme == "seekly" {
-                // 相对站内路径兜底：补全域名交系统，不静默吞掉
-                if let u = URL(string: NSConfig.base + url.path) {
-                    return .systemAction(u)
-                }
-                return .handled
-            }
-            return .systemAction(url)
-        })
+        }
+    }
+    /// 富文本统一入口：UITextView 委托拦截链接（照 NS Connect
+    /// DetailRichTextView 的 linkTapHandler 委托路线），不靠 SwiftUI
+    /// Text + openURL 环境——真机上 @ 仍落到系统浏览器打开网页。
+    private func richView(_ attr: AttributedString, size: CGFloat,
+                          weight: UIFont.Weight = .regular,
+                          color: Color = .primary,
+                          lineSpacing: CGFloat = 0) -> some View {
+        RichTextUIView(attr: attr, size: size, weight: weight, color: color,
+                       lineSpacing: lineSpacing) { url in
+            handleLink(url)
+        }
+    }
+    private func handleLink(_ url: URL) {
+        if RichLink.handle(url, onMention: onMention, onPost: onPost,
+                           onInternalWeb: { webSheet = WebSheetURL(url: $0) }) != nil {
+            return
+        }
+        UIApplication.shared.open(url)
     }
     /// 正文富文本：Markdown 渲染后把 @用户名 标橙色并挂主页链接。
     /// uid 优先用解析层从 HTML @链接（/space/{uid}）提取的映射；
@@ -450,7 +468,8 @@ enum RichLink {
     @MainActor
     static func handle(_ url: URL,
                        onMention: ((Int, String) -> Void)?,
-                       onPost: ((Int) -> Void)?) -> OpenURLAction.Result? {
+                       onPost: ((Int) -> Void)?,
+                       onInternalWeb: ((URL) -> Void)? = nil) -> OpenURLAction.Result? {
         let path = url.path
         if url.scheme == "seekly" {
             let seg = url.pathComponents.dropFirst().first
@@ -493,7 +512,29 @@ enum RichLink {
             onPost?(pid)
             return .handled
         }
-        return nil
+        // /jump?to= 是站内 redirector，目标是外站：照 NS Connect
+        // jump-link 策略解析 to 直接开目标，不进原生页也不进内嵌网页。
+        if path == "/jump" || path.hasPrefix("/jump/") {
+            let to = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "to" }?.value
+            if let to, let target = URL(string: to),
+               target.scheme == "http" || target.scheme == "https" {
+                UIApplication.shared.open(target)
+            } else if let abs = URL(string: NSConfig.base + path) {
+                UIApplication.shared.open(abs)
+            }
+            return .handled
+        }
+        // 其余站内路径（相对或绝对 nodeseek.com）：一律 app 内已登录
+        // WebView 打开，绝不落到系统浏览器。
+        let absString = url.scheme == nil
+            ? NSConfig.base + (path.isEmpty ? "/" : path)
+                + (url.query.map { "?" + $0 } ?? "")
+            : url.absoluteString
+        if let abs = URL(string: absString) {
+            onInternalWeb?(abs)
+        }
+        return .handled
     }
 }
 
@@ -508,18 +549,19 @@ enum RichTextStyle {
             let range = run.range
             attr[range].foregroundColor = .orange
             let path = link.path
-            if let uid = HTMLParse.uid(from: path), uid > 0 {
+            let internalLink = (link.host ?? "").isEmpty
+                || (link.host ?? "").hasSuffix("nodeseek.com")
+            if internalLink, let uid = HTMLParse.uid(from: path), uid > 0 {
                 attr[range].link = seeklyURL(host: "user", seg: "\(uid)",
                                              name: String(attr[range].characters)
                                                 .replacingOccurrences(of: "@", with: ""))
-            } else if path.hasPrefix("/space/") {
+            } else if internalLink, path.hasPrefix("/space/") {
                 let name = String(path.dropFirst(7)).removingPercentEncoding
                     ?? String(path.dropFirst(7))
                 if !name.isEmpty {
                     attr[range].link = seeklyURL(host: "mention", seg: name, name: nil)
                 }
-            } else if let pid = HTMLParse.postID(from: path), pid > 0,
-                      (link.host ?? "").isEmpty || (link.host ?? "").hasSuffix("nodeseek.com") {
+            } else if internalLink, let pid = HTMLParse.postID(from: path), pid > 0 {
                 attr[range].link = seeklyURL(host: "post", seg: "\(pid)", name: nil)
             }
         }
@@ -552,7 +594,15 @@ enum RichTextStyle {
                 if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
                 let r = charRange(lo, hi)
                 attr[r].foregroundColor = .orange
-                attr[r].link = u
+                if (u.host ?? "").hasSuffix("nodeseek.com"),
+                   let uid = HTMLParse.uid(from: u.path), uid > 0 {
+                    attr[r].link = seeklyURL(host: "user", seg: "\(uid)", name: nil)
+                } else if (u.host ?? "").hasSuffix("nodeseek.com"),
+                          let pid = HTMLParse.postID(from: u.path), pid > 0 {
+                    attr[r].link = seeklyURL(host: "post", seg: "\(pid)", name: nil)
+                } else {
+                    attr[r].link = u
+                }
                 protected.append(lo..<hi)
             }
         }
@@ -601,22 +651,160 @@ struct RichTextView: View {
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
+    @State private var webSheet: WebSheetURL?
     var body: some View {
-        Text(RichTextStyle.attributed(text))
-            .font(settings.font(fontSize))
-            .foregroundColor(color)
-            .environment(\.openURL, OpenURLAction { url in
-                if let handled = RichLink.handle(url, onMention: onMention, onPost: onPost) {
-                    return handled
-                }
-                if url.scheme == nil {
-                    if let u = URL(string: NSConfig.base + url.path) {
-                        return .systemAction(u)
+        RichTextUIView(attr: RichTextStyle.attributed(text), size: fontSize,
+                       color: color) { url in
+            if RichLink.handle(url, onMention: onMention, onPost: onPost,
+                               onInternalWeb: { webSheet = WebSheetURL(url: $0) }) == nil {
+                UIApplication.shared.open(url)
+            }
+        }
+        .sheet(item: $webSheet) { w in
+            NavigationStack {
+                SiteWebView(url: w.url)
+                    .navigationTitle("NodeSeek").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("关闭") { webSheet = nil }
+                        }
                     }
-                    return .handled
-                }
-                return .systemAction(url)
-            })
+            }
+        }
+    }
+}
+
+struct WebSheetURL: Identifiable {
+    var url: URL
+    var id: String { url.absoluteString }
+}
+
+/// 富文本渲染（正文/引用/楼中楼/签名/介绍共用）：UITextView +
+/// 委托拦截每一次链接点击，照 NS Connect DetailRichTextView 的
+/// linkTapHandler 路线（其正文是 DTCoreText + 链接覆盖按钮 +
+/// 委托回调，从不让系统打开链接）。SwiftUI Text + openURL 环境
+/// 在真机上没拦住 @，落到浏览器打开网页，故换此机制：
+/// 委托里 return false 阻止系统打开，站内链接走回调进主页/帖子/
+/// 内嵌网页，只有真外链才交 UIApplication 打开浏览器。
+struct RichTextUIView: UIViewRepresentable {
+    var attr: AttributedString
+    var size: CGFloat
+    var weight: UIFont.Weight = .regular
+    var color: Color = .primary
+    var lineSpacing: CGFloat = 0
+    var onLink: (URL) -> Void
+    @EnvironmentObject var settings: AppSettings
+
+    func makeCoordinator() -> Coordinator { Coordinator(onLink: onLink) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.dataDetectorTypes = []
+        tv.linkTextAttributes = [.foregroundColor: UIColor.orange,
+                                 .underlineStyle: 0]
+        tv.delegate = context.coordinator
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return tv
+    }
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.onLink = onLink
+        let ns = Self.nsAttributed(attr, size: size * settings.baseFontSize / 16.0,
+                                   weight: weight, design: settings.fontName,
+                                   color: UIColor(color), lineSpacing: lineSpacing)
+        if tv.attributedText != ns { tv.attributedText = ns }
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView,
+                      context: Context) -> CGSize? {
+        let w = proposal.width ?? UIScreen.main.bounds.width
+        guard w > 0, w.isFinite else { return nil }
+        let fit = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+        return CGSize(width: w, height: ceil(fit.height))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onLink: (URL) -> Void
+        init(onLink: @escaping (URL) -> Void) { self.onLink = onLink }
+        func textView(_ textView: UITextView, shouldInteractWith URL: URL,
+                      in characterRange: NSRange,
+                      interaction: UITextItemInteraction) -> Bool {
+            onLink(URL)
+            return false
+        }
+        @available(iOS 17.0, *)
+        func textView(_ textView: UITextView,
+                      primaryActionFor textItem: UITextItem,
+                      defaultAction: UIAction) -> UIAction? {
+            if case .link(let url) = textItem.content {
+                return UIAction { [weak self] _ in self?.onLink(url) }
+            }
+            return defaultAction
+        }
+    }
+
+    private static func uiFont(size: CGFloat, weight: UIFont.Weight,
+                               design: String, bold: Bool, italic: Bool,
+                               mono: Bool) -> UIFont {
+        var w = weight
+        if bold && w.rawValue < UIFont.Weight.semibold.rawValue { w = .bold }
+        let base: UIFont
+        if mono || design == "mono" {
+            base = .monospacedSystemFont(ofSize: size, weight: w)
+        } else {
+            base = .systemFont(ofSize: size, weight: w)
+        }
+        var desc = base.fontDescriptor
+        switch design {
+        case "rounded":
+            if let d = desc.withDesign(.rounded) { desc = d }
+        case "serif":
+            if let d = desc.withDesign(.serif) { desc = d }
+        default: break
+        }
+        if italic, let d = desc.withSymbolicTraits(
+            desc.symbolicTraits.union(.traitItalic)) { desc = d }
+        return UIFont(descriptor: desc, size: size)
+    }
+
+    private static func nsAttributed(_ attr: AttributedString, size: CGFloat,
+                                     weight: UIFont.Weight, design: String,
+                                     color: UIColor,
+                                     lineSpacing: CGFloat) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = lineSpacing
+        for run in attr.runs {
+            let text = String(attr[run.range].characters)
+            if text.isEmpty { continue }
+            let intent = run.inlinePresentationIntent ?? []
+            let isCode = intent.contains(.code)
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: uiFont(size: isCode ? size - 1 : size, weight: weight,
+                              design: design,
+                              bold: intent.contains(.stronglyEmphasized),
+                              italic: intent.contains(.emphasized),
+                              mono: isCode),
+                .foregroundColor: run.foregroundColor.map { UIColor($0) } ?? color,
+                .paragraphStyle: para,
+            ]
+            if intent.contains(.strikethrough) {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let link = run.link { attrs[.link] = link }
+            out.append(NSAttributedString(string: text, attributes: attrs))
+        }
+        if out.length == 0 {
+            out.append(NSAttributedString(string: String(attr.characters), attributes: [
+                .font: uiFont(size: size, weight: weight, design: design,
+                              bold: false, italic: false, mono: false),
+                .foregroundColor: color, .paragraphStyle: para]))
+        }
+        return out
     }
 }
 

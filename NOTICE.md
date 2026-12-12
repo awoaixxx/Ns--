@@ -162,3 +162,15 @@ SOFTWARE.
   不再 fullScreenCover。
 - 顶栏/底栏液态玻璃：iOS 26+ 系统 UIGlassEffect，低版本
   ultraThinMaterial 回退，高光描边与柔和阴影为自有实现。
+
+## 1.1.3 参考记录
+
+- @/站内链接拦截：对照 NS Connect `DetailRichTextView`（DTCoreText +
+  链接覆盖按钮 + `linkTapHandler` 委托回调，从不让系统打开链接）与
+  `AppDeepLink` 路由、jump-link 策略文档。本项目富文本改
+  UITextView 委托拦截每一次链接点击：`/space/` 进主页、`/post-`
+  进帖子、`/jump?to=` 解析目标开浏览器、其余站内路径进已登录
+  内嵌 WebView，只有真外链交系统浏览器。SwiftUI Text + openURL
+  环境在真机上没拦住 @，已弃用。
+- 顶栏/底栏玻璃：UIGlassEffect 改 clear 样式、无 tint，去掉白色
+  高光渐变填充与回退白色底衬，只留描边与阴影，栏下内容透出。
