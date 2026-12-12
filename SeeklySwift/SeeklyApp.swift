@@ -76,58 +76,16 @@ struct RootView: View {
     private var chromeProgress: CGFloat { keyboardUp ? 0 : chrome.progress }
 
     private func tabBar(fullWidth: CGFloat) -> some View {
-        let p = chromeProgress
-        let width = fullWidth + (58 - fullWidth) * p
-        let height: CGFloat = 64 + (52 - 64) * p
-        let labelOpacity = max(0, 1 - p * 2.2)
+        let p: CGFloat = chromeProgress
+        let width: CGFloat = fullWidth + (58 - fullWidth) * p
+        let height: CGFloat = 64 - 12 * p
+        let rowOpacity: Double = 1 - min(1, max(0, Double((p - 0.62) / 0.33)))
+        let iconOpacity: Double = min(1, max(0, Double((p - 0.62) / 0.33)))
         return ZStack {
-            HStack(spacing: 0) {
-                ForEach(Tab.allCases, id: \.rawValue) { t in
-                    Button {
-                        if p > 0.5 {
-                            chrome.expand(suppressShrink: true)
-                        } else {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
-                        }
-                    } label: {
-                        VStack(spacing: 2) {
-                            tabIcon(t, selected: tab == t)
-                            Text(label(t)).font(.system(size: 11, weight: tab == t ? .semibold : .regular))
-                                .opacity(labelOpacity)
-                                .frame(height: 14 * (1 - p))
-                                .clipped()
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height - 8)
-                        .background(tab == t ? Color.primary.opacity(0.08 * (1 - p)) : Color.clear)
-                        .clipShape(Capsule())
-                        .overlay(alignment: .topTrailing) {
-                            if t == .messages && unread > 0 {
-                                Text(unread > 99 ? "99+" : "\(unread)")
-                                    .font(.system(size: 10, weight: .bold)).foregroundColor(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.red).clipShape(Capsule())
-                                    .offset(x: -14, y: 2)
-                                    .opacity(labelOpacity)
-                            }
-                        }
-                    }
-                    .foregroundColor(tab == t ? settings.accent : .primary)
-                    // Non-selected tabs fade out as the bar shrinks; the
-                    // selected icon stays and ends up alone in the capsule.
-                    .opacity(tab == t ? 1 : max(0, 1 - p * 1.6))
-                }
-            }
-            .padding(.horizontal, 8 * (1 - p))
-            .opacity(1 - min(1, max(0, (p - 0.62) / 0.33)))
-            // Selected icon crossfades to the capsule centre at the end of
-            // the shrink (its squeezed cell position is only centred for
-            // the first tab).
+            tabRow(p: p, height: height).opacity(rowOpacity)
             tabIcon(tab, selected: true)
                 .foregroundColor(settings.accent)
-                .opacity(min(1, max(0, (p - 0.62) / 0.33)))
-            // Fully shrunk: whole capsule is one tap-to-expand target
-            // (scrolling up also expands — tap is not the only way back).
+                .opacity(iconOpacity)
             if p > 0.85 {
                 Button { chrome.expand(suppressShrink: true) } label: {
                     Color.clear.frame(width: width, height: height)
@@ -138,9 +96,55 @@ struct RootView: View {
         .frame(width: width, height: height)
         .glassCapsule(radius: 34 - 8 * p)
         .clipped()
-        // Soft follow: retargeting spring smooths per-frame progress
-        // updates without detaching from the finger.
         .animation(.spring(response: 0.5, dampingFraction: 0.9), value: p)
+    }
+
+    private func tabRow(p: CGFloat, height: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Tab.allCases, id: \.rawValue) { t in
+                tabButton(t, p: p, height: height)
+            }
+        }
+        .padding(.horizontal, 8 * (1 - p))
+    }
+
+    private func tabButton(_ t: Tab, p: CGFloat, height: CGFloat) -> some View {
+        let labelOpacity: Double = max(0, 1 - Double(p) * 2.2)
+        let selected: Bool = tab == t
+        return Button {
+            if p > 0.5 {
+                chrome.expand(suppressShrink: true)
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
+            }
+        } label: {
+            VStack(spacing: 2) {
+                tabIcon(t, selected: selected)
+                Text(label(t))
+                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                    .opacity(labelOpacity)
+                    .frame(height: 14 * (1 - p))
+                    .clipped()
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: height - 8)
+            .background(selected ? Color.primary.opacity(0.08 * Double(1 - p)) : Color.clear)
+            .clipShape(Capsule())
+            .overlay(alignment: .topTrailing) { unreadBadge(for: t, opacity: labelOpacity) }
+        }
+        .foregroundColor(selected ? settings.accent : .primary)
+        .opacity(selected ? 1 : max(0, 1 - Double(p) * 1.6))
+    }
+
+    @ViewBuilder private func unreadBadge(for t: Tab, opacity: Double) -> some View {
+        if t == .messages && unread > 0 {
+            Text(unread > 99 ? "99+" : "\(unread)")
+                .font(.system(size: 10, weight: .bold)).foregroundColor(.white)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Color.red).clipShape(Capsule())
+                .offset(x: -14, y: 2)
+                .opacity(opacity)
+        }
     }
 
     @ViewBuilder private func tabIcon(_ t: Tab, selected: Bool) -> some View {
