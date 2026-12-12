@@ -61,13 +61,26 @@ final class DetailViewModel: ObservableObject {
                 childrenOf[p, default: []].append(c)
             }
         }
-        func build(_ c: CommentItem, depth: Int, seen: Set<Int>) -> CommentItem {
+        /// 某楼下的全部后代（不限层数）。
+        func descendants(of floor: Int) -> [CommentItem] {
+            (childrenOf[floor] ?? []).flatMap { [$0] + descendants(of: $0.floor) }
+        }
+        // 最多缩进 maxDepth 层；更深的回复平铺在最后一层，一条不丢。
+        // 父楼层号一定小于子楼（解析层保证），递归不会成环。
+        let maxDepth = 3
+        func build(_ c: CommentItem, depth: Int) -> CommentItem {
             var out = c
-            guard depth < 8 else { out.children = []; return out }
-            out.children = (childrenOf[c.floor] ?? [])
-                .filter { !seen.contains($0.floor) }
-                .sorted { $0.floor < $1.floor }
-                .map { build($0, depth: depth + 1, seen: seen.union([$0.floor])) }
+            if depth >= maxDepth {
+                out.children = []
+            } else if depth == maxDepth - 1 {
+                out.children = descendants(of: c.floor)
+                    .sorted { $0.floor < $1.floor }
+                    .map { build($0, depth: maxDepth) }
+            } else {
+                out.children = (childrenOf[c.floor] ?? [])
+                    .sorted { $0.floor < $1.floor }
+                    .map { build($0, depth: depth + 1) }
+            }
             return out
         }
         let rootFloors: [Int]
@@ -84,7 +97,7 @@ final class DetailViewModel: ObservableObject {
                 .map { $0.floor }
         }
         return rootFloors.sorted().compactMap { all[$0] }
-            .map { build($0, depth: 0, seen: [$0.floor]) }
+            .map { build($0, depth: 0) }
     }
 }
 
@@ -477,7 +490,7 @@ struct CommentRow: View {
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
-    /// 楼中楼嵌套深度（0=主列表根楼）；缩进封顶 3 级，照视频左缩进+竖线。
+    /// 楼中楼嵌套深度（0=主列表根楼）；建树时已封顶 3 级。
     var depth: Int = 0
     /// 父楼作者（嵌套层显示灰字「回复 @对方」，点进对方主页）。
     var parentName: String? = nil
@@ -501,34 +514,26 @@ struct CommentRow: View {
     /// 显示的「回复 @对方」：嵌套层用父楼作者；根楼若父楼不在本页
     /// （翻页模式）用解析出的 replyToName，关系不断。
     private var replyTo: String? {
-        if depth > 0 { return parentName ?? comment.replyToName }
+        // 优先用本楼实际回复的人：平铺到最后一层的回复，外层楼不是回复对象。
+        if depth > 0 { return comment.replyToName ?? parentName }
         return comment.parentFloor != nil ? comment.replyToName : nil
     }
-    /// 嵌套层剥掉重复的父楼引用块/前导 @楼层前缀（对照 NS Connect
-    /// displayMarkdown），只留正文；剥空则保留原文。
+    /// 嵌套层剥掉指向父楼的引用块和前导 @楼层前缀，只留正文；
+    /// 引用别处内容的引用块保留；剥空则保留原文。
     private var displayBlocks: [ContentBlock] {
-        guard depth > 0 else { return comment.blocks }
+        guard depth > 0, let parent = comment.parentFloor else { return comment.blocks }
         var blocks = comment.blocks
-        if let first = blocks.first, case .quote = first.kind {
+        if let first = blocks.first, case .quote = first.kind,
+           HTMLParse.replyHead(in: first.text, postID: postID)?.floor == parent {
             blocks.removeFirst()
         }
-        if let name = replyTo, let idx = blocks.firstIndex(where: {
+        if let idx = blocks.firstIndex(where: {
             if case .paragraph = $0.kind { return true }; return false
-        }) {
-            var text = blocks[idx].text
-            let esc = NSRegularExpression.escapedPattern(for: name)
-            let pats = ["^\\[@\(esc)\\]\\((?:/space/\\d+|https?://[^)]*/space/\\d+|/member\\?t=[^)]*)\\)\\s+\\[\\[#\\d+\\]\\]\\([^)]*\\)\\s*",
-                        "^\\[@\(esc)\\]\\([^)]*\\)\\s+#\\d+\\s*",
-                        "^@\(esc)\\s+\\[#\\d+\\]\\([^)]*\\)\\s*",
-                        "^@\(esc)\\s+#\\d+\\s*"]
-            for pat in pats {
-                if let re = try? NSRegularExpression(pattern: pat) {
-                    text = re.stringByReplacingMatches(
-                        in: text, range: NSRange(text.startIndex..., in: text),
-                        withTemplate: "")
-                }
-            }
-            blocks[idx].text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }), let head = HTMLParse.replyHead(in: blocks[idx].text, postID: postID),
+           head.floor == parent {
+            blocks[idx].text = (blocks[idx].text as NSString)
+                .substring(from: head.length)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if blocks[idx].text.isEmpty { blocks.remove(at: idx) }
         }
         return blocks.isEmpty ? comment.blocks : blocks
@@ -579,7 +584,7 @@ struct CommentRow: View {
                 Button {
                     // uid 已知直推；未知按名直推内部主页（主页内
                     // 解析），不等网络解析、解析失败也不落网页。
-                    onMention?(parentUID ?? 0, replyTo)
+                    onMention?(replyTo == parentName ? (parentUID ?? 0) : 0, replyTo)
                 } label: {
                     Text("回复 @\(replyTo)")
                         .font(settings.font(13)).foregroundColor(.secondary)
@@ -648,7 +653,7 @@ struct CommentRow: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.leading, depth >= 3 ? 0 : 8)
+                .padding(.leading, 8)
             }
         }
         .padding(.horizontal, depth > 0 ? 0 : 16)

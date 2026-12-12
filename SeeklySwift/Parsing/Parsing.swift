@@ -592,7 +592,7 @@ enum HTMLParse {
             var rels = replyRelations(markdown: comments[i].rawText, postID: postID,
                                       currentFloor: comments[i].floor)
             if rels.isEmpty {
-                rels = replyRelations(blocks: comments[i].blocks,
+                rels = replyRelations(blocks: comments[i].blocks, postID: postID,
                                       currentFloor: comments[i].floor)
             }
             comments[i].replyTargets = rels.map { $0.floor }
@@ -671,56 +671,56 @@ enum HTMLParse {
         return out
     }
 
-    /// Markdown 缺失时的兜底：从渲染块里认前导引用头/前导 @楼层。
-    /// 引用块文本形如「@用户名 [#楼](/post-…#楼) 发布于… 引用正文」，
-    /// 段落形如「@用户名 #楼 正文」或带链接形态。
-    static func replyRelations(blocks: [ContentBlock],
+    /// 识别文本开头的一个回复头，兼容原始与渲染两种形态：
+    /// `@名字 #6`、`@名字 [#6](…)`、`[@名字](…) [#6](…)`、`[@名字](…) [[#6]](…)`。
+    /// 带链接时必须指向本帖，且锚点（若有）与标签楼层一致。
+    /// length 为匹配到的 UTF-16 长度（含尾随空白），剥前缀时用。
+    static func replyHead(in text: String, postID: Int)
+        -> (floor: Int, name: String, length: Int)? {
+        let pattern = #"^\s*(?:\[@([^\]]+)\]\([^)]*\)|@([^\s@\[\]]+))\s+"#
+            + #"(?:\[\[?#(\d+)\]?\]\(([^)]*)\)|#(\d+)\b)\s*"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length))
+        else { return nil }
+        func group(_ i: Int) -> String? {
+            let r = m.range(at: i)
+            return r.location == NSNotFound ? nil : ns.substring(with: r)
+        }
+        guard let name = group(1) ?? group(2),
+              let floor = (group(3) ?? group(5)).flatMap({ Int($0) }) else { return nil }
+        if let url = group(4) {
+            guard url.range(of: "post-\(postID)(?![0-9])", options: .regularExpression) != nil
+            else { return nil }
+            if let hash = url.lastIndex(of: "#"),
+               Int(url[url.index(after: hash)...]) != floor { return nil }
+        }
+        return (floor, name, m.range.length)
+    }
+
+    /// Markdown 缺失时的兜底：从渲染块开头认回复头（引用块或首段），
+    /// 连续多个 `@a #1 @b #2` 依次收集，第一个即父楼。
+    static func replyRelations(blocks: [ContentBlock], postID: Int,
                                currentFloor: Int) -> [(floor: Int, name: String)] {
         guard currentFloor > 0 else { return [] }
         var out: [(floor: Int, name: String)] = []
-        func collect(_ text: String) {
-            // 渲染形态（cfg markdown 缺失时真机实际形态）：
-            // [@name](/space/uid) [[#6]](/post-{id}-1#6) 发布于…
-            // [@name](/space/uid) #6 …；旧两式只认裸 @name [#6](…)
-            // 和 @name #6，引用头全漏——楼中楼真机看不到的根因之一。
-            // @链接形态：/space/{uid}、绝对 space、/member?t=名字；
-            // 楼层链接标签 [[#楼]]/[#楼]，锚点可缺（缺时认标签）。
-            let atLink = #"(?:/space/\d+|https?://[^)\s]+/space/\d+|/member\?t=[^)\s]+)"#
-            let pats = [#"\[@([^\]]+)\]\("# + atLink + #"\)\s+\[\[#(\d+)\]\]\([^)]*#(\d+)\)"#,
-                        #"\[@([^\]]+)\]\("# + atLink + #"\)\s+\[\[#(\d+)\]\]\([^)]*\)"#,
-                        #"\[@([^\]]+)\]\("# + atLink + #"\)\s+#(\d+)\b"#,
-                        #"@([^\s@\[\]]+)\s+\[#(\d+)\]\([^)]*#(\d+)\)"#,
-                        #"@([^\s@\[\]]+)\s+#(\d+)\b"#]
-            for pat in pats {
-                guard let re = try? NSRegularExpression(pattern: pat) else { continue }
-                let ns = text as NSString
-                for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    guard let name = Range(m.range(at: 1), in: text),
-                          let label = Range(m.range(at: 2), in: text),
-                          let f = Int(text[label]), f > 0, f < currentFloor,
-                          !out.contains(where: { $0.floor == f }) else { continue }
-                    if m.numberOfRanges > 3, let anchor = Range(m.range(at: 3), in: text),
-                       Int(text[anchor]) != f { continue }
-                    out.append((f, String(text[name])))
-                }
-                if !out.isEmpty { return }
-            }
-        }
         for b in blocks.prefix(3) {
+            let isQuote: Bool
             switch b.kind {
-            case .quote:
-                collect(String(b.text.prefix(200)))
-            case .paragraph:
-                let t = b.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                // 渲染形态前导段落以 [@名字](/space/uid) 开头，
-                // 不是裸 @——旧代码只认 hasPrefix("@")，cfg
-                // markdown 缺失时前导回复关系整段漏掉，楼中楼
-                // 真机看不到嵌套的主断点。
-                if t.hasPrefix("@") || t.hasPrefix("[@") { collect(t) }
-                return out
-            default:
-                return out
+            case .quote: isQuote = true
+            case .paragraph: isQuote = false
+            default: return out
             }
+            var rest = b.text
+            while let head = replyHead(in: rest, postID: postID) {
+                if head.floor > 0, head.floor < currentFloor,
+                   !out.contains(where: { $0.floor == head.floor }) {
+                    out.append((head.floor, head.name))
+                }
+                rest = (rest as NSString).substring(from: head.length)
+                if isQuote { break }   // 引用块只认引用头
+            }
+            if !isQuote { break }      // 正文首段之后不再找
         }
         return out
     }

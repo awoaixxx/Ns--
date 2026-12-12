@@ -224,3 +224,12 @@ SOFTWARE.
   `NodeImageAPIKeyNormalizer` 剥头行/Bearer/引号等价移植。
   旧版从不点 apiBtn 且请求跨域 /api/user/api-key，提取不到 Key。
 - NS Connect 部分遵循 MIT License，署名见本文件开头。
+
+## 1.1.8 参考记录
+
+- 楼中楼：整合 sry 提供的 nodeseek-nested-reply-fix.zip 补丁
+  （基于本仓库代码的修改，无第三方来源标注）。统一 replyHead
+  回复头识别（原始/渲染形态，链接须指向本帖且锚点一致），
+  块兜底连续收集多个回复目标；建树嵌套封顶 3 层、更深回复
+  平铺在最后一层一条不丢；嵌套层只剥指向父楼的引用块/前缀，
+  引用别处内容保留；「回复 @对方」优先显示实际回复对象。
