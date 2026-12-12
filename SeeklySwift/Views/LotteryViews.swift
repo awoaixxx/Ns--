@@ -84,10 +84,25 @@ struct LotteryInfo {
 }
 
 /// 主楼底部的抽奖卡片：礼物图标 + 奖品内容 + 数量。
+/// 开奖后显示「已开奖」徽标和中奖用户（头像+用户名+楼层，
+/// 点进软件内部主页）；名单从原站开奖页真实抓取，抓不到
+/// 显示加载/重试，不显示假名单。
 struct LotteryCard: View {
     var info: LotteryInfo
+    /// 中奖用户点进内部主页（详情根单一 navigationDestination）。
+    var onMention: ((Int, String) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @State private var showPage = false
+    @State private var winners: [LotteryWinner]?
+    @State private var loadingWinners = false
+    @State private var winnersFailed = false
+    @State private var retryTick = 0
+    @State private var now = Date()
+
+    private var isDrawn: Bool {
+        guard let date = info.drawDate else { return winners != nil }
+        return date <= now
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -113,9 +128,22 @@ struct LotteryCard: View {
                 }
             }
             Divider()
-            HStack {
+            if isDrawn {
+                drawnSection
+            }
+            HStack(spacing: 8) {
+                if isDrawn {
+                    Text("已开奖")
+                        .font(settings.font(12, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.orange)
+                        .clipShape(Capsule())
+                }
                 if let date = info.drawDate {
-                    Text(verbatim: "\(date > Date() ? "开奖时间" : "已到开奖时间") \(Self.format(date))")
+                    Text(verbatim: "开奖时间 \(Self.format(date))")
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
                 }
                 Spacer(minLength: 8)
                 Button("查看开奖") { showPage = true }
@@ -123,8 +151,6 @@ struct LotteryCard: View {
                     .foregroundColor(settings.accent)
                     .buttonStyle(.plain)
             }
-            .font(settings.font(13))
-            .foregroundColor(.secondary)
         }
         .padding(14)
         .background(Color.orange.opacity(0.08))
@@ -137,6 +163,87 @@ struct LotteryCard: View {
                             Button("关闭") { showPage = false }
                         }
                     }
+            }
+        }
+        .task(id: "\(info.url.absoluteString)#\(retryTick)") {
+            // 还没到开奖时间：等到点再抓（最多等 1 小时内的一次，
+            // 更久的靠下次进详情刷新），不提前误报已开奖。
+            if let date = info.drawDate, date > Date() {
+                let wait = date.timeIntervalSinceNow
+                guard wait <= 3600 else { return }
+                try? await Task.sleep(nanoseconds: UInt64((wait + 2) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                now = Date()
+            }
+            guard winners == nil, !loadingWinners else { return }
+            loadingWinners = true
+            winnersFailed = false
+            do {
+                winners = try await LotteryRepository().winners(url: info.url)
+            } catch {
+                if !Task.isCancelled { winnersFailed = true }
+            }
+            loadingWinners = false
+        }
+    }
+
+    @ViewBuilder
+    private var drawnSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("中奖用户")
+                .font(settings.font(14, weight: .bold))
+                .foregroundColor(.orange)
+            if let winners {
+                ForEach(winners) { w in
+                    HStack(spacing: 10) {
+                        Text(verbatim: String(w.rank))
+                            .font(settings.font(14, weight: .bold))
+                            .foregroundColor(.orange)
+                            .frame(width: 24, alignment: .leading)
+                        UserProfileTap(uid: w.uid, name: w.name, onTap: onMention) {
+                            AvatarView(uid: w.uid, pageURL: w.avatarURL,
+                                       size: 34, name: w.name)
+                        }
+                        UserProfileTap(uid: w.uid, name: w.name, onTap: onMention) {
+                            Text(w.name)
+                                .font(settings.font(15, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                        }
+                        if let note = w.note {
+                            Text(verbatim: "（\(note)）")
+                                .font(settings.font(12))
+                                .foregroundColor(.red)
+                                .fixedSize()
+                        }
+                        Spacer(minLength: 8)
+                        if let floor = w.floor {
+                            Text(verbatim: "\(floor)楼")
+                                .font(settings.font(13))
+                                .foregroundColor(.secondary)
+                                .fixedSize()
+                        }
+                    }
+                }
+            } else if loadingWinners {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载中奖名单…")
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
+                }
+            } else if winnersFailed {
+                HStack(spacing: 8) {
+                    Text("中奖名单加载失败")
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
+                    Button("重试") { retryTick += 1 }
+                        .font(settings.font(13, weight: .semibold))
+                        .foregroundColor(settings.accent)
+                        .buttonStyle(.plain)
+                }
             }
         }
     }

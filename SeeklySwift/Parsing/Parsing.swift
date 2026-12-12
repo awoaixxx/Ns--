@@ -58,6 +58,36 @@ enum HTMLParse {
         if let h, h > 0, h <= 80, (w ?? 0) <= 160 { return true }
         return false
     }
+    /// 开奖页中奖名单。原站 /lucky 是 JS 渲染，结果区结构为
+    /// .board > h1「中奖名单」+ .rank-row（.draw-number 序号、
+    /// img.avatar、.member-name > a[href=/space/{uid}] + span 标注
+    /// 如（重复）/（不符合条件）、.coins「N楼」）；未到开奖时间
+    /// 显示 .not-revealed。类名对照 SeekFlow（Apache-2.0）对原站
+    /// lucky 页的样式选择器与真实开奖帖页面文本核对。返回 nil
+    /// 表示页面还没出结果（未到时间/仍在加载），空数组不返回。
+    static func lotteryWinners(_ html: String) -> [LotteryWinner]? {
+        guard let doc = try? SwiftSoup.parse(html) else { return nil }
+        let rows = sel(doc, ".rank-row")
+        guard !rows.isEmpty else { return nil }
+        var out: [LotteryWinner] = []
+        for (i, row) in rows.enumerated() {
+            let link = sel(row, ".member-name a").first
+                ?? sel(row, "a[href*=/space/]").first
+            let name = text(link)
+            guard !name.isEmpty else { continue }
+            let href = (try? link?.attr("href")) ?? ""
+            let noteRaw = text(sel(row, ".member-name span").first)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "（）() "))
+            out.append(LotteryWinner(
+                rank: firstInt(in: text(sel(row, ".draw-number").first)) ?? (i + 1),
+                uid: uid(from: href),
+                name: name,
+                avatarURL: imgSrc(sel(row, "img.avatar").first ?? sel(row, "img").first),
+                floor: firstInt(in: text(sel(row, ".coins").first)),
+                note: noteRaw.isEmpty ? nil : noteRaw))
+        }
+        return out.isEmpty ? nil : out
+    }
     static func level(in text: String) -> Int? {
         let patterns = ["Lv\\.?\\s*(\\d+)", "等级\\s*(\\d+)"]
         for p in patterns {

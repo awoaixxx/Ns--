@@ -302,11 +302,14 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var continuation: CheckedContinuation<String, Error>?
     private var targetURL: URL?
+    /// JS 渲染页（如 /lucky 开奖结果）要等结果区出现再取 HTML，
+    /// 只等 didFinish+1.5 秒会拿到 Loading 空壳。
+    private var readySelector: String?
 
-    func fetchHTML(url: URL) async throws -> String {
+    func fetchHTML(url: URL, readySelector: String? = nil) async throws -> String {
         if continuation != nil { try await Task.sleep(nanoseconds: 800_000_000) }
         return try await withCheckedThrowingContinuation { cont in
-            continuation = cont; targetURL = url
+            continuation = cont; targetURL = url; self.readySelector = readySelector
             let cfg = WKWebViewConfiguration()
             cfg.websiteDataStore = .default()
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
@@ -344,6 +347,15 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         // Give CF JS a moment, then extract; retry once if still challenge page.
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if let selector = readySelector {
+                // 轮询等 JS 把结果区渲染出来（最多约 10 秒），
+                // 出现 .not-revealed（未到开奖时间）也算就绪。
+                let probe = "!!document.querySelector('\(selector)') || !!document.querySelector('.not-revealed')"
+                for _ in 0..<20 {
+                    if ((try? await webView.evaluateJavaScript(probe)) as? Bool) == true { break }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
             let html = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
             if HTTPClient.isCloudflare(html, status: 403) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)

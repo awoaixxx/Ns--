@@ -51,13 +51,20 @@ struct HomeView: View {
     private var pinnedIndex: Int {
         vm.pinned.isEmpty ? 0 : (pinnedSlot ?? 0) % vm.pinned.count
     }
-    /// 多于一条时重复 200 份并从正中开始，左右都能一直滑。
-    private var pinnedSlots: Int {
-        vm.pinned.count > 1 ? vm.pinned.count * 200 : vm.pinned.count
+    /// 多于一条时重复有限份数并从正中开始，左右都能一直滑；
+    /// 滑近边缘时无动画回中到等价位置（同一张卡，看不出来）。
+    /// 旧版 LazyHStack 重复 200 份 + scrollPosition 跳正中：
+    /// 正中格子在懒加载栈里还没物化，绑定位置与实际偏移对不上，
+    /// 自动滑不动、手动拖也被吸回原位（1.1.11 真机报告）。
+    /// 改非懒加载 HStack 且总格数封顶，全部格子真实存在，
+    /// scrollPosition 跳转/自动/手动都落在真实偏移上。
+    private var pinnedCopies: Int {
+        guard vm.pinned.count > 1 else { return 1 }
+        let copies = max(5, min(21, 90 / vm.pinned.count))
+        return copies % 2 == 1 ? copies : copies + 1
     }
-    private var pinnedMiddle: Int {
-        vm.pinned.count > 1 ? vm.pinned.count * 100 : 0
-    }
+    private var pinnedSlots: Int { vm.pinned.count * pinnedCopies }
+    private var pinnedMiddle: Int { vm.pinned.count * (pinnedCopies / 2) }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -159,20 +166,24 @@ struct HomeView: View {
     /// 下一张，可手动左右滑（手动后重新计时），首尾无缝循环。
     private var pinnedCarousel: some View {
         VStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 8) {
-                    ForEach(0..<pinnedSlots, id: \.self) { slot in
-                        if !vm.pinned.isEmpty {
-                            pinnedBanner(vm.pinned[slot % vm.pinned.count])
-                                .containerRelativeFrame(.horizontal)
+            GeometryReader { geo in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(0..<pinnedSlots, id: \.self) { slot in
+                            if !vm.pinned.isEmpty {
+                                pinnedBanner(vm.pinned[slot % vm.pinned.count])
+                                    // 卡宽 = 视口 - 64，左右各留 32 边距，
+                                    // 相邻卡各露出 24（旧版整宽，露边不对称）。
+                                    .frame(width: max(geo.size.width - 64, 120))
+                            }
                         }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
+                .contentMargins(.horizontal, 32, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                .scrollPosition(id: $pinnedSlot)
             }
-            .contentMargins(.horizontal, 20, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
-            .scrollPosition(id: $pinnedSlot)
             // 高度跟随字号设置，大字号时标题两行不被裁切。
             .frame(height: 100 * max(1, settings.baseFontSize / 16))
             if vm.pinned.count > 1 {
@@ -190,15 +201,29 @@ struct HomeView: View {
         .padding(.bottom, 8)
         .onChange(of: vm.pinned.map(\.id)) { _, _ in
             pinnedSlot = pinnedMiddle
+            pinnedManualAt = Date()
         }
         .onAppear {
             pinnedVisible = true
             if pinnedSlot == nil || pinnedSlot! >= pinnedSlots { pinnedSlot = pinnedMiddle }
+            pinnedManualAt = Date()
         }
         .onDisappear { pinnedVisible = false }
-        .onChange(of: pinnedSlot) { _, _ in
+        .onChange(of: pinnedSlot) { _, newSlot in
             if !pinnedAutoAdvancing { pinnedManualAt = Date() }
             pinnedAutoAdvancing = false
+            // 滑近边缘：停稳后无动画回中到等价格（同一张卡），
+            // 保证左右一直能滑。拖动中格子持续变化，令牌失效不回中。
+            guard vm.pinned.count > 1, let slot = newSlot,
+                  slot < vm.pinned.count || slot >= pinnedSlots - vm.pinned.count
+            else { return }
+            let token = slot
+            Task {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard pinnedSlot == token else { return }
+                pinnedAutoAdvancing = true
+                pinnedSlot = pinnedMiddle + slot % vm.pinned.count
+            }
         }
         .task(id: vm.pinned.count) {
             // 列表滚离顶部（顶栏已隐藏）/切后台时暂停。
@@ -208,7 +233,12 @@ struct HomeView: View {
                 guard !Task.isCancelled, pinnedVisible, scenePhase == .active,
                       vm.pinned.count > 1, chrome.topOffset < 20,
                       Date().timeIntervalSince(pinnedManualAt) >= 4 else { continue }
-                var next = (pinnedSlot ?? pinnedMiddle) + 1
+                guard let current = pinnedSlot else {
+                    pinnedSlot = pinnedMiddle
+                    pinnedManualAt = Date()
+                    continue
+                }
+                var next = current + 1
                 if next >= pinnedSlots { next = pinnedMiddle + next % vm.pinned.count }
                 pinnedAutoAdvancing = true
                 pinnedManualAt = Date()

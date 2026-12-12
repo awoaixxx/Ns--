@@ -1047,6 +1047,27 @@ func isPlaceholderName(_ name: String) -> Bool {
 }
 
 /// @用户名 → uid 缓存（纯文本提及解析用）。
+/// 开奖结果：原站 /lucky?post=…&mode=view 是 JS 渲染页，
+/// URLSession 只能拿到 Loading 空壳，必须走登录态隐藏
+/// WKWebView 等结果区（.rank-row）渲染出来再解析。
+/// NS Connect/Nodyssey 都没有现成的中奖名单接口（前者只有
+/// /lucky 入口、后者只生成开奖链接），不 invent 接口。
+struct LotteryRepository {
+    private static var cache: [String: [LotteryWinner]] = [:]
+
+    @MainActor
+    func winners(url: URL) async throws -> [LotteryWinner] {
+        if let hit = Self.cache[url.absoluteString] { return hit }
+        let html = try await WebFallback.shared.fetchHTML(
+            url: url, readySelector: ".rank-row")
+        guard let winners = HTMLParse.lotteryWinners(html) else {
+            throw NSErr.msg("中奖名单还没出来")
+        }
+        Self.cache[url.absoluteString] = winners
+        return winners
+    }
+}
+
 actor MentionUIDCache {
     static let shared = MentionUIDCache()
     private var cache: [String: Int] = [:]

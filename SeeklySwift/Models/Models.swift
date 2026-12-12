@@ -111,6 +111,18 @@ struct PostDetail {
     var rawContent: String = ""
 }
 
+/// 开奖页中奖名单一行（原站 /lucky 结果 .rank-row）。
+struct LotteryWinner: Identifiable, Hashable {
+    var rank: Int
+    var uid: Int?
+    var name: String
+    var avatarURL: String?
+    var floor: Int?
+    /// 原站标注，如「重复」「不符合条件」；这类行不计入中奖人数。
+    var note: String?
+    var id: String { "\(rank)-\(uid ?? 0)-\(name)-\(floor ?? 0)" }
+}
+
 struct NSUser: Identifiable, Hashable, Codable {
     var id: Int { uid }
     var uid: Int
