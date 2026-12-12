@@ -48,11 +48,12 @@ final class DetailViewModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    /// 楼中楼树：子楼嵌到父楼 children 并从主列表移除（照 Seekly
-    /// 视频，#6 只出现在 #1 下，不在主序列里重复）。
+    /// 楼中楼只套一层：根楼下全部后代（回复根楼的、回复子楼的、
+    /// 更深的）平铺在同一层 children 里，不再逐层嵌套，子楼从
+    /// 主列表移除、不重复；每个根楼线程只有一个展开/收起。
     /// 连续滚动：全部已加载评论建树，父楼未加载的子楼暂作根楼。
     /// 翻页：根楼只取当前页（父楼不在本页的子楼在本页作根楼显示，
-    /// 带「回复 @对方」），children 从全部已加载页里挂。
+    /// 带「回复 @对方」），其后代从全部已加载页里平铺挂在它下一层。
     func commentTree(pageMode: Bool) -> [CommentItem] {
         let all = allByFloor
         var childrenOf: [Int: [CommentItem]] = [:]
@@ -65,22 +66,14 @@ final class DetailViewModel: ObservableObject {
         func descendants(of floor: Int) -> [CommentItem] {
             (childrenOf[floor] ?? []).flatMap { [$0] + descendants(of: $0.floor) }
         }
-        // 最多缩进 maxDepth 层；更深的回复平铺在最后一层，一条不丢。
+        // 只套一层：全部后代按楼层号平铺在根楼下一层，子楼自身
+        // children 清空，不再有各自的展开/收起，一条不丢。
         // 父楼层号一定小于子楼（解析层保证），递归不会成环。
-        let maxDepth = 3
-        func build(_ c: CommentItem, depth: Int) -> CommentItem {
+        func build(_ c: CommentItem) -> CommentItem {
             var out = c
-            if depth >= maxDepth {
-                out.children = []
-            } else if depth == maxDepth - 1 {
-                out.children = descendants(of: c.floor)
-                    .sorted { $0.floor < $1.floor }
-                    .map { build($0, depth: maxDepth) }
-            } else {
-                out.children = (childrenOf[c.floor] ?? [])
-                    .sorted { $0.floor < $1.floor }
-                    .map { build($0, depth: depth + 1) }
-            }
+            out.children = descendants(of: c.floor)
+                .sorted { $0.floor < $1.floor }
+                .map { var child = $0; child.children = []; return child }
             return out
         }
         let rootFloors: [Int]
@@ -97,7 +90,7 @@ final class DetailViewModel: ObservableObject {
                 .map { $0.floor }
         }
         return rootFloors.sorted().compactMap { all[$0] }
-            .map { build($0, depth: 0) }
+            .map { build($0) }
     }
 }
 
@@ -490,9 +483,9 @@ struct CommentRow: View {
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
-    /// 楼中楼嵌套深度（0=主列表根楼）；建树时已封顶 3 级。
+    /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
-    /// 父楼作者（嵌套层显示灰字「回复 @对方」，点进对方主页）。
+    /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
     var parentName: String? = nil
     var parentUID: Int? = nil
     @EnvironmentObject var settings: AppSettings
@@ -514,8 +507,9 @@ struct CommentRow: View {
     /// 显示的「回复 @对方」：嵌套层用父楼作者；根楼若父楼不在本页
     /// （翻页模式）用解析出的 replyToName，关系不断。
     private var replyTo: String? {
-        // 优先用本楼实际回复的人：平铺到最后一层的回复，外层楼不是回复对象。
-        if depth > 0 { return comment.replyToName ?? parentName }
+        // 只显示本楼实际回复的人：平铺子楼的回复对象可能是同层
+        // 另一子楼，不是根楼，不能拿根楼作者兜底显示错人。
+        if depth > 0 { return comment.replyToName }
         return comment.parentFloor != nil ? comment.replyToName : nil
     }
     /// 嵌套层剥掉指向父楼的引用块和前导 @楼层前缀，只留正文；
@@ -620,9 +614,11 @@ struct CommentRow: View {
             }
             .font(settings.font(14)).foregroundColor(.secondary)
             if !comment.children.isEmpty {
-                // 楼中楼：左缩进+竖线，子楼嵌在父楼下；展开/收起在
-                // 嵌套块底部（照视频「— 收起 ∧」），默认展开与否
-                // 由设置「自动展开楼中楼」决定。
+                // 楼中楼只套一层：全部后代同一缩进+竖线平铺在根楼下；
+                // 整个线程只有一个展开/收起，在嵌套块底部
+                // （「— 收起 ∧」），默认展开与否由设置
+                // 「自动展开楼中楼」决定。子楼 children 为空，
+                // 不再有各自的展开/收起。
                 HStack(alignment: .top, spacing: 12) {
                     Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 1.5)
                     VStack(alignment: .leading, spacing: 0) {
