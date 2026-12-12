@@ -117,3 +117,59 @@ extension View {
         }
     }
 }
+
+// MARK: - Swipe-back (interactive pop) for every pushed page
+//
+// SwiftUI disables the edge swipe-back gesture when the navigation bar is
+// hidden (home does hide it). This bridge scans the window for navigation
+// controllers and re-enables interactivePopGestureRecognizer with a
+// delegate that only lets it begin when there is a page to pop to, so the
+// root page never triggers it and list/category horizontal scrolling is
+// untouched (edge pan only, no simultaneous recognition).
+
+import UIKit
+
+final class SwipeBackDelegate: NSObject, UIGestureRecognizerDelegate {
+    static let shared = SwipeBackDelegate()
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let nav = gestureRecognizer.view as? UINavigationController
+                ?? (gestureRecognizer.view?.superview as? UINavigationController) else {
+            // The gesture's view is the navigation controller's view; walk up
+            // via the responder chain to find its controller.
+            var responder: UIResponder? = gestureRecognizer.view
+            while let r = responder {
+                if let nav = r as? UINavigationController {
+                    return nav.viewControllers.count > 1
+                }
+                responder = r.next
+            }
+            return false
+        }
+        return nav.viewControllers.count > 1
+    }
+}
+
+struct SwipeBackEnabler: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        DispatchQueue.main.async { Self.enable(in: view.window) }
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async { Self.enable(in: uiView.window) }
+    }
+    private static func enable(in window: UIWindow?) {
+        guard let window else { return }
+        var stack: [UIViewController] = [window.rootViewController].compactMap { $0 }
+        while let vc = stack.popLast() {
+            if let nav = vc as? UINavigationController,
+               let gesture = nav.interactivePopGestureRecognizer {
+                gesture.isEnabled = true
+                gesture.delegate = SwipeBackDelegate.shared
+            }
+            stack.append(contentsOf: vc.children)
+            if let presented = vc.presentedViewController { stack.append(presented) }
+        }
+    }
+}

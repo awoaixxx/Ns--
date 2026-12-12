@@ -46,6 +46,7 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(SwipeBackEnabler())
 
             tabBar
                 .padding(.horizontal, shrunk ? 0 : 18)
@@ -53,6 +54,7 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, alignment: shrunk ? .leading : .center)
                 .padding(.leading, shrunk ? 16 : 0)
         }
+        .background(SwipeBackEnabler())
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardUp = true; chrome.keyboardUp = true; chrome.expand()
