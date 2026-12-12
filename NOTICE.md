@@ -211,3 +211,16 @@ SOFTWARE.
   授权新窗口在同一视图打开、回跳后关弹窗提取 Key。
 - NS Connect 部分遵循 MIT License，Copyright (c) 2026
   NodeSeek iOS contributors，署名见本文件开头。
+
+## 1.1.7 参考记录
+
+- NodeImage 授权后自动添加 Key：照 NS Connect
+  `NodeImageAuthViewController` 移植 bridge 脚本（页面 postMessage
+  转发、焦点/可见触发重提取）、startAuthorization（点 startAuthBtn，
+  找不到走 /connect?target=NodeImage）、extractAPIKey（登录后只点
+  一次 apiBtn 填充 apiKeyInput、250ms 轮询读框、同源
+  /api/user/status 兜底）和 1/2.5/5/8 秒跟进提取；
+  `NodeImageAuthorizationMessage` 递归找 api_key、
+  `NodeImageAPIKeyNormalizer` 剥头行/Bearer/引号等价移植。
+  旧版从不点 apiBtn 且请求跨域 /api/user/api-key，提取不到 Key。
+- NS Connect 部分遵循 MIT License，署名见本文件开头。

@@ -1090,6 +1090,7 @@ struct NodeImageManageView: View {
         }
         .navigationTitle("图床").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .onAppear { authorized = NodeImageKey.isAuthorized }
         .sheet(isPresented: $showAuth) { NodeImageAuthSheet { authorized = true } }
     }
 }

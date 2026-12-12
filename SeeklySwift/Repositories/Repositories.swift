@@ -791,8 +791,31 @@ enum NodeImageKey {
         }
         return nil
     }
+    /// NS Connect NodeImageAPIKeyNormalizer 等价实现：剥掉
+    /// X-API-Key 头行、Bearer 前缀和首尾引号，只留 Key 本身。
+    static func normalized(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let line = trimmed.components(separatedBy: .newlines)
+            .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .first(where: { $0.lowercased().hasPrefix("x-api-key") }),
+           let sep = line.firstIndex(where: { $0 == ":" || $0 == "=" }) {
+            return strippedQuotes(String(line[line.index(after: sep)...]))
+        }
+        if trimmed.lowercased().hasPrefix("bearer ") {
+            return strippedQuotes(String(trimmed.dropFirst("Bearer ".count)))
+        }
+        return strippedQuotes(trimmed)
+    }
+    private static func strippedQuotes(_ value: String) -> String {
+        let t = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 2,
+              (t.first == "\"" && t.last == "\"") || (t.first == "'" && t.last == "'")
+        else { return t }
+        return String(t.dropFirst().dropLast())
+    }
     static func save(_ key: String) {
-        let t = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = normalized(key)
         if t.isEmpty { clear() } else { Keychain.save(Data(t.utf8), key: keychainKey) }
     }
     static func clear() {

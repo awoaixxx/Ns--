@@ -496,18 +496,35 @@ struct EditorSheet: View {
     }
 }
 
-// MARK: - NodeImage 图床授权（参考 NS Connect 流程）
+// MARK: - NodeImage 图床授权（照 NS Connect NodeImageAuthViewController 移植）
 // 打开 nodeimage.com（与 NodeSeek 账号互通，WebView 共用登录 Cookie），
-// 自动点授权入口、自动读取页面里的 API Key；读不到可手动填 Key 兜底。
+// 自动点授权入口；授权完成靠页面 postMessage 桥 + 焦点/可见事件触发提取：
+// 登录后点一次页面「API」按钮（apiBtn）才会填充 apiKeyInput，再轮询读框，
+// 另拉同源 /api/user/status 兜底。提取成功自动存 Keychain 并提示已自动添加；
+// 超时未提取到显示真实原因，保留手动填 Key。
 struct NodeImageAuthSheet: View {
     var onAuthorized: () -> Void
     @Environment(\.dismiss) var dismiss
     @State private var manualKey = ""
     @State private var showManual = false
+    @State private var addedText: String?
+    @State private var failure: String?
     var body: some View {
         NavigationStack {
-            NodeImageAuthWebView {
-                onAuthorized(); dismiss()
+            ZStack {
+                NodeImageAuthWebView(onKey: { finish("已自动添加") },
+                                     onFailure: { failure = $0 })
+                if let addedText {
+                    VStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 44)).foregroundColor(.green)
+                        Text(addedText).font(.headline)
+                        Text("NodeImage 已授权，可直接传图")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    .padding(24)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
             }
             .navigationTitle("授权 NodeImage").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -519,15 +536,18 @@ struct NodeImageAuthSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Text("NodeImage 是 NodeSeek 自己的图床，用 NodeSeek 账号授权后自动保存 Key；自动读取失败可点右上角手动填")
-                    .font(.footnote).foregroundColor(.secondary)
+                Text(failure.map { "自动提取失败：\($0)。可点右上角手动填 Key" }
+                     ?? "NodeImage 是 NodeSeek 自己的图床，用 NodeSeek 账号授权后自动保存 Key；自动读取失败可点右上角手动填")
+                    .font(.footnote)
+                    .foregroundColor(failure == nil ? .secondary : .red)
                     .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
             }
             .alert("填入 NodeImage API Key", isPresented: $showManual) {
                 TextField("API Key", text: $manualKey)
                 Button("保存") {
                     NodeImageKey.save(manualKey)
-                    if NodeImageKey.isAuthorized { onAuthorized(); dismiss() }
+                    if NodeImageKey.isAuthorized { finish("已保存") }
+                    else { failure = "填入的 Key 为空" }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
@@ -535,10 +555,29 @@ struct NodeImageAuthSheet: View {
             }
         }
     }
+    private func finish(_ text: String) {
+        guard addedText == nil else { return }
+        failure = nil
+        addedText = text
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            onAuthorized(); dismiss()
+        }
+    }
+}
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: WKScriptMessageHandler?
+    init(delegate: WKScriptMessageHandler) { self.delegate = delegate }
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
 }
 
 struct NodeImageAuthWebView: UIViewRepresentable {
     var onKey: () -> Void
+    var onFailure: (String) -> Void
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
@@ -547,12 +586,21 @@ struct NodeImageAuthWebView: UIViewRepresentable {
         // NodeImageAuthViewController：允许 JS 开窗 + WKUIDelegate
         // createWebViewWith 把弹窗 WebView 叠在同一视图打开。
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // 页面 postMessage 桥：授权完成消息、焦点/可见都触发重新提取
+        // （NS Connect bridge 脚本原样移植，handler 名相同）。
+        cfg.userContentController.add(
+            WeakScriptMessageHandler(delegate: context.coordinator),
+            name: "nodeImageAuthorization")
+        cfg.userContentController.addUserScript(WKUserScript(
+            source: NodeImageAuthScripts.bridge,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.customUserAgent = NSConfig.userAgent
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         context.coordinator.webView = wv
         context.coordinator.onKey = onKey
+        context.coordinator.onFailure = onFailure
         Task { @MainActor in
             await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
             wv.load(URLRequest(url: URL(string: "https://www.nodeimage.com/")!))
@@ -561,17 +609,30 @@ struct NodeImageAuthWebView: UIViewRepresentable {
         return wv
     }
     func updateUIView(_ wv: WKWebView, context: Context) {}
-    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) { coordinator.stop() }
+    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+        coordinator.stop()
+        wv.configuration.userContentController
+            .removeScriptMessageHandler(forName: "nodeImageAuthorization")
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
+                             WKScriptMessageHandler {
         weak var webView: WKWebView?
         private var popupWebView: WKWebView?
         var onKey: (() -> Void)?
+        var onFailure: ((String) -> Void)?
+        private var timer: Timer?
+        private var done = false
+        private var didRequestAuth = false
+        private var reloadedAfterAuth = false
+        private var startedAt = Date()
+        private var failureReported = false
+        private var lastDiag = ""
 
         // window.open 新窗口：在同一视图叠一层弹窗 WebView 打开
         // NodeSeek 授权页，授权完成回跳 nodeimage.com 后关掉弹窗、
-        // 继续轮询提取 Key（对照 NS Connect 同名委托实现）。
+        // 继续提取 Key（对照 NS Connect 同名委托实现）。
         func webView(_ webView: WKWebView,
                      createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction,
@@ -599,60 +660,241 @@ struct NodeImageAuthWebView: UIViewRepresentable {
             guard webView === popupWebView else { return }
             popupWebView?.removeFromSuperview()
             popupWebView = nil
-            if let wv = self.webView { Task { @MainActor in await self.poll(wv) } }
+            extract()
+            scheduleFollowUps()
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // 弹窗授权完成回跳 nodeimage.com：关弹窗，回主页面取 Key
-            if webView === popupWebView,
-               webView.url?.host?.lowercased().contains("nodeimage.com") == true {
+            if webView === self.webView {
+                startAuthIfNeeded()
+                extract()
+            } else if webView === popupWebView,
+                      webView.url?.host?.lowercased().contains("nodeimage.com") == true {
+                // 弹窗授权完成回跳 nodeimage.com：关弹窗，回主页面取 Key
                 popupWebView?.removeFromSuperview()
                 popupWebView = nil
-                if let wv = self.webView {
-                    Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 500_000_000)
-                        await self.poll(wv)
-                    }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.extract()
+                    self?.scheduleFollowUps()
                 }
             }
         }
-        private var timer: Timer?
-        private var done = false
-        private var clickedAuth = false
+
+        // 页面桥消息：api-key 直接完成；auth-message 是授权进展，
+        // 分几次再提取（登录状态切换要一两秒）；user-status 只存诊断，
+        // 据此再提取会形成循环（NS Connect 同样处理）。
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "nodeImageAuthorization", !done else { return }
+            if let key = Self.apiKey(from: message.body) {
+                complete(with: key)
+                return
+            }
+            let body = message.body as? [String: Any]
+            switch body?["type"] as? String {
+            case "diag":
+                lastDiag = (body?["reason"] as? String) ?? lastDiag
+            case "auth-message":
+                scheduleExtract(after: 0.25)
+                scheduleFollowUps()
+            case "request-api-key":
+                scheduleExtract(after: 0.25)
+            default:
+                break
+            }
+        }
+
+        private func startAuthIfNeeded() {
+            guard !didRequestAuth, !done,
+                  webView?.url?.host?.lowercased().contains("nodeimage.com") == true
+            else { return }
+            didRequestAuth = true
+            webView?.evaluateJavaScript(NodeImageAuthScripts.startAuthorization)
+            scheduleExtract(after: 0.8)
+            scheduleFollowUps()
+        }
+        /// 授权/加载完成后登录状态切换要一两秒，分几次再读
+        /// （NS Connect scheduleFollowUpExtractions 的 1/2.5/5/8 秒）。
+        private func scheduleFollowUps() {
+            for delay in [1.0, 2.5, 5.0, 8.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.extract()
+                }
+            }
+        }
+        private func scheduleExtract(after delay: TimeInterval) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.extract()
+            }
+        }
         func startPolling() {
+            startedAt = Date()
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-                guard let self, !self.done, let wv = self.webView else { return }
-                Task { @MainActor in await self.poll(wv) }
+            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                guard let self, !self.done else { return }
+                self.extract()
+                // 30 秒还没提取到：显示真实原因（继续轮询，用户完成授权后仍可自动添加）
+                if !self.failureReported,
+                   Date().timeIntervalSince(self.startedAt) > 30 {
+                    self.failureReported = true
+                    self.onFailure?(self.lastDiag.isEmpty
+                        ? "页面未返回 Key（可能还没完成授权）" : self.lastDiag)
+                }
             }
         }
         func stop() { timer?.invalidate(); timer = nil }
-        @MainActor private func poll(_ wv: WKWebView) async {
-            guard !done else { return }
-            // 1) 页面里已有 Key 输入框的值 / 已登录时接口返回的 api_key
-            let js = """
-            (async () => {
-              const input = document.getElementById('apiKeyInput');
-              if (input && input.value && input.value.length > 8) return input.value;
-              try {
-                const r = await fetch('https://api.nodeimage.com/api/user/api-key', {credentials: 'include'});
-                if (r.ok) { const j = await r.json(); if (j && j.api_key) return j.api_key; }
-              } catch (e) {}
-              return '';
-            })()
-            """
-            if let key = (try? await wv.evaluateJavaScript(js)) as? String,
-               key.trimmingCharacters(in: .whitespacesAndNewlines).count > 8 {
-                done = true; stop()
-                NodeImageKey.save(key)
-                onKey?()
-                return
-            }
-            // 2) 还没授权：自动点页面里的授权入口（只点一次，之后等用户完成）
-            if !clickedAuth {
-                clickedAuth = true
-                _ = try? await wv.evaluateJavaScript(
-                    "document.getElementById('startAuthBtn')?.click()")
+
+        private func extract() {
+            guard !done, let wv = webView,
+                  wv.url?.host?.lowercased().contains("nodeimage.com") == true
+            else { return }
+            wv.evaluateJavaScript(NodeImageAuthScripts.extractAPIKey) { [weak self] result, _ in
+                if let key = result as? String, !key.isEmpty {
+                    self?.complete(with: key)
+                }
             }
         }
+        private func complete(with raw: String) {
+            guard !done else { return }
+            let key = NodeImageKey.normalized(raw)
+            guard key.count > 8 else { return }
+            done = true; stop()
+            NodeImageKey.save(key)
+            // 写入后回读确认，真存进去才报已自动添加
+            if NodeImageKey.isAuthorized {
+                onKey?()
+            } else {
+                done = false
+                onFailure?("Key 已提取但保存到钥匙串失败")
+                startPolling()
+            }
+        }
+
+        /// 从桥消息里递归找 api_key（NS Connect
+        /// NodeImageAuthorizationMessage.apiKey 的等价实现）。
+        private static func apiKey(from body: Any) -> String? {
+            func first(in value: Any) -> String? {
+                if let dict = value as? [String: Any] {
+                    for k in ["api_key", "apiKey", "apikey", "x-api-key", "X-API-Key"] {
+                        if let s = dict[k] as? String, !s.isEmpty { return s }
+                    }
+                    for (k, v) in dict where k.lowercased()
+                        .replacingOccurrences(of: "-", with: "_").contains("api_key") {
+                        if let s = v as? String, !s.isEmpty { return s }
+                    }
+                    for v in dict.values { if let s = first(in: v) { return s } }
+                    return nil
+                }
+                if let arr = value as? [Any] {
+                    for v in arr { if let s = first(in: v) { return s } }
+                    return nil
+                }
+                if let s = value as? String,
+                   let data = s.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) {
+                    return first(in: obj)
+                }
+                return nil
+            }
+            guard let raw = first(in: body) else { return nil }
+            let key = NodeImageKey.normalized(raw)
+            return key.count > 8 ? key : nil
+        }
     }
+}
+
+private enum NodeImageAuthScripts {
+    // NS Connect bridge 原样：转发页面 postMessage，焦点/可见触发重提取。
+    static let bridge = """
+    (() => {
+      if (window.__nodeSeekNodeImageBridgeInstalled) return;
+      window.__nodeSeekNodeImageBridgeInstalled = true;
+      const post = (payload) => {
+        try {
+          window.webkit?.messageHandlers?.nodeImageAuthorization?.postMessage(payload);
+        } catch (_) {}
+      };
+      const requestAPIKey = (reason) => post({ type: 'request-api-key', reason });
+      window.addEventListener('message', (event) => {
+        post({ type: 'auth-message', origin: event.origin, data: event.data });
+        setTimeout(() => requestAPIKey('message'), 250);
+        setTimeout(() => requestAPIKey('message-delayed'), 1200);
+      });
+      window.addEventListener('focus', () => requestAPIKey('focus'));
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) requestAPIKey('visible');
+      });
+    })();
+    """
+
+    // NS Connect startAuthorization 原样：点授权入口，找不到走 connect 直达。
+    static let startAuthorization = """
+    (() => {
+      const startButton = document.getElementById('startAuthBtn');
+      if (startButton) {
+        startButton.click();
+        return 'clicked-startAuthBtn';
+      }
+      window.location.href = 'https://www.nodeseek.com/connect?target=NodeImage';
+      return 'fallback-location';
+    })();
+    """
+
+    // NS Connect extractAPIKey：登录后只点一次「API」按钮（apiBtn）
+    // 填充 apiKeyInput，再 250ms 轮询读框；同源 /api/user/status 兜底。
+    // 另加 diag 回传失败原因（未登录/无 API 按钮/Key 框为空）。
+    static let extractAPIKey = """
+    (() => {
+      const post = (payload) => {
+        try {
+          window.webkit?.messageHandlers?.nodeImageAuthorization?.postMessage(payload);
+        } catch (_) {}
+      };
+      const emitAPIKey = (apiKey) => {
+        if (apiKey) post({ type: 'api-key', api_key: apiKey });
+        return apiKey || '';
+      };
+      const isSignedIn = () => {
+        const userControls = document.getElementById('userControls');
+        return !userControls || getComputedStyle(userControls).display !== 'none';
+      };
+      const showAPIOnce = () => {
+        if (window.__nodeSeekAPIButtonClicked || !isSignedIn()) return;
+        const apiButton = document.getElementById('apiBtn');
+        if (!apiButton) return;
+        window.__nodeSeekAPIButtonClicked = true;
+        apiButton.click();
+      };
+      const readInput = () => {
+        const input = document.getElementById('apiKeyInput');
+        return input && input.value ? input.value : '';
+      };
+
+      showAPIOnce();
+      const immediate = emitAPIKey(readInput());
+      if (immediate) return immediate;
+
+      if (!isSignedIn()) {
+        post({ type: 'diag', reason: '页面还没进入登录状态（授权未完成或登录态没同步）' });
+      } else if (!document.getElementById('apiBtn')) {
+        post({ type: 'diag', reason: '已登录但页面上没有 API 按钮（页面结构可能变了）' });
+      } else {
+        post({ type: 'diag', reason: '已登录但 Key 输入框为空（API 密钥还没加载出来）' });
+      }
+
+      clearInterval(window.__nodeSeekAPIKeyPolling);
+      let attempts = 0;
+      window.__nodeSeekAPIKeyPolling = setInterval(() => {
+        attempts += 1;
+        const apiKey = emitAPIKey(readInput());
+        if (apiKey || attempts >= 20) clearInterval(window.__nodeSeekAPIKeyPolling);
+      }, 250);
+
+      fetch('/api/user/status', { credentials: 'include' })
+        .then((response) => response.ok ? response.json() : null)
+        .then((data) => post({ type: 'user-status', data }))
+        .catch(() => {});
+
+      return '';
+    })();
+    """
 }
