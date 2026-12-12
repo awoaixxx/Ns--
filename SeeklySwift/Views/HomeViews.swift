@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 final class HomeViewModel: ObservableObject {
@@ -29,7 +30,7 @@ final class HomeViewModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
     /// 下拉刷新/刷新按钮共用：回到第一页重新请求当前分类，
-    /// 列表与横幅一起更新；防连点，失败保留旧列表。
+    /// 列表与置顶轮播一起更新；防连点，失败保留旧列表。
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
@@ -52,29 +53,6 @@ struct HomeView: View {
     @State private var target: PostListTarget?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
-    /// 横幅当前停在第几格（格子是置顶帖的多份重复，用来首尾无缝循环）。
-    @State private var pinnedSlot: Int?
-    @State private var pinnedVisible = false
-    @State private var pinnedManualAt = Date.distantPast
-    @State private var pinnedAutoAdvancing = false
-    private var pinnedIndex: Int {
-        vm.pinned.isEmpty ? 0 : (pinnedSlot ?? 0) % vm.pinned.count
-    }
-    /// 多于一条时重复有限份数并从正中开始，左右都能一直滑；
-    /// 滑近边缘时无动画回中到等价位置（同一张卡，看不出来）。
-    /// 旧版 LazyHStack 重复 200 份 + scrollPosition 跳正中：
-    /// 正中格子在懒加载栈里还没物化，绑定位置与实际偏移对不上，
-    /// 自动滑不动、手动拖也被吸回原位（1.1.11 真机报告）。
-    /// 改非懒加载 HStack 且总格数封顶，全部格子真实存在，
-    /// scrollPosition 跳转/自动/手动都落在真实偏移上。
-    private var pinnedCopies: Int {
-        guard vm.pinned.count > 1 else { return 1 }
-        let copies = max(5, min(21, 90 / vm.pinned.count))
-        return copies % 2 == 1 ? copies : copies + 1
-    }
-    private var pinnedSlots: Int { vm.pinned.count * pinnedCopies }
-    private var pinnedMiddle: Int { vm.pinned.count * (pinnedCopies / 2) }
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -83,7 +61,19 @@ struct HomeView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         Color.clear.frame(height: 64).id("home-top")
-                        if !vm.pinned.isEmpty { pinnedCarousel }
+                        if !vm.pinned.isEmpty {
+                            PinnedPostCarousel(
+                                posts: vm.pinned,
+                                autoPlayAllowed: chrome.topOffset < 20,
+                                onOpen: { post in
+                                    target = .post(post)
+                                    local.recordView(post)
+                                },
+                                onAuthorTap: { uid, name in
+                                    target = .user(uid: uid, name: name)
+                                }
+                            )
+                        }
                         if let e = vm.error, vm.posts.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundColor(.secondary)
@@ -193,128 +183,6 @@ struct HomeView: View {
         }
     }
 
-    /// 置顶横幅：圆角色块卡片，两侧露出相邻卡片边缘；约 4 秒自动滑到
-    /// 下一张，可手动左右滑（手动后重新计时），首尾无缝循环。
-    private var pinnedCarousel: some View {
-        VStack(spacing: 8) {
-            GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(0..<pinnedSlots, id: \.self) { slot in
-                            if !vm.pinned.isEmpty {
-                                pinnedBanner(vm.pinned[slot % vm.pinned.count])
-                                    // 卡宽 = 视口 - 64，左右各留 32 边距，
-                                    // 相邻卡各露出 24（旧版整宽，露边不对称）。
-                                    .frame(width: max(geo.size.width - 64, 120))
-                            }
-                        }
-                    }
-                    .scrollTargetLayout()
-                }
-                .contentMargins(.horizontal, 32, for: .scrollContent)
-                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
-                .scrollPosition(id: $pinnedSlot)
-            }
-            // 高度跟随字号设置，大字号时标题两行不被裁切。
-            .frame(height: 100 * max(1, settings.baseFontSize / 16))
-            if vm.pinned.count > 1 {
-                HStack(spacing: 5) {
-                    ForEach(vm.pinned.indices, id: \.self) { i in
-                        Capsule()
-                            .fill(i == pinnedIndex ? settings.accent : Color.secondary.opacity(0.3))
-                            .frame(width: i == pinnedIndex ? 14 : 5, height: 5)
-                    }
-                }
-                .animation(.easeInOut(duration: 0.25), value: pinnedIndex)
-            }
-        }
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .onChange(of: vm.pinned.map(\.id)) { _, _ in
-            pinnedSlot = pinnedMiddle
-            pinnedManualAt = Date()
-        }
-        .onAppear {
-            pinnedVisible = true
-            if pinnedSlot == nil || pinnedSlot! >= pinnedSlots { pinnedSlot = pinnedMiddle }
-            pinnedManualAt = Date()
-        }
-        .onDisappear { pinnedVisible = false }
-        .onChange(of: pinnedSlot) { _, newSlot in
-            if !pinnedAutoAdvancing { pinnedManualAt = Date() }
-            pinnedAutoAdvancing = false
-            // 滑近边缘：停稳后无动画回中到等价格（同一张卡），
-            // 保证左右一直能滑。拖动中格子持续变化，令牌失效不回中。
-            guard vm.pinned.count > 1, let slot = newSlot,
-                  slot < vm.pinned.count || slot >= pinnedSlots - vm.pinned.count
-            else { return }
-            let token = slot
-            Task {
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                guard pinnedSlot == token else { return }
-                pinnedAutoAdvancing = true
-                pinnedSlot = pinnedMiddle + slot % vm.pinned.count
-            }
-        }
-        .task(id: vm.pinned.count) {
-            // 列表滚离顶部（顶栏已隐藏）/切后台时暂停。
-            guard vm.pinned.count > 1 else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, pinnedVisible, scenePhase == .active,
-                      vm.pinned.count > 1, chrome.topOffset < 20,
-                      Date().timeIntervalSince(pinnedManualAt) >= 4 else { continue }
-                guard let current = pinnedSlot else {
-                    pinnedSlot = pinnedMiddle
-                    pinnedManualAt = Date()
-                    continue
-                }
-                var next = current + 1
-                if next >= pinnedSlots { next = pinnedMiddle + next % vm.pinned.count }
-                pinnedAutoAdvancing = true
-                pinnedManualAt = Date()
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    pinnedSlot = next
-                }
-            }
-        }
-    }
-
-    private func pinnedBanner(_ post: PostSummary) -> some View {
-        Button { target = .post(post); local.recordView(post) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                (Text("置顶  ").font(settings.font(11, weight: .bold))
-                    .foregroundColor(settings.accent)
-                 + Text(post.title).font(settings.font(15, weight: .semibold))
-                    .foregroundColor(.primary))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    Text([post.author, post.timeText, post.category]
-                        .filter { !$0.isEmpty }.joined(separator: " · "))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if post.countsKnown != false {
-                        Label {
-                            Text(verbatim: String(post.comments))
-                        } icon: {
-                            Image(systemName: "bubble.right")
-                        }
-                    }
-                }
-                .font(settings.font(12))
-                .foregroundColor(.secondary)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(settings.accent.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .contentShape(RoundedRectangle(cornerRadius: 16))
-        }
-        .buttonStyle(.plain)
-    }
-
     private var categoryBar: some View {
         HStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -355,4 +223,316 @@ struct HomeView: View {
 
 }
 
+// MARK: - 置顶帖轮播（信息流样式 + 可滑动圆点指示器 + 自动轮播）
 
+/// 置顶帖轮播组件：
+/// - 帖子区域采用与列表一致的信息流排版（头像、标题、橙色置顶书签、元信息与浏览/评论数）
+/// - 支持在帖子区域左右滑动无缝循环切换，也支持直接点击或左右拖动下方圆点指示器切换
+/// - 约 4 秒自动轮播，手动滑动/拖动圆点/滚离顶部/切后台时自动暂停或重置计时
+private struct PinnedPostCarousel: View {
+    let posts: [PostSummary]
+    let autoPlayAllowed: Bool
+    var onOpen: (PostSummary) -> Void
+    var onAuthorTap: (Int, String) -> Void
+
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// 多于一条时复制 3 份槽位 `[0..<count, count..<2*count, 2*count..<3*count]`，
+    /// 默认停在中间一份，滑入首尾副本后在动画结束时无动画回中，实现首尾无缝循环。
+    @State private var currentSlot: Int = 0
+    @State private var isVisible = false
+    @State private var isScrubbingDots = false
+    @State private var lastInteractionAt = Date.distantPast
+    @State private var isProgrammaticJump = false
+    @State private var recenterTask: Task<Void, Never>?
+
+    private let autoPlayInterval: TimeInterval = 4.0
+
+    private var count: Int { posts.count }
+    private var copies: Int { count > 1 ? 3 : 1 }
+    private var totalSlots: Int { count * copies }
+    private var middleStart: Int { count > 1 ? count : 0 }
+
+    private var currentIndex: Int {
+        guard count > 0 else { return 0 }
+        let mod = currentSlot % count
+        return mod >= 0 ? mod : mod + count
+    }
+
+    private var rowHeight: CGFloat {
+        // 跟随字号设置，保证两行标题 + 元信息行不裁切
+        let scale = max(1, settings.baseFontSize / 16.0)
+        return (settings.compact ? 84 : 94) * scale
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if count == 1, let first = posts.first {
+                PinnedPostRow(
+                    post: first,
+                    onOpen: { onOpen(first) },
+                    onAuthorTap: onAuthorTap
+                )
+            } else if count > 1 {
+                TabView(selection: $currentSlot) {
+                    ForEach(0..<totalSlots, id: \.self) { slot in
+                        let post = posts[slot % count]
+                        PinnedPostRow(
+                            post: post,
+                            onOpen: { onOpen(post) },
+                            onAuthorTap: onAuthorTap
+                        )
+                        .tag(slot)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: rowHeight)
+
+                pageDots
+            }
+
+            Divider()
+                .padding(.top, 2)
+        }
+        .padding(.bottom, 4)
+        .onAppear {
+            isVisible = true
+            resetToMiddle()
+            prefetchAvatars()
+        }
+        .onDisappear {
+            isVisible = false
+            recenterTask?.cancel()
+        }
+        .onChange(of: posts.map(\.id)) { _, _ in
+            recenterTask?.cancel()
+            resetToMiddle()
+            prefetchAvatars()
+        }
+        .onChange(of: currentSlot) { _, newSlot in
+            if !isProgrammaticJump {
+                lastInteractionAt = Date()
+            }
+            isProgrammaticJump = false
+
+            recenterTask?.cancel()
+            guard count > 1,
+                  newSlot < middleStart || newSlot >= middleStart + count
+            else { return }
+
+            let targetSlot = middleStart + ((newSlot % count) + count) % count
+            recenterTask = Task {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled, currentSlot == newSlot else { return }
+                jumpWithoutAnimation(to: targetSlot)
+            }
+        }
+        .task(id: posts.map(\.id)) {
+            guard count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled,
+                      isVisible,
+                      autoPlayAllowed,
+                      !isScrubbingDots,
+                      scenePhase == .active,
+                      count > 1,
+                      Date().timeIntervalSince(lastInteractionAt) >= autoPlayInterval
+                else { continue }
+
+                let nextSlot: Int
+                if currentSlot + 1 < totalSlots {
+                    nextSlot = currentSlot + 1
+                } else {
+                    nextSlot = middleStart + ((currentSlot + 1) % count)
+                }
+                isProgrammaticJump = true
+                lastInteractionAt = Date()
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    currentSlot = nextSlot
+                }
+            }
+        }
+    }
+
+    /// 帖子下方可点击、可左右滑动切换的圆点指示器
+    private var pageDots: some View {
+        let dotSize: CGFloat = 6
+        let dotSpacing: CGFloat = 7
+        let horizontalPad: CGFloat = 14
+        let totalDotsWidth = CGFloat(count) * dotSize + CGFloat(max(count - 1, 0)) * dotSpacing
+
+        return HStack(spacing: dotSpacing) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle()
+                    .fill(i == currentIndex ? settings.accent : Color.secondary.opacity(0.28))
+                    .frame(width: dotSize, height: dotSize)
+                    .scaleEffect(i == currentIndex ? 1.15 : 1.0)
+                    .animation(.easeInOut(duration: 0.2), value: currentIndex)
+            }
+        }
+        .padding(.horizontal, horizontalPad)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard count > 1 else { return }
+                    isScrubbingDots = true
+                    lastInteractionAt = Date()
+                    let relativeX = value.location.x - horizontalPad
+                    let fraction = min(max(relativeX / max(totalDotsWidth, 1), 0), 0.9999)
+                    let targetIndex = Int(fraction * CGFloat(count))
+                    if targetIndex != currentIndex {
+                        selectPage(targetIndex, haptic: true)
+                    }
+                }
+                .onEnded { _ in
+                    isScrubbingDots = false
+                    lastInteractionAt = Date()
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("置顶帖轮播指示器")
+        .accessibilityValue("第 \(currentIndex + 1) 条，共 \(count) 条")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                selectPage((currentIndex + 1) % count, haptic: false)
+            case .decrement:
+                selectPage((currentIndex - 1 + count) % count, haptic: false)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private func selectPage(_ targetIndex: Int, haptic: Bool) {
+        guard count > 1, targetIndex >= 0, targetIndex < count else { return }
+        recenterTask?.cancel()
+        let targetSlot = middleStart + targetIndex
+        isProgrammaticJump = true
+        lastInteractionAt = Date()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            currentSlot = targetSlot
+        }
+        if haptic {
+            let generator = UISelectionFeedbackGenerator()
+            generator.selectionChanged()
+        }
+    }
+
+    private func resetToMiddle() {
+        lastInteractionAt = Date()
+        jumpWithoutAnimation(to: middleStart)
+    }
+
+    private func jumpWithoutAnimation(to slot: Int) {
+        isProgrammaticJump = true
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            currentSlot = slot
+        }
+    }
+
+    private func prefetchAvatars() {
+        let items = posts.map { (uid: $0.authorUID, pageURL: $0.avatarURL) }
+        Task { await ImageLoader.shared.prefetchAvatars(items) }
+    }
+}
+
+/// 单条置顶轮播帖子行：头像 + 标题 + 橙色置顶书签 + 作者/时间/分类 + 浏览/评论数
+private struct PinnedPostRow: View {
+    let post: PostSummary
+    var onOpen: () -> Void
+    var onAuthorTap: (Int, String) -> Void
+
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var local: LocalStore
+
+    private var authorUID: Int? {
+        if let uid = post.authorUID, uid > 0 { return uid }
+        guard let url = post.avatarURL,
+              let r = url.range(of: "/avatar/") else { return nil }
+        return Int(url[r.upperBound...].prefix { $0.isNumber })
+    }
+
+    private var metaRest: String {
+        let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+        if rest.isEmpty { return "" }
+        return post.author.isEmpty ? rest : "· \(rest)"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
+                AvatarView(
+                    uid: post.authorUID,
+                    pageURL: post.avatarURL,
+                    size: settings.compact ? 38 : 44,
+                    name: post.author
+                )
+            }
+            VStack(alignment: .leading, spacing: settings.compact ? 4 : 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    if post.locked {
+                        Label("已锁定", systemImage: "lock.fill")
+                            .font(.system(size: 11)).foregroundColor(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                    }
+                    Text(post.title)
+                        .font(settings.font(16.5, weight: .medium))
+                        .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "bookmark.fill")
+                        .foregroundColor(.orange)
+                        .font(.system(size: 14))
+                        .padding(.top, 3)
+                    if let r = post.requiredLevel, r > 0 {
+                        Text(r == 255 ? "私密" : "Lv.\(r)")
+                            .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                    }
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    if !post.author.isEmpty {
+                        UserProfileTap(uid: authorUID, name: post.author, onTap: onAuthorTap) {
+                            Text(post.author)
+                                .font(settings.font(13))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                    if !metaRest.isEmpty {
+                        Text(metaRest)
+                            .font(settings.font(13))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if post.countsKnown != false {
+                        Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
+                        Text(formatCount(post.views)).font(settings.font(13)).foregroundColor(.secondary)
+                        Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
+                        Text(verbatim: String(post.comments)).font(settings.font(13)).foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .onTapGesture { onOpen() }
+    }
+}
