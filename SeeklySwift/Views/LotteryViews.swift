@@ -409,11 +409,13 @@ struct CreateLotterySheet: View {
                     Toggle("楼层去重（每人仅计一次）", isOn: $removeDuplicates)
                 }
 
-                Section("开奖链接预览") {
+                Section {
                     Text(luckyURLString)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                } header: {
+                    Text("开奖链接预览")
                 } footer: {
                     Text(hasExistingLottery
                          ? "本帖已有开奖链接，点击「确定」后将用新链接替换旧链接，不会重复添加。"
