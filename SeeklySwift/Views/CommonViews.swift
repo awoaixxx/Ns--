@@ -192,6 +192,30 @@ struct BlocksView: View {
                     Text(inlineMarkdown(b.text)).font(settings.font(16)).padding(.leading, 6)
                 case .divider:
                     Divider()
+                case .taskItem(let done):
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: done ? "checkmark.square.fill" : "square")
+                            .foregroundColor(done ? settings.accent : .secondary)
+                        Text(inlineMarkdown(b.text)).font(settings.font(16))
+                            .foregroundColor(done ? .secondary : .primary)
+                    }.padding(.leading, 6)
+                case .details(let title):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(title, systemImage: "chevron.right.circle")
+                            .font(settings.font(16, weight: .semibold))
+                        Text(inlineMarkdown(b.text)).font(settings.font(15)).foregroundColor(.secondary)
+                            .padding(.leading, 14)
+                    }
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.07)).cornerRadius(8)
+                case .callout(let type):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(type).font(settings.font(14, weight: .bold)).foregroundColor(settings.accent)
+                        Text(inlineMarkdown(b.text)).font(settings.font(15))
+                    }
+                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(settings.accent.opacity(0.08)).cornerRadius(8)
+                    .overlay(Rectangle().fill(settings.accent).frame(width: 3), alignment: .leading)
                 }
             }
         }
@@ -201,36 +225,123 @@ struct BlocksView: View {
     }
 }
 
-// MARK: - Markdown -> blocks (editor preview, NodeSeek style)
+// MARK: - Markdown -> blocks (editor preview, NodeSeek-supported syntax only)
+// Verified against NodeSeek's own Markdown compatibility test post
+// (post-255160) and the tabs/details tutorial (post-661603): headings,
+// bold/italic/strikethrough, quote, lists, task lists, table, divider,
+// inline code, fenced code with language, image, LaTeX, callout
+// (> [!NOTE] etc.), ::: details fold, :::: tabs. Highlight (==), sub/sup,
+// spoiler (||), footnote were NOT confirmed on the forum, so the toolbar
+// does not offer them.
 enum MarkdownRender {
     static func blocks(_ md: String) -> [ContentBlock] {
         var out: [ContentBlock] = []
-        var inCode = false; var codeLines: [String] = []
-        for line in md.components(separatedBy: "\n") {
-            if line.hasPrefix("```") {
-                if inCode { out.append(ContentBlock(kind: .code, text: codeLines.joined(separator: "\n"))); codeLines = [] }
-                inCode.toggle(); continue
-            }
-            if inCode { codeLines.append(line); continue }
+        let lines = md.components(separatedBy: "\n")
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]; i += 1
             let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") {
+                var code: [String] = []
+                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    code.append(lines[i]); i += 1
+                }
+                i += 1
+                out.append(ContentBlock(kind: .code, text: code.joined(separator: "\n")))
+                continue
+            }
             if t.isEmpty { continue }
-            if t.hasPrefix("### ") { out.append(ContentBlock(kind: .heading(3), text: String(t.dropFirst(4)))) }
+            if t.hasPrefix(":::"), t.contains("details") {
+                let title = t.replacingOccurrences(of: ":::details", with: "")
+                    .replacingOccurrences(of: "::: details", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                var body: [String] = []
+                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces) != ":::" {
+                    body.append(lines[i]); i += 1
+                }
+                i += 1
+                out.append(ContentBlock(kind: .details(title.isEmpty ? "点击展开" : title),
+                                        text: body.joined(separator: "\n")))
+                continue
+            }
+            if t.hasPrefix("::::") || t.hasPrefix(":::tab-item") || t.hasPrefix("::: tab-item") {
+                if t.contains("tab-item") {
+                    let title = t.replacingOccurrences(of: ":::tab-item", with: "")
+                        .replacingOccurrences(of: "::: tab-item", with: "")
+                        .trimmingCharacters(in: .whitespaces)
+                    var body: [String] = []
+                    while i < lines.count {
+                        let lt = lines[i].trimmingCharacters(in: .whitespaces)
+                        if lt == ":::" || lt == "::::" || lt.contains("tab-item") { break }
+                        body.append(lines[i]); i += 1
+                    }
+                    if i < lines.count, lines[i].trimmingCharacters(in: .whitespaces) == ":::" { i += 1 }
+                    out.append(ContentBlock(kind: .details(title.isEmpty ? "标签" : title),
+                                            text: body.joined(separator: "\n")))
+                }
+                continue
+            }
+            if t == ":::" { continue }
+            if t.hasPrefix("> [!"), let close = t.range(of: "]") {
+                let type = String(t[t.index(t.startIndex, offsetBy: 4)..<close.lowerBound])
+                var body: [String] = []
+                let rest = String(t[close.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "+- "))
+                if !rest.isEmpty { body.append(rest) }
+                while i < lines.count {
+                    let lt = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard lt.hasPrefix(">") else { break }
+                    body.append(String(lt.dropFirst()).trimmingCharacters(in: .whitespaces)); i += 1
+                }
+                out.append(ContentBlock(kind: .callout(type), text: body.joined(separator: "\n")))
+                continue
+            }
+            if t.hasPrefix("$$") {
+                if t.hasSuffix("$$"), t.count > 4 {
+                    out.append(ContentBlock(kind: .code, text: String(t.dropFirst(2).dropLast(2))))
+                } else {
+                    var body: [String] = [String(t.dropFirst(2))]
+                    while i < lines.count, !lines[i].contains("$$") { body.append(lines[i]); i += 1 }
+                    i += 1
+                    out.append(ContentBlock(kind: .code, text: body.joined(separator: "\n")))
+                }
+                continue
+            }
+            if t.hasPrefix("#### ") { out.append(ContentBlock(kind: .heading(4), text: String(t.dropFirst(5)))) }
+            else if t.hasPrefix("### ") { out.append(ContentBlock(kind: .heading(3), text: String(t.dropFirst(4)))) }
             else if t.hasPrefix("## ") { out.append(ContentBlock(kind: .heading(2), text: String(t.dropFirst(3)))) }
             else if t.hasPrefix("# ") { out.append(ContentBlock(kind: .heading(1), text: String(t.dropFirst(2)))) }
-            else if t.hasPrefix("> ") { out.append(ContentBlock(kind: .quote, text: String(t.dropFirst(2)))) }
+            else if t.hasPrefix("- [ ] ") { out.append(ContentBlock(kind: .taskItem(false), text: String(t.dropFirst(6)))) }
+            else if t.hasPrefix("- [x] ") || t.hasPrefix("- [X] ") {
+                out.append(ContentBlock(kind: .taskItem(true), text: String(t.dropFirst(6))))
+            }
+            else if t.hasPrefix("> ") || t == ">" {
+                out.append(ContentBlock(kind: .quote, text: t == ">" ? "" : String(t.dropFirst(2))))
+            }
             else if t == "---" || t == "***" { out.append(ContentBlock(kind: .divider, text: "")) }
             else if t.hasPrefix("- ") || t.hasPrefix("* ") { out.append(ContentBlock(kind: .listItem, text: "• " + String(t.dropFirst(2)))) }
             else if let m = t.range(of: #"^\d+\.\s"#, options: .regularExpression) {
                 out.append(ContentBlock(kind: .listItem, text: t.replacingCharacters(in: m, with: String(t[m].dropLast(1)) + " ")))
             }
-            else if t.hasPrefix("![") , let open = t.range(of: "]("), let close = t.range(of: ")", range: open.upperBound..<t.endIndex) {
-                out.append(ContentBlock(kind: .image, text: "", imageURL: String(t[open.upperBound..<close.lowerBound])))
+            else if let img = imageURL(in: t) {
+                let textOnly = t.replacingOccurrences(of: "!\\[[^\\]]*\\]\\([^)]*\\)",
+                                                      with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                if !textOnly.isEmpty { out.append(ContentBlock(kind: .paragraph, text: textOnly)) }
+                out.append(ContentBlock(kind: .image, text: "", imageURL: img))
             }
             else if t.hasPrefix("|") { out.append(ContentBlock(kind: .table, text: t.replacingOccurrences(of: "|", with: " | "))) }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }
         }
-        if inCode && !codeLines.isEmpty { out.append(ContentBlock(kind: .code, text: codeLines.joined(separator: "\n"))) }
         return out
+    }
+    private static func imageURL(in t: String) -> String? {
+        guard let open = t.range(of: "!["),
+              let mid = t.range(of: "](", range: open.upperBound..<t.endIndex),
+              let close = t.range(of: ")", range: mid.upperBound..<t.endIndex) else { return nil }
+        let url = String(t[mid.upperBound..<close.lowerBound])
+            .trimmingCharacters(in: .whitespaces)
+        return url.isEmpty ? nil : url
     }
 }
 

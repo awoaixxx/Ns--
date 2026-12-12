@@ -296,34 +296,95 @@ struct ActionRepository {
         return "签到成功"
     }
 
-    func uploadImage(data: Data, filename: String) async throws -> String {
-        // 站点本身无图片上传接口，网页走 NodeImage（api.nodeimage.com，需用户自己的 API Key）。
-        // Key 存在 UserDefaults "nodeimage.apiKey" 时按其接口上传（字段名 image）；
-        // 没有 Key 时如实报错，不再猜测不存在的站内接口。
-        guard let apiKey = UserDefaults.standard.string(forKey: "nodeimage.apiKey"),
-              !apiKey.isEmpty else {
-            throw NSErr.msg("图片上传需要 NodeImage API Key（尚未配置）")
+    func uploadImage(data: Data, filename: String,
+                     onProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> String {
+        // NodeSeek 自己的图床 NodeImage（参考 NS Connect 开源实现与官方上传脚本）：
+        // POST https://api.nodeimage.com/api/upload，multipart 字段名 image，
+        // 鉴权头 X-API-Key，成功返回 links.direct。Key 不能用论坛 Cookie 代替：
+        // 需在 nodeimage.com 用 NodeSeek 账号授权后取得（App 内授权页自动读取，
+        // 也可手动填），存 Keychain。没有 Key 时如实报错并引导授权。
+        guard let apiKey = NodeImageKey.load(), !apiKey.isEmpty else {
+            throw NSErr.msg("图片上传需要先授权 NodeImage 图床（设置 → NodeImage 授权）")
         }
+        let (ext, mime) = Self.imageType(data)
+        let name = "image.\(ext)"
         let url = URL(string: "https://api.nodeimage.com/api/upload")!
         var req = URLRequest(url: url); req.httpMethod = "POST"
+        req.timeoutInterval = 60
         let boundary = "----NS\(UUID().uuidString)"
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
         var body = Data()
-        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(filename)\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(name)\"\r\nContent-Type: \(mime)\r\n\r\n".data(using: .utf8)!)
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
-        req.httpBody = body
-        let (respData, resp) = try await URLSession.shared.data(for: req)
+        let (respData, resp) = try await UploadSession.shared.upload(req, body: body, onProgress: onProgress)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         let text = String(decoding: respData, as: UTF8.self)
         if let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] {
+            if let links = obj["links"] as? [String: Any],
+               let u = jsonStr(links, ["direct", "url"]) { return u }
+            if let inner = obj["data"] as? [String: Any] {
+                if let links = inner["links"] as? [String: Any],
+                   let u = jsonStr(links, ["direct", "url"]) { return u }
+                if let u = jsonStr(inner, ["url", "direct"]) { return u }
+            }
             if let u = jsonStr(obj, ["url", "direct", "direct_url", "image_url", "src", "link"]) { return u }
-            if let inner = obj["data"] as? [String: Any], let u = jsonStr(inner, ["url"]) { return u }
-            if let m = jsonStr(obj, ["message", "error", "msg"]) { throw NSErr.msg(m) }
+            if let m = jsonStr(obj, ["message", "error", "msg"]) { throw NSErr.msg("NodeImage：\(m)") }
         }
         throw NSErr.http(status, text)
+    }
+
+    private static func imageType(_ data: Data) -> (String, String) {
+        let b = [UInt8](data.prefix(12))
+        if b.count >= 4, b[0] == 0x89, b[1] == 0x50 { return ("png", "image/png") }
+        if b.count >= 3, b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 { return ("gif", "image/gif") }
+        if b.count >= 12, b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 { return ("webp", "image/webp") }
+        return ("jpg", "image/jpeg")
+    }
+}
+
+/// NodeImage API Key，存 Keychain（旧版 UserDefaults 里的自动迁移过来）。
+enum NodeImageKey {
+    private static let keychainKey = "nodeimage.apiKey"
+    static func load() -> String? {
+        if let d = Keychain.load(key: keychainKey),
+           let s = String(data: d, encoding: .utf8), !s.isEmpty { return s }
+        if let old = UserDefaults.standard.string(forKey: "nodeimage.apiKey"), !old.isEmpty {
+            save(old); UserDefaults.standard.removeObject(forKey: "nodeimage.apiKey")
+            return old
+        }
+        return nil
+    }
+    static func save(_ key: String) {
+        let t = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { clear() } else { Keychain.save(Data(t.utf8), key: keychainKey) }
+    }
+    static func clear() {
+        Keychain.delete(key: keychainKey)
+        UserDefaults.standard.removeObject(forKey: "nodeimage.apiKey")
+    }
+    static var isAuthorized: Bool { !(load() ?? "").isEmpty }
+}
+
+/// 带上传进度回调的 URLSession 封装。
+final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = UploadSession()
+    private var progressHandler: (@Sendable (Double) -> Void)?
+    func upload(_ req: URLRequest, body: Data,
+                onProgress: @escaping @Sendable (Double) -> Void) async throws -> (Data, URLResponse) {
+        progressHandler = onProgress
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await session.upload(for: req, from: body)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        progressHandler?(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
     }
 }
 

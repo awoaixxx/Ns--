@@ -18,7 +18,7 @@ struct PostSummary: Identifiable, Hashable, Codable {
 }
 
 struct ContentBlock: Identifiable, Hashable {
-    enum Kind: Hashable { case paragraph, heading(Int), code, quote, image, table, listItem, divider }
+    enum Kind: Hashable { case paragraph, heading(Int), code, quote, image, table, listItem, divider, taskItem(Bool), details(String), callout(String) }
     var id = UUID()
     var kind: Kind
     var text: String

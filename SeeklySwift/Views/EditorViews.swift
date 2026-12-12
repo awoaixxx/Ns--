@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import WebKit
 
 /// UITextView wrapper exposing selection for the Markdown toolbar.
 struct MarkdownTextView: UIViewRepresentable {
@@ -123,6 +124,23 @@ struct MarkdownToolbar: View {
                 tool("tablecells", "表格") {
                     controller.insert("\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n", binding: $text)
                 }
+                // 以下均为 NodeSeek 论坛实测支持的扩展写法（兼容性测试帖 post-255160、
+                // tabs/details 教程 post-661603）；高亮==/上下标/剧透||/脚注未确认，不提供。
+                tool("checklist", "任务") { controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text) }
+                tool("rectangle.compress.vertical", "折叠") {
+                    controller.insert("\n::: details 点击展开\n折叠内容\n:::\n", binding: $text,
+                                      selectRange: NSRange(location: 13, length: 4))
+                }
+                tool("rectangle.split.2x1", "Tabs") {
+                    controller.insert("\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n::: tab-item 标签2\n内容2\n:::\n::::\n",
+                                      binding: $text, selectRange: NSRange(location: 24, length: 3))
+                }
+                tool("exclamationmark.bubble", "提示") {
+                    controller.insert("\n> [!NOTE]\n> 提示内容\n", binding: $text,
+                                      selectRange: NSRange(location: 13, length: 4))
+                }
+                tool("function", "公式") { controller.wrap("$", "$", placeholder: "a^2+b^2=c^2", binding: $text) }
+                tool("at", "提及") { controller.insert("@", binding: $text) }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
         }
@@ -156,6 +174,9 @@ struct EditorSheet: View {
     @State private var showStickers = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
+    @State private var showNodeImageAuth = false
+    @State private var uploading = false
+    @State private var uploadProgress: Double = 0
     @StateObject private var controller = EditorController()
 
     init(mode: Mode, onDone: @escaping () -> Void) {
@@ -189,9 +210,21 @@ struct EditorSheet: View {
                     }
                     .padding(10).background(Color.secondary.opacity(0.06))
                 }
+                if uploading {
+                    HStack(spacing: 10) {
+                        ProgressView(value: uploadProgress)
+                        Text("上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
+                }
                 MarkdownToolbar(text: $text, controller: controller,
                                 onPreview: { showPreview = true },
-                                onPickImage: { showPhotoPicker = true })
+                                onPickImage: {
+                                    if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                                    else { showNodeImageAuth = true }
+                                })
             }
             .navigationTitle(navTitle).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -222,15 +255,22 @@ struct EditorSheet: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showNodeImageAuth) {
+                NodeImageAuthSheet { showPhotoPicker = true }
+            }
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task {
                     if let data = try? await item.loadTransferable(type: Data.self) {
+                        uploading = true; uploadProgress = 0
                         do {
-                            let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg")
-                            controller.insert("![图片](\(url))", binding: $text)
+                            let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { p in
+                                Task { @MainActor in uploadProgress = p }
+                            }
+                            controller.insert("\n![图片](\(url))\n", binding: $text)
                         } catch { self.error = "图片上传失败：\(error.localizedDescription)" }
+                        uploading = false
                     }
                     photoItem = nil
                 }
@@ -252,6 +292,109 @@ struct EditorSheet: View {
             onDone(); dismiss()
         } catch {
             self.error = "发送失败：\(error.localizedDescription)\n（站点写入可能需要动态签名/CF 验证，内容已保留，可复制后到网页发送）"
+        }
+    }
+}
+
+// MARK: - NodeImage 图床授权（参考 NS Connect 流程）
+// 打开 nodeimage.com（与 NodeSeek 账号互通，WebView 共用登录 Cookie），
+// 自动点授权入口、自动读取页面里的 API Key；读不到可手动填 Key 兜底。
+struct NodeImageAuthSheet: View {
+    var onAuthorized: () -> Void
+    @Environment(\.dismiss) var dismiss
+    @State private var manualKey = ""
+    @State private var showManual = false
+    var body: some View {
+        NavigationStack {
+            NodeImageAuthWebView {
+                onAuthorized(); dismiss()
+            }
+            .navigationTitle("授权 NodeImage").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("填 Key") { showManual = true }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Text("NodeImage 是 NodeSeek 自己的图床，用 NodeSeek 账号授权后自动保存 Key；自动读取失败可点右上角手动填")
+                    .font(.footnote).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
+            }
+            .alert("填入 NodeImage API Key", isPresented: $showManual) {
+                TextField("API Key", text: $manualKey)
+                Button("保存") {
+                    NodeImageKey.save(manualKey)
+                    if NodeImageKey.isAuthorized { onAuthorized(); dismiss() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("在 nodeimage.com 登录后，个人中心 / API 设置里可查看")
+            }
+        }
+    }
+}
+
+struct NodeImageAuthWebView: UIViewRepresentable {
+    var onKey: () -> Void
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.customUserAgent = NSConfig.userAgent
+        context.coordinator.webView = wv
+        context.coordinator.onKey = onKey
+        wv.load(URLRequest(url: URL(string: "https://www.nodeimage.com/")!))
+        context.coordinator.startPolling()
+        return wv
+    }
+    func updateUIView(_ wv: WKWebView, context: Context) {}
+    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) { coordinator.stop() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject {
+        weak var webView: WKWebView?
+        var onKey: (() -> Void)?
+        private var timer: Timer?
+        private var done = false
+        private var clickedAuth = false
+        func startPolling() {
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                guard let self, !self.done, let wv = self.webView else { return }
+                Task { @MainActor in await self.poll(wv) }
+            }
+        }
+        func stop() { timer?.invalidate(); timer = nil }
+        @MainActor private func poll(_ wv: WKWebView) async {
+            guard !done else { return }
+            // 1) 页面里已有 Key 输入框的值 / 已登录时接口返回的 api_key
+            let js = """
+            (async () => {
+              const input = document.getElementById('apiKeyInput');
+              if (input && input.value && input.value.length > 8) return input.value;
+              try {
+                const r = await fetch('https://api.nodeimage.com/api/user/api-key', {credentials: 'include'});
+                if (r.ok) { const j = await r.json(); if (j && j.api_key) return j.api_key; }
+              } catch (e) {}
+              return '';
+            })()
+            """
+            if let key = (try? await wv.evaluateJavaScript(js)) as? String,
+               key.trimmingCharacters(in: .whitespacesAndNewlines).count > 8 {
+                done = true; stop()
+                NodeImageKey.save(key)
+                onKey?()
+                return
+            }
+            // 2) 还没授权：自动点页面里的授权入口（只点一次，之后等用户完成）
+            if !clickedAuth {
+                clickedAuth = true
+                _ = try? await wv.evaluateJavaScript(
+                    "document.getElementById('startAuthBtn')?.click()")
+            }
         }
     }
 }

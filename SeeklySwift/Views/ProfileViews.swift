@@ -156,6 +156,8 @@ struct ProfileView: View {
     @State private var toast: String?
     @State private var showInvite = false
     @State private var newSticker = ""
+    @State private var showNodeImageAuth = false
+    @State private var nodeImageAuthorized = NodeImageKey.isAuthorized
     var body: some View {
         NavigationStack {
             List {
@@ -276,12 +278,33 @@ struct ProfileView: View {
                     }.foregroundColor(.primary)
                 }
                 Section {
+                    HStack {
+                        rowIcon("photo.on.rectangle.angled", .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("NodeImage 图床")
+                            Text(nodeImageAuthorized ? "已授权，发帖/回复可直接传图" : "未授权，传图前需用 NodeSeek 账号授权")
+                                .font(.footnote).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if nodeImageAuthorized {
+                            Button("取消授权", role: .destructive) {
+                                NodeImageKey.clear(); nodeImageAuthorized = false
+                            }.font(.footnote)
+                        } else {
+                            Button("授权") { showNodeImageAuth = true }.font(.footnote)
+                        }
+                    }
+                }
+                Section {
                     Text("Seekly 1.0 · 自己写的 SwiftUI 客户端，非官方应用")
                         .font(.footnote).foregroundColor(.secondary)
                 }
             }
             .navigationTitle(settings.t("我的"))
             .sheet(isPresented: $showLogin) { LoginSheet() }
+            .sheet(isPresented: $showNodeImageAuth) {
+                NodeImageAuthSheet { nodeImageAuthorized = true }
+            }
             .sheet(isPresented: $showInvite) {
                 ShareSheet(items: ["来 NodeSeek 一起玩：\(NSConfig.base)"])
             }
@@ -363,6 +386,8 @@ struct AccountsView: View {
 struct StickerManageView: View {
     @EnvironmentObject var local: LocalStore
     @State private var newSticker = ""
+    @State private var showNodeImageAuth = false
+    @State private var nodeImageAuthorized = NodeImageKey.isAuthorized
     var body: some View {
         List {
             Section("添加（输入 emoji 或文字表情）") {
