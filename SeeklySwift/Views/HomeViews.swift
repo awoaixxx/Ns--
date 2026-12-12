@@ -143,76 +143,46 @@ struct HomeView: View {
         }
     }
 
-    /// 置顶帖横滑卡片区（分页圆点），点卡片进详情。
+    /// 置顶轮播照 sry 视频（Seekly）：不是卡片，就是与列表一致的整行
+    /// （头像/标题+橙色书签/meta/浏览评论数），整行整页横滑，
+    /// 行下方居中小圆点（当前橙色、其余浅灰），下方分割线接列表。
+    /// 自动约 4 秒滑下一个循环，手动左右滑分页跟手，手动后重置计时。
     private var pinnedCarousel: some View {
-        TabView(selection: $pinnedIndex) {
-            ForEach(Array(vm.pinned.enumerated()), id: \.element.id) { idx, post in
-                Button { selected = post; local.recordView(post) } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                                   size: 44, name: post.author)
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 11)).foregroundColor(settings.accent)
-                                Text("置顶").font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(settings.accent)
-                                if !post.category.isEmpty {
-                                    Text(post.category).font(.system(size: 11))
-                                        .foregroundColor(.secondary)
-                                }
-                                if let r = post.requiredLevel, r > 0 {
-                                    Text(r == 255 ? "私密" : "Lv.\(r)")
-                                        .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
-                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(Color.orange.opacity(0.14)).cornerRadius(5)
-                                }
-                            }
-                            Text(post.title)
-                                .font(settings.font(16, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(2).multilineTextAlignment(.leading)
-                            HStack(spacing: 10) {
-                                if !post.author.isEmpty {
-                                    Text(post.author).font(settings.font(12.5))
-                                        .foregroundColor(.secondary).lineLimit(1)
-                                }
-                                if post.views > 0 {
-                                    Label(formatCount(post.views), systemImage: "eye")
-                                        .font(settings.font(12.5)).foregroundColor(.secondary)
-                                }
-                                if post.comments > 0 {
-                                    Label("\(post.comments)", systemImage: "bubble.right")
-                                        .font(settings.font(12.5)).foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                        Spacer(minLength: 0)
+        VStack(spacing: 0) {
+            TabView(selection: $pinnedIndex) {
+                ForEach(Array(vm.pinned.enumerated()), id: \.element.id) { idx, post in
+                    Button { selected = post; local.recordView(post) } label: {
+                        var row = post; row.pinned = true
+                        return PostRow(post: row, titleLines: 2)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .contentShape(Rectangle())
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.07))
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 22)
+                    .buttonStyle(.plain)
+                    .tag(idx)
                 }
-                .buttonStyle(.plain)
-                .tag(idx)
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 88)
+            if vm.pinned.count > 1 {
+                HStack(spacing: 7) {
+                    ForEach(vm.pinned.indices, id: \.self) { i in
+                        Circle()
+                            .fill(i == pinnedIndex ? Color.orange : Color.secondary.opacity(0.3))
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .padding(.vertical, 7)
+            }
+            Divider()
         }
-        .tabViewStyle(.page(indexDisplayMode: .always))
-        .frame(height: 138)
         .onChange(of: vm.pinned.count) { _, _ in pinnedIndex = 0 }
         .onChange(of: pinnedIndex) { _, _ in
-            // 手动左右滑后重置自动计时；自动推进不算手动
             if !pinnedAutoAdvancing { pinnedManualAt = Date() }
             pinnedAutoAdvancing = false
         }
         .onAppear { pinnedVisible = true }
         .onDisappear { pinnedVisible = false }
         .task {
-            // 自动轮换：约 4 秒滑下一个并循环；手动滑后重新计时；
-            // 列表滚离顶部（顶栏已隐藏）/页面不可见/切后台时暂停。
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard pinnedVisible, scenePhase == .active, vm.pinned.count > 1,

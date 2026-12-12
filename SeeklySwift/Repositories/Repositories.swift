@@ -94,9 +94,31 @@ struct PostRepository {
         return d
     }
 
-    /// 详情等级补齐：徽章/配置没给等级时，按 uid 调 getInfo 取 rank
-    /// （与用户主页 Lv 同一字段，对照 NS Connect loadProfile 的 detail.rank）。
-    /// 结果按 uid 缓存，翻页/重复进帖不重复请求；失败保持 nil 不编造。
+    /// 楼层作者等级专用请求，对照 NS Connect NodeSeekAuthorRankClient：
+    /// 裸 GET /api/account/getInfo/{uid}（不带 readme/signature 重参数），
+    /// Referer 为帖子页，取 detail.rank，rank 缺失时按 coin 官网算法兜底。
+    /// 上一版走 user(uid:) 的重请求（?readme=1&signature=1）并发拉十几个，
+    /// 失败又退回抓 /space 主页 HTML，真机整页等级全空；这里轻请求+
+    /// 限并发+重试一次，失败不抓主页。
+    func authorRank(uid: Int, postID: Int) async -> Int? {
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
+            if let obj = try? await HTTPClient.shared.requestJSON(
+                "/api/account/getInfo/\(uid)",
+                extra: ["Referer": "\(NSConfig.base)/post-\(postID)-1"]),
+               let d = obj as? [String: Any], (d["success"] as? Bool) == true,
+               let detail = d["detail"] as? [String: Any],
+               let lv = jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) {
+                return lv
+            }
+        }
+        return nil
+    }
+
+    /// 详情等级补齐：详情 HTML 与 __config__ 里都没有作者等级
+    /// （徽章只有楼主/Dev，poster 只有 uid/name），只能按 uid 调
+    /// getInfo 取 rank（对照 NS Connect NodeSeekAuthorRankClient）。
+    /// 结果按 uid 缓存（内存+磁盘 7 天），翻页/重复进帖不重复请求。
     private func fillMissingLevels(_ d: inout PostDetail) async {
         var missing = Set<Int>()
         if d.level == nil, let u = d.authorUID { missing.insert(u) }
@@ -107,8 +129,9 @@ struct PostRepository {
             }
         }
         guard !missing.isEmpty else { return }
+        let postID = d.id
         let levels = await LevelCache.shared.levels(for: Array(missing)) { uid in
-            (try? await self.user(uid: uid))?.level
+            await self.authorRank(uid: uid, postID: postID)
         }
         guard !levels.isEmpty else { return }
         if d.level == nil, let u = d.authorUID { d.level = levels[u] }
@@ -846,26 +869,53 @@ func isPlaceholderName(_ name: String) -> Bool {
     return false
 }
 
-/// uid → 等级缓存（详情补等级用），进程内有效。
+/// uid → 等级缓存（详情补等级用）：内存 + UserDefaults 磁盘（7 天），
+/// 并发上限 4，避免十几个 getInfo 同时打出被限流整页全空。
 actor LevelCache {
     static let shared = LevelCache()
     private var cache: [Int: Int] = [:]
+    private var loaded = false
+    private let key = "authorLevelCacheV1"
+    private func loadDisk() {
+        guard !loaded else { return }
+        loaded = true
+        guard let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [Double]] else { return }
+        let now = Date().timeIntervalSince1970
+        for (k, v) in raw where v.count == 2 {
+            if now - v[1] < 7 * 86400, let uid = Int(k) { cache[uid] = Int(v[0]) }
+        }
+    }
+    private func saveDisk() {
+        let now = Date().timeIntervalSince1970
+        var raw: [String: [Double]] = [:]
+        for (uid, lv) in cache { raw[String(uid)] = [Double(lv), now] }
+        UserDefaults.standard.set(raw, forKey: key)
+    }
     func levels(for uids: [Int], fetch: @escaping @Sendable (Int) async -> Int?) async -> [Int: Int] {
+        loadDisk()
         var out: [Int: Int] = [:]
         var todo: [Int] = []
         for u in uids {
             if let v = cache[u] { out[u] = v } else { todo.append(u) }
         }
         guard !todo.isEmpty else { return out }
-        let fetched = await withTaskGroup(of: (Int, Int?).self) { group in
-            for u in todo {
-                group.addTask { (u, await fetch(u)) }
+        var fetched: [Int: Int] = [:]
+        var i = 0
+        while i < todo.count {
+            let chunk = Array(todo[i..<min(i + 4, todo.count)])
+            i += chunk.count
+            let part = await withTaskGroup(of: (Int, Int?).self) { group in
+                for u in chunk { group.addTask { (u, await fetch(u)) } }
+                var acc: [Int: Int] = [:]
+                for await (u, v) in group { if let v { acc[u] = v } }
+                return acc
             }
-            var acc: [Int: Int] = [:]
-            for await (u, v) in group { if let v { acc[u] = v } }
-            return acc
+            fetched.merge(part) { a, _ in a }
         }
-        for (u, v) in fetched { cache[u] = v; out[u] = v }
+        if !fetched.isEmpty {
+            for (u, v) in fetched { cache[u] = v; out[u] = v }
+            saveDisk()
+        }
         return out
     }
 }

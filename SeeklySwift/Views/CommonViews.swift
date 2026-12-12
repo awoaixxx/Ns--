@@ -133,6 +133,28 @@ struct AvatarView: View {
     }
 }
 
+/// 点头像/用户名进用户主页。用 Button + navigationDestination 而不是
+/// NavigationLink，这样嵌在列表行/卡片的外层 Button 里也能独立响应，
+/// 不会被外层进详情的点击吞掉。uid 为空时原样显示不可点。
+struct UserProfileTap<Content: View>: View {
+    var uid: Int?
+    var name: String = ""
+    @ViewBuilder var content: () -> Content
+    @State private var go = false
+    var body: some View {
+        if let uid, uid > 0 {
+            Button { go = true } label: { content() }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .navigationDestination(isPresented: $go) {
+                    UserProfileView(uid: uid, name: name)
+                }
+        } else {
+            content()
+        }
+    }
+}
+
 struct RemoteImageView: View {
     var url: String; var maxHeight: CGFloat = 420
     @State private var image: UIImage?
@@ -165,13 +187,16 @@ struct RemoteImageView: View {
 // MARK: - Post row (screenshot style)
 struct PostRow: View {
     var post: PostSummary
+    var titleLines: Int = 1
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                       size: settings.compact ? 36 : 44, name: post.author)
-            VStack(alignment: .leading, spacing: settings.compact ? 2 : 5) {
+        HStack(alignment: .top, spacing: 10) {
+            UserProfileTap(uid: post.authorUID, name: post.author) {
+                AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                           size: settings.compact ? 34 : 40, name: post.author)
+            }
+            VStack(alignment: .leading, spacing: settings.compact ? 1 : 3) {
                 HStack(spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -182,7 +207,7 @@ struct PostRow: View {
                     Text(post.title)
                         .font(settings.font(16.5, weight: .medium))
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
-                        .lineLimit(1)
+                        .lineLimit(titleLines)
                     if post.pinned {
                         Image(systemName: "bookmark.fill").foregroundColor(settings.accent).font(.system(size: 14))
                     }
@@ -195,7 +220,14 @@ struct PostRow: View {
                     }
                 }
                 HStack(spacing: 4) {
-                    Text(metaText).font(settings.font(13)).foregroundColor(.secondary).lineLimit(1)
+                    if !post.author.isEmpty {
+                        UserProfileTap(uid: post.authorUID, name: post.author) {
+                            Text(post.author).font(settings.font(13))
+                                .foregroundColor(.secondary).lineLimit(1)
+                                .padding(.vertical, 2).contentShape(Rectangle())
+                        }
+                    }
+                    Text(metaRest).font(settings.font(13)).foregroundColor(.secondary).lineLimit(1)
                     Spacer(minLength: 4)
                     if post.countsKnown != false {
                         Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
@@ -207,14 +239,15 @@ struct PostRow: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, settings.compact ? 8 : 12)
+        .padding(.vertical, settings.compact ? 5 : 8)
         .contentShape(Rectangle())
         .onAppear {
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
         }
     }
-    private var metaText: String {
-        [post.author, post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+    private var metaRest: String {
+        let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+        return post.author.isEmpty ? rest : "· \(rest)"
     }
 }
 

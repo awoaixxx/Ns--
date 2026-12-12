@@ -104,3 +104,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## 1.0.8 参考记录
+
+- 详情作者等级：对照 NS Connect `NodeSeekAuthorRankClient`——裸 GET
+  `/api/account/getInfo/{uid}`、Referer 为帖子页、取 `detail.rank`。
+  详情 HTML 与 __config__ 的 poster 均无等级字段，只能逐 uid 取。
+- 置顶轮播样式照用户提供的 Seekly 录屏（整行样式+行下圆点），
+  列表紧凑度、点头像/用户名进主页、用户名深黑为用户要求。

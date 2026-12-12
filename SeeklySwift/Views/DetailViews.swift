@@ -155,12 +155,20 @@ struct PostDetailView: View {
                 }
             }
             HStack(spacing: 10) {
-                AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
-                           size: 42, name: d.author)
+                UserProfileTap(uid: d.authorUID ?? summary.authorUID,
+                               name: d.author.isEmpty ? summary.author : d.author) {
+                    AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
+                               size: 42, name: d.author)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(d.author.isEmpty ? summary.author : d.author)
-                            .font(settings.font(15, weight: .semibold))
+                        UserProfileTap(uid: d.authorUID ?? summary.authorUID,
+                                       name: d.author.isEmpty ? summary.author : d.author) {
+                            Text(d.author.isEmpty ? summary.author : d.author)
+                                .font(settings.font(15, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .padding(.vertical, 2).contentShape(Rectangle())
+                        }
                         Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(settings.accent.opacity(0.15)).cornerRadius(5)
@@ -173,11 +181,6 @@ struct PostDetailView: View {
                     Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
                 Spacer()
-                if let uid = d.authorUID ?? summary.authorUID {
-                    NavigationLink { UserProfileView(uid: uid, name: d.author) } label: {
-                        Text("主页").font(.system(size: 13)).foregroundColor(settings.accent)
-                    }
-                }
             }
             if let translated {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
@@ -328,10 +331,17 @@ struct CommentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL, size: 40, name: comment.author)
+                UserProfileTap(uid: comment.authorUID, name: comment.author) {
+                    AvatarView(uid: comment.authorUID, pageURL: comment.avatarURL, size: 40, name: comment.author)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(comment.author).font(settings.font(15, weight: .semibold))
+                        UserProfileTap(uid: comment.authorUID, name: comment.author) {
+                            Text(comment.author)
+                                .font(settings.font(15, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .padding(.vertical, 2).contentShape(Rectangle())
+                        }
                         if comment.isOP {
                             Text("楼主").font(.system(size: 11)).foregroundColor(settings.accent)
                                 .padding(.horizontal, 6).padding(.vertical, 2)

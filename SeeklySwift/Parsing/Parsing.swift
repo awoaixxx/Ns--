@@ -336,16 +336,31 @@ enum HTMLParse {
                 ?? firstInt(in: firstText(el, [".floor-link"])) ?? fallbackFloor
             let authorEl = sel(el, ".author-name").first
             var author = text(authorEl)
+            // uid 多路提取（任一命中即可，等级补齐和点头像进主页都靠它）：
+            // 作者名链接 → 头像链接 → 作者区任意 /space/ 链接 →
+            // 头像图 /avatar/{uid}.png → 配置 poster.uid/profile。
+            // 上一版只认前两路，真机整页等级全空，说明某一路在
+            // WebView 提取的 DOM 里对不上，必须兜底到底。
             var auid = authorEl.flatMap { uid(from: (try? $0.attr("href")) ?? "") }
             if auid == nil, let a = sel(el, ".avatar-wrapper a[href*=/space/]").first {
                 auid = uid(from: (try? a.attr("href")) ?? "")
+            }
+            if auid == nil {
+                for a in sel(el, ".nsk-content-meta-info a[href*=/space/], .author-info a[href*=/space/]") {
+                    if let u = uid(from: (try? a.attr("href")) ?? "") { auid = u; break }
+                }
+            }
+            if auid == nil, let src = avatarSrc(in: el), let r = src.range(of: "/avatar/") {
+                auid = Int(src[r.upperBound...].prefix { $0.isNumber })
             }
             if author.isEmpty {
                 author = cfgStr(cfg?["poster"] as? [String: Any],
                                 ["name", "member_name", "memberName", "username"]) ?? ""
             }
             if auid == nil {
-                auid = cfgInt(cfg?["poster"] as? [String: Any], ["uid", "member_id", "memberID", "id"])
+                let poster = cfg?["poster"] as? [String: Any]
+                auid = cfgInt(poster, ["uid", "member_id", "memberID", "id"])
+                    ?? cfgStr(poster, ["profile"]).flatMap { uid(from: $0) }
             }
             // 等级：.author-info 的 .nsk-badge/.role-tag 徽章优先；
             // 兜底 __config__ poster 的 rank/level，再兜底按 poster.coin 官网算法算。

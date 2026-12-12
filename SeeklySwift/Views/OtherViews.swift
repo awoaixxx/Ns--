@@ -150,10 +150,17 @@ struct MessagesView: View {
                             ForEach(threads) { t in
                                 NavigationLink { ChatView(thread: t) } label: {
                                     HStack(spacing: 12) {
-                                        AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: sanitizedDisplayName(t.name, uid: t.uid))
+                                        UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid)) {
+                                            AvatarView(uid: t.uid, pageURL: t.avatarURL, size: 46, name: sanitizedDisplayName(t.name, uid: t.uid))
+                                        }
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack {
-                                                Text(sanitizedDisplayName(t.name, uid: t.uid)).font(settings.font(15, weight: .semibold))
+                                                UserProfileTap(uid: t.uid, name: sanitizedDisplayName(t.name, uid: t.uid)) {
+                                                    Text(sanitizedDisplayName(t.name, uid: t.uid))
+                                                        .font(settings.font(15, weight: .semibold))
+                                                        .foregroundColor(.primary)
+                                                        .padding(.vertical, 2).contentShape(Rectangle())
+                                                }
                                                 Spacer()
                                                 Text(t.timeText).font(.footnote).foregroundColor(.secondary)
                                             }
