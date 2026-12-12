@@ -196,15 +196,25 @@ enum HTMLParse {
     /// window.__config__ JSON）。对照 NS Connect configRoots：两处都读，
     /// 不能只认先命中的一份——temp-script 里 user 可能只有 member_id，
     /// member_name/rank/coin 在 captured-config 里，反之亦然。
+    /// script 内容在 SwiftSoup 里是 DataNode，el.text() 恒返回 ""，
+    /// 必须 el.data() 才能读到 temp-script/captured-config 的 JSON
+    /// （1.1.22 根因：计数全 0、rotateTopics 全丢、横幅消失）。
+    private static func scriptBody(_ el: Element?) -> String {
+        guard let el else { return "" }
+        let raw = el.data().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        return text(el)
+    }
+
     static func configRoots(_ doc: Document) -> [[String: Any]] {
         var roots: [[String: Any]] = []
-        let payload = text(sel(doc, "script#temp-script").first)
+        let payload = scriptBody(sel(doc, "script#temp-script").first)
         if !payload.isEmpty,
            let data = Data(base64Encoded: payload, options: [.ignoreUnknownCharacters]),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             roots.append(root)
         }
-        let payload2 = text(sel(doc, "script#nodeseek-captured-config").first)
+        let payload2 = scriptBody(sel(doc, "script#nodeseek-captured-config").first)
         if !payload2.isEmpty,
            let data = payload2.data(using: .utf8),
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -1016,19 +1026,41 @@ enum HTMLParse {
             } else if let str = item as? String, let n = Int(str) {
                 post = ["post_id": n]
             } else { continue }
+            // 站点真实形态：postId/titleText/op{uid,name,avatar,profile}/
+            // views 字符串/comments/categoryWord/lastCommentDateRel/rank/
+            // pined/locked/blocked（1.1.22 按真实 JSON 对齐字段映射）。
+            if cfgBool(post, ["blocked"]) == true { continue }
             guard let pid = cfgInt(post, ["post_id", "postId", "id", "topic_id", "topicId"]),
                   pid > 0, !seen.contains(pid) else { continue }
             seen.insert(pid)
-            let uid = cfgInt(post, ["author_id", "authorId", "member_id", "uid", "poster_id"])
+            let op = post["op"] as? [String: Any]
+            let uid = cfgInt(op, ["uid", "member_id", "memberId", "id"])
+                ?? cfgInt(post, ["author_id", "authorId", "member_id", "uid", "poster_id"])
+            let title = cfgStr(post, ["titleText", "title", "post_title", "subject"]) ?? ""
+            let author = cfgStr(op, ["name", "member_name", "memberName", "username"])
+                ?? cfgStr(post, ["author", "author_name", "member_name", "username", "poster"]) ?? ""
+            let avatar = cfgStr(op, ["avatar"])
+                ?? cfgStr(post, ["avatar", "author_avatar"])
+                ?? uid.map { "/avatar/\($0).png" }
+            let rawTime = cfgStr(post, ["lastCommentDateRel", "last_comment_date_rel", "time"]) ?? ""
+            let category = cfgStr(post, ["categoryWord", "category_word", "category_name", "category", "node"]) ?? ""
+            let rank = cfgInt(post, ["rank"])
+            let requiredLevel = (rank ?? 0) > 0 ? rank : nil
+            let locked = cfgBool(post, ["locked"]) ?? false
             out.append(PostSummary(
-                id: pid, title: cfgStr(post, ["title", "post_title", "subject"]) ?? "",
-                author: cfgStr(post, ["author", "author_name", "member_name", "username", "poster"]) ?? "",
+                id: pid,
+                title: title,
+                author: author,
                 authorUID: uid,
-                avatarURL: cfgStr(post, ["avatar", "author_avatar"]) ?? uid.map { "/avatar/\($0).png" },
-                level: nil, timeText: "", category: cfgStr(post, ["category", "category_name", "node"]) ?? "",
+                avatarURL: avatar,
+                level: nil,
+                timeText: rawTime.isEmpty ? "" : englishRelative(rawTime),
+                category: category,
                 views: cfgInt(post, ["views", "view_count", "nView"]) ?? 0,
                 comments: cfgInt(post, ["comments", "comment_count", "nComment", "reply_count"]) ?? 0,
-                pinned: true, requiredLevel: cfgInt(post, ["rank"])))
+                locked: locked,
+                pinned: true,
+                requiredLevel: requiredLevel))
         }
         return out
     }

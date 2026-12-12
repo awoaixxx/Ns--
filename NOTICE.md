@@ -505,3 +505,27 @@ SOFTWARE.
 - 沙箱验证不了真机渲染；尺寸解析用构造 SVG 片段
   自测（width/height、仅 viewBox 带 xmlns、单边+viewBox、
   无尺寸、stroke-width 干扰），以真机为准。
+
+## 1.1.22 记录
+
+- 按 sry 2026-12-12 发的修复说明
+  （Nodeseek_Swiftui-84c5b9f0.md，基于当前主干、无第三方
+  来源/许可证标注）修帖子点赞/鸡腿/点踩计数全为 0 与
+  首页置顶横幅消失。根因一：configRoots 对 script 标签
+  用 el.text()，SwiftSoup script 内容是 DataNode，.text()
+  恒空，temp-script/captured-config 的 base64/JSON 永远
+  读不到；新增 scriptBody 优先 el.data()、空时退回 text，
+  两处配置读取都改走它。根因二：parseRotateTopics 字段
+  映射与站点真实 JSON 不一致，补 titleText、嵌套
+  op{uid,name,avatar}、categoryWord、lastCommentDateRel、
+  locked，跳过 blocked，rank 0 归一为 nil。
+- 同类排查：全仓对 script 标签取内容的只有 configRoots
+  两处（temp-script 与 nodeseek-captured-config），已一并
+  改 .data()；登录账号、用户资料、等级、收藏数、详情
+  计数/状态、rotateTopics、@按名解析 uid 等 config
+  消费路径全部经 configRoots/configRoot，无其他
+  script .text() 读取点。Networking/ProfileViews 里是
+  JS 注入 captured-config 脚本，非读取。DOM 兜底保留。
+- 沙箱被 Cloudflare 挡，真实页面未在沙箱验证；用构造的
+  temp-script base64 JSON 片段自测解码与
+  rotateTopics/计数/状态字段，以真机为准。
