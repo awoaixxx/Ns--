@@ -190,13 +190,15 @@ struct PostRow: View {
     var titleLines: Int = 3
     /// 分块式：每条帖子一个圆角小框（浅灰底+灰色框线），页面白底。
     var card: Bool = false
+    /// 主页主题帖等紧凑场景：框内上下留白和框间隙再收一档。
+    var dense: Bool = false
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             UserProfileTap(uid: post.authorUID, name: post.author) {
                 AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                           size: settings.compact ? 38 : 44, name: post.author)
+                           size: (settings.compact || dense) ? 38 : 44, name: post.author)
             }
             VStack(alignment: .leading, spacing: settings.compact ? 2 : 4) {
                 HStack(spacing: 6) {
@@ -241,7 +243,7 @@ struct PostRow: View {
             }
         }
         .padding(.horizontal, card ? 14 : 16)
-        .padding(.vertical, settings.compact ? 7 : 10)
+        .padding(.vertical, dense ? 8 : (settings.compact ? 7 : 10))
         .background(card ? Color.secondary.opacity(0.06) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: card ? 16 : 0))
         .overlay {
@@ -251,7 +253,7 @@ struct PostRow: View {
             }
         }
         .padding(.horizontal, card ? 12 : 0)
-        .padding(.vertical, card ? 5 : 0)
+        .padding(.vertical, card ? (dense ? 4 : 5) : 0)
         .contentShape(Rectangle())
         .onAppear {
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
@@ -308,6 +310,8 @@ struct BlocksView: View {
     /// 不能在每条评论的 BlocksView 里各自注册 navigationDestination
     /// （LazyVStack 里多份注册会互相冲突、点不动）。
     var onMention: ((Int, String) -> Void)? = nil
+    /// 站内帖子链接（/post-{id}）点击回调；为空时走系统打开绝对链接。
+    var onPost: ((Int) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -315,6 +319,7 @@ struct BlocksView: View {
                 switch b.kind {
                 case .paragraph:
                     if let link = b.linkURL, !link.contains("/space/"),
+                       !link.contains("/post-"),
                        let u = URL(string: link.hasPrefix("http") ? link : NSConfig.base + link) {
                         Link(b.text, destination: u).font(settings.font(16)).foregroundColor(.orange)
                     } else {
@@ -373,36 +378,121 @@ struct BlocksView: View {
             }
         }
         .environment(\.openURL, OpenURLAction { url in
-            // @提及自定义链接：seekly://user/{uid} 直接进主页；
-            // seekly://mention/{name} 先按用户名解析 uid，解析不到不乱跳。
-            guard url.scheme == "seekly" else { return .systemAction(url) }
-            let name = url.pathComponents.dropFirst().first
-                .map { $0.removingPercentEncoding ?? $0 } ?? ""
-            if url.host == "user", let uid = Int(name), uid > 0 {
-                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first { $0.name == "name" }?.value ?? ""
-                onMention?(uid, q)
-            } else if url.host == "mention", !name.isEmpty {
-                Task {
-                    if let uid = await PostRepository().resolveUID(name: name) {
-                        onMention?(uid, name)
-                    }
-                }
+            // 站内链接统一拦截（1.1.1 换机制）：@提及 seekly://user/{uid}、
+            // seekly://mention/{name}，以及正文/签名里原生的 /space/{uid}、
+            // /space/{name}、/post-{id}（相对或绝对）都走 app 内导航。
+            // 上一版只认 seekly://，原生站内链接落到 .systemAction 打开
+            // 相对 URL 静默失败，@变色但点不进。外链才交系统浏览器。
+            if let handled = RichLink.handle(url, onMention: onMention, onPost: onPost) {
+                return handled
             }
-            return .handled
+            if url.scheme == nil || url.scheme == "seekly" {
+                // 相对站内路径兜底：补全域名交系统，不静默吞掉
+                if let u = URL(string: NSConfig.base + url.path) {
+                    return .systemAction(u)
+                }
+                return .handled
+            }
+            return .systemAction(url)
         })
-    }
-    private func inlineMarkdown(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s)) ?? AttributedString(s)
     }
     /// 正文富文本：Markdown 渲染后把 @用户名 标橙色并挂主页链接。
     /// uid 优先用解析层从 HTML @链接（/space/{uid}）提取的映射；
     /// 纯文本 @ 走 seekly://mention/{name} 点击时按名解析。
     /// 邮箱（@ 前是字母数字/./%）、行内代码、已有链接里的 @ 不误伤。
     private func richText(_ b: ContentBlock) -> AttributedString {
-        var attr = inlineMarkdown(b.text)
+        RichTextStyle.attributed(b.text, mentions: b.mentions)
+    }
+}
+
+// MARK: - 站内链接拦截 + 富文本（@提及/签名/介绍共用）
+//
+// 1.1.1 换机制：上一版 @ 只挂 seekly:// 自定义链接并靠详情根
+// navigationDestination(item:) 推送，真机点不动。问题叠了两层：
+// 正文/签名里的原生站内链接（/space/{uid}、/post-{id}）没被拦截、
+// 落到系统打开相对 URL 静默失败；且详情栈里每行头像/用户名各自注册
+// navigationDestination(isPresented:)，与 item 目的地同栈冲突不可靠。
+// 现在：所有站内链接形态统一在 openURL 拦截进回调，目的地由根视图
+// fullScreenCover 呈现（独立 NavigationStack），不再与行内注册打架。
+enum RichLink {
+    /// 返回非 nil 表示已处理；nil 表示外链，交系统浏览器。
+    @MainActor
+    static func handle(_ url: URL,
+                       onMention: ((Int, String) -> Void)?,
+                       onPost: ((Int) -> Void)?) -> OpenURLAction.Result? {
+        let path = url.path
+        if url.scheme == "seekly" {
+            let seg = url.pathComponents.dropFirst().first
+                .map { $0.removingPercentEncoding ?? $0 } ?? ""
+            if url.host == "user", let uid = Int(seg), uid > 0 {
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "name" }?.value ?? ""
+                onMention?(uid, q)
+            } else if url.host == "mention", !seg.isEmpty {
+                Task {
+                    if let uid = await PostRepository().resolveUID(name: seg) {
+                        onMention?(uid, seg)
+                    }
+                }
+            } else if url.host == "post", let pid = Int(seg), pid > 0 {
+                onPost?(pid)
+            }
+            return .handled
+        }
+        let host = url.host ?? ""
+        let internalHost = host.isEmpty || host.hasSuffix("nodeseek.com")
+        guard internalHost else { return nil }
+        if let uid = HTMLParse.uid(from: path), uid > 0 {
+            onMention?(uid, "")
+            return .handled
+        }
+        if path.hasPrefix("/space/") {
+            let name = String(path.dropFirst(7))
+                .removingPercentEncoding ?? String(path.dropFirst(7))
+            if !name.isEmpty, Int(name) == nil {
+                Task {
+                    if let uid = await PostRepository().resolveUID(name: name) {
+                        onMention?(uid, name)
+                    }
+                }
+                return .handled
+            }
+        }
+        if let pid = HTMLParse.postID(from: path), pid > 0, onPost != nil {
+            onPost?(pid)
+            return .handled
+        }
+        return nil
+    }
+}
+
+enum RichTextStyle {
+    /// Markdown 渲染 + @标橙挂主页链接 + 已有站内链接改写为 seekly://
+    /// + 裸 URL 自动成链。邮箱/行内代码/外链里的 @ 不误伤。
+    static func attributed(_ text: String, mentions: [Mention] = []) -> AttributedString {
+        var attr = (try? AttributedString(markdown: text)) ?? AttributedString(text)
+        // 1) 已有链接：站内 /space、/post 改写 seekly:// 并标橙；外链标橙
+        for run in Array(attr.runs) {
+            guard let link = run.link else { continue }
+            let range = run.range
+            attr[range].foregroundColor = .orange
+            let path = link.path
+            if let uid = HTMLParse.uid(from: path), uid > 0 {
+                attr[range].link = seeklyURL(host: "user", seg: "\(uid)",
+                                             name: String(attr[range].characters)
+                                                .replacingOccurrences(of: "@", with: ""))
+            } else if path.hasPrefix("/space/") {
+                let name = String(path.dropFirst(7)).removingPercentEncoding
+                    ?? String(path.dropFirst(7))
+                if !name.isEmpty {
+                    attr[range].link = seeklyURL(host: "mention", seg: name, name: nil)
+                }
+            } else if let pid = HTMLParse.postID(from: path), pid > 0,
+                      (link.host ?? "").isEmpty || (link.host ?? "").hasSuffix("nodeseek.com") {
+                attr[range].link = seeklyURL(host: "post", seg: "\(pid)", name: nil)
+            }
+        }
         let plain = String(attr.characters)
-        guard plain.contains("@") else { return attr }
         // 受保护区间：已有链接 / 行内代码
         var protected: [Range<Int>] = []
         for run in attr.runs {
@@ -413,7 +503,31 @@ struct BlocksView: View {
                 protected.append(lo..<hi)
             }
         }
-        let byName = Dictionary(b.mentions.map { ($0.name.lowercased(), $0.uid) },
+        func charRange(_ lo: Int, _ hi: Int) -> Range<AttributedString.Index> {
+            attr.index(attr.startIndex, offsetByCharacters: lo)
+                ..< attr.index(attr.startIndex, offsetByCharacters: hi)
+        }
+        // 2) 裸 URL 自动成链（签名里常见纯文本链接）
+        if let re = try? NSRegularExpression(
+            pattern: #"https?://[^\s<>\]\)"']+"#) {
+            let ns = plain as NSString
+            for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
+                var s = ns.substring(with: m.range)
+                while let last = s.last, ".,;:!?。，；：！？".contains(last) { s = String(s.dropLast()) }
+                guard let u = URL(string: s) else { continue }
+                let lo = plain.distance(from: plain.startIndex,
+                                        to: Range(m.range, in: plain)?.lowerBound ?? plain.startIndex)
+                let hi = lo + s.count
+                if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
+                let r = charRange(lo, hi)
+                attr[r].foregroundColor = .orange
+                attr[r].link = u
+                protected.append(lo..<hi)
+            }
+        }
+        // 3) 纯文本 @用户名 标橙挂链接（uid 优先解析层映射，否则按名解析）
+        guard plain.contains("@") else { return attr }
+        let byName = Dictionary(mentions.map { ($0.name.lowercased(), $0.uid) },
                                 uniquingKeysWith: { a, _ in a })
         let pattern = #"(?<![A-Za-z0-9._%+\-/@])@([A-Za-z0-9_\-\u4e00-\u9fff]{1,30})"#
         guard let re = try? NSRegularExpression(pattern: pattern) else { return attr }
@@ -426,22 +540,52 @@ struct BlocksView: View {
                                     to: Range(m.range, in: plain)?.lowerBound ?? plain.startIndex)
             let hi = lo + 1 + name.count
             if protected.contains(where: { $0.overlaps(lo..<hi) }) { continue }
-            let start = attr.index(attr.startIndex, offsetByCharacters: lo)
-            let end = attr.index(attr.startIndex, offsetByCharacters: hi)
-            attr[start..<end].foregroundColor = .orange
+            let r = charRange(lo, hi)
+            attr[r].foregroundColor = .orange
             if let uid = byName[name.lowercased()] ?? nil {
-                var comps = URLComponents()
-                comps.scheme = "seekly"; comps.host = "user"; comps.path = "/\(uid)"
-                comps.queryItems = [URLQueryItem(name: "name", value: name)]
-                attr[start..<end].link = comps.url
+                attr[r].link = seeklyURL(host: "user", seg: "\(uid)", name: name)
             } else {
-                var comps = URLComponents()
-                comps.scheme = "seekly"; comps.host = "mention"
-                comps.path = "/" + name
-                attr[start..<end].link = comps.url
+                attr[r].link = seeklyURL(host: "mention", seg: name, name: nil)
             }
         }
         return attr
+    }
+    private static func seeklyURL(host: String, seg: String, name: String?) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "seekly"; comps.host = host
+        comps.path = "/" + seg
+        if let name, !name.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "name", value: name)]
+        }
+        return comps.url
+    }
+}
+
+/// 签名/介绍/Readme 富文本：链接可点（站内进主页/帖子，外链浏览器），
+/// @标橙可点。回调为空时站内链接补全域名交系统，不静默吞。
+struct RichTextView: View {
+    var text: String
+    var fontSize: CGFloat = 14
+    var color: Color = .primary
+    var onMention: ((Int, String) -> Void)? = nil
+    var onPost: ((Int) -> Void)? = nil
+    @EnvironmentObject var settings: AppSettings
+    var body: some View {
+        Text(RichTextStyle.attributed(text))
+            .font(settings.font(fontSize))
+            .foregroundColor(color)
+            .environment(\.openURL, OpenURLAction { url in
+                if let handled = RichLink.handle(url, onMention: onMention, onPost: onPost) {
+                    return handled
+                }
+                if url.scheme == nil {
+                    if let u = URL(string: NSConfig.base + url.path) {
+                        return .systemAction(u)
+                    }
+                    return .handled
+                }
+                return .systemAction(url)
+            })
     }
 }
 

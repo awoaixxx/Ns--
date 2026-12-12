@@ -54,6 +54,41 @@ enum HTMLParse {
     private static func text(_ el: Element?) -> String {
         ((try? el?.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// 内联文本保留链接：<a href> 转 Markdown [文字](href)，其余取纯文本。
+    /// 旧实现只取 text()，正文/签名里的链接 href 全被丢掉，渲染层无从点开
+    /// （签名链接点不开的根因）。@链接同样保留为 [/space/{uid}] 形态，
+    /// 渲染层统一拦截站内链接进主页/帖子。
+    static func inlineText(_ el: Element?) -> String {
+        guard let el else { return "" }
+        func walk(_ node: Node) -> String {
+            if let t = node as? TextNode { return t.getWholeText() }
+            guard let e = node as? Element else { return "" }
+            let tag = e.tagName().lowercased()
+            if tag == "br" { return "\n" }
+            if tag == "img" || tag == "script" || tag == "style" { return "" }
+            let inner = e.getChildNodes().map(walk).joined()
+            if tag == "a" {
+                let href = ((try? e.attr("href")) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !href.isEmpty, !label.isEmpty,
+                   !href.hasPrefix("javascript:"), href != "#" {
+                    let safe = href.replacingOccurrences(of: " ", with: "%20")
+                        .replacingOccurrences(of: ")", with: "%29")
+                    return "[\(label)](\(safe))"
+                }
+                return inner
+            }
+            if tag == "code" {
+                let t = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? "" : "`\(t)`"
+            }
+            return inner
+        }
+        let raw = el.getChildNodes().map(walk).joined()
+        return raw.replacingOccurrences(of: "[ \t]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private static func sel(_ el: Element, _ css: String) -> [Element] {
         (try? el.select(css))?.array() ?? []
     }
@@ -272,19 +307,19 @@ enum HTMLParse {
                     let imgs = sel(child, "img")
                     let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if child.children().isEmpty() || (own.count > 0 && imgs.isEmpty) {
-                        let full = text(child)
+                        let full = inlineText(child)
                         if !full.isEmpty { add(.paragraph, full, from: child) }
                     } else { walk(child) }
                 case "h1", "h2", "h3", "h4", "h5", "h6":
-                    add(.heading(Int(tag.dropFirst()) ?? 2), text(child), from: child)
+                    add(.heading(Int(tag.dropFirst()) ?? 2), inlineText(child), from: child)
                 case "pre":
                     add(.code, (try? child.text()) ?? "")
                 case "blockquote":
-                    add(.quote, text(child), from: child)
+                    add(.quote, inlineText(child), from: child)
                 case "img":
                     if let s = imgSrc(child) { add(.image, "", imageURL: s) }
                 case "ul", "ol":
-                    for li in child.children() { add(.listItem, "• " + text(li), from: li) }
+                    for li in child.children() { add(.listItem, "• " + inlineText(li), from: li) }
                 case "table":
                     let rows = sel(child, "tr").map { tr in
                         tr.children().map { text($0) }.joined(separator: " | ")
@@ -297,18 +332,18 @@ enum HTMLParse {
                     if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
                 default:
                     let own = ((try? child.ownText()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !own.isEmpty { add(.paragraph, own, from: child) }
+                    if !own.isEmpty { add(.paragraph, inlineText(child), from: child) }
                     else if !child.children().isEmpty() { walk(child) }
                 }
             }
             if node.children().isEmpty() {
-                let t = text(node)
+                let t = inlineText(node)
                 if !t.isEmpty { add(.paragraph, t, from: node) }
             }
         }
         walk(el)
         if out.isEmpty {
-            let t = text(el)
+            let t = inlineText(el)
             if !t.isEmpty { add(.paragraph, t, from: el) }
         }
         let existing = Set(out.compactMap { $0.imageURL })
@@ -417,7 +452,7 @@ enum HTMLParse {
             if time.isEmpty { time = (try? timeEl?.attr("title")) ?? "" }
             var sig: String?
             for child in el.children() where ((try? child.className()) ?? "").split(separator: " ").contains("signature") {
-                sig = text(child); break
+                sig = inlineText(child); break
             }
             if sig?.isEmpty == true { sig = nil }
             let contentEl = sel(el, "article.post-content, div.post-content").first ?? el
@@ -708,7 +743,7 @@ enum HTMLParse {
         let textAll = text(doc.body())
         var sig: String?
         if let s = sel(doc, ".signature, [class*=signature]").first {
-            sig = text(s); if sig?.isEmpty == true { sig = nil }
+            sig = inlineText(s); if sig?.isEmpty == true { sig = nil }
         }
         var bio: String?
         for css in [".bio", "[class*=bio]", ".readme", "[class*=readme]"] {

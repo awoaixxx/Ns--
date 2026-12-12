@@ -136,8 +136,10 @@ struct PostRepository {
                 extra: ["Referer": "\(NSConfig.base)/post-\(postID)-1"]),
                let d = obj as? [String: Any], (d["success"] as? Bool) == true,
                let detail = d["detail"] as? [String: Any] {
+                guard let lv = jsonInt(detail, ["rank"])
+                    ?? levelFromCoin(jsonInt(detail, ["coin"])) else { continue }
                 return AuthorMeta(
-                    level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) ?? 0,
+                    level: lv,
                     joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
                     roles: roleNames(from: detail))
             }
@@ -284,9 +286,18 @@ struct PostRepository {
                 guard let pid = jsonInt(d, ["post_id"]), let title = jsonStr(d, ["title"]) else { return nil }
                 // list-discussions 只回 rank/title/post_id（对照 NS Connect
                 // DiscussionItem），没有浏览/评论数字段，隐藏计数不显示假 0
+                // 时间/板块字段接口若回就填（不同版本字段名不一，多路取），
+                // 没有则留空，行视图用作者名做 meta，不编造。
+                let rawTime = jsonStr(d, ["created_at", "createdAt", "post_time",
+                                          "postTime", "time", "date"]) ?? ""
                 return PostSummary(id: pid, title: title, author: "", authorUID: uid,
-                                   avatarURL: "/avatar/\(uid).png", level: nil, timeText: "",
-                                   category: "", views: 0, comments: 0,
+                                   avatarURL: "/avatar/\(uid).png", level: nil,
+                                   timeText: rawTime.isEmpty ? "" : englishRelative(rawTime),
+                                   category: jsonStr(d, ["category", "category_name",
+                                                         "categoryName", "node"]) ?? "",
+                                   views: jsonInt(d, ["views", "view_count", "nView"]) ?? 0,
+                                   comments: jsonInt(d, ["comments", "comment_count",
+                                                         "nComment", "reply_count"]) ?? 0,
                                    requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         }
@@ -305,43 +316,75 @@ struct PostRepository {
         return uid
     }
 
-    func user(uid: Int) async throws -> NSUser {
-        // 用户主页走 /api/account/getInfo/{uid}?readme=1&signature=1，失败再退回抓 /space/{uid}
-        // detail 字段（对照 NS Connect NodeSeekUserContentClient.loadProfile）：
-        // member_id/member_name/rank/coin/stardust/nPost/nComment/follows/fans/
-        // bio/readme/created_at/followed/roles，签名 Markdown 原文在 signature_markdown
-        // （对照 NS Connect NodeSeekProfileEditClient 的 CodingKeys，驼峰名对不上会回填为空）。
-        if let obj = try? await HTTPClient.shared.requestJSON(
-            "/api/account/getInfo/\(uid)?readme=1&signature=1",
-            extra: ["Referer": "\(NSConfig.base)/space/\(uid)"]),
-           let d = obj as? [String: Any], (d["success"] as? Bool) == true,
-           let detail = d["detail"] as? [String: Any] {
-            let realUID = jsonInt(detail, ["member_id", "memberId", "uid", "id"]) ?? uid
-            var resolvedName = jsonStr(detail, ["member_name", "memberName", "username", "name"]) ?? ""
-            if isPlaceholderName(resolvedName),
-               let html = try? await HTTPClient.shared.getHTML("/space/\(realUID)") {
-                let parsed = await Task.detached { HTMLParse.parseUserPage(html, uid: realUID) }.value
-                if !isPlaceholderName(parsed.name) { resolvedName = parsed.name }
-            }
-            return NSUser(uid: realUID,
-                          name: sanitizedDisplayName(resolvedName, uid: realUID),
-                          avatarURL: "/avatar/\(realUID).png",
-                          level: jsonInt(detail, ["rank"]) ?? levelFromCoin(jsonInt(detail, ["coin"])) ?? 0,
-                          signature: jsonStr(detail, ["signature_markdown", "signatureMarkdown", "signature"]),
-                          following: (detail["followed"] as? Bool) ?? false,
-                          coin: jsonInt(detail, ["coin"]),
-                          stardust: jsonInt(detail, ["stardust"]),
-                          postCount: jsonInt(detail, ["nPost"]),
-                          commentCount: jsonInt(detail, ["nComment"]),
-                          follows: jsonInt(detail, ["follows"]),
-                          fans: jsonInt(detail, ["fans"]),
-                          bio: jsonStr(detail, ["bio"]),
-                          readme: jsonStr(detail, ["readme"]),
-                          joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
-                          roles: roleNames(from: detail))
+    /// 用户主页资料。对照 NS Connect NodeSeekUserContentClient.loadProfile：
+    /// GET /api/account/getInfo/{uid}?readme=1，Referer /space/{uid}，
+    /// detail 字段 member_id/member_name/rank/coin/stardust/nPost/nComment/
+    /// follows/fans/bio/readme/created_at/followed/roles[].display_text。
+    /// signature=1 只在自己编辑资料时带（NS Connect ProfileEditClient），
+    /// 看别人主页带它会让请求失败/资料全空——上一版无条件带
+    /// ?readme=1&signature=1，真机别人主页只剩「用户{uid}」+假 Lv0+数据全 —。
+    /// 等级拿不到保持 nil（界面显示加载中/重试），绝不兜底假 Lv0。
+    func user(uid: Int, includeSignature: Bool = false) async throws -> NSUser {
+        let paths = includeSignature
+            ? ["/api/account/getInfo/\(uid)?readme=1&signature=1",
+               "/api/account/getInfo/\(uid)?readme=1",
+               "/api/account/getInfo/\(uid)"]
+            : ["/api/account/getInfo/\(uid)?readme=1",
+               "/api/account/getInfo/\(uid)",
+               "/api/account/getInfo/\(uid)?readme=1"]
+        var lastError: Error?
+        for (i, path) in paths.enumerated() {
+            if i > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            do {
+                let obj = try await HTTPClient.shared.requestJSON(
+                    path, extra: ["Referer": "\(NSConfig.base)/space/\(uid)"])
+                guard let d = obj as? [String: Any],
+                      (d["success"] as? Bool) == true,
+                      let detail = d["detail"] as? [String: Any] else {
+                    lastError = NSErr.msg("资料接口返回异常")
+                    continue
+                }
+                let realUID = jsonInt(detail, ["member_id", "memberId", "uid", "id"]) ?? uid
+                guard realUID == uid else {
+                    lastError = NSErr.msg("资料接口返回了其他用户")
+                    continue
+                }
+                let rawName = jsonStr(detail, ["member_name", "memberName", "username", "name"]) ?? ""
+                let level = jsonInt(detail, ["rank"])
+                    ?? levelFromCoin(jsonInt(detail, ["coin"]))
+                // 名字和等级都缺 = 这份响应不可用，换下一种参数重试，
+                // 不把占位名+假等级当资料交出去。
+                if isPlaceholderName(rawName), level == nil {
+                    lastError = NSErr.msg("资料不完整")
+                    continue
+                }
+                return NSUser(uid: realUID,
+                              name: sanitizedDisplayName(rawName, uid: realUID),
+                              avatarURL: "/avatar/\(realUID).png",
+                              level: level,
+                              signature: jsonStr(detail, ["signature_markdown", "signatureMarkdown", "signature"]),
+                              following: (detail["followed"] as? Bool) ?? false,
+                              coin: jsonInt(detail, ["coin"]),
+                              stardust: jsonInt(detail, ["stardust"]),
+                              postCount: jsonInt(detail, ["nPost"]),
+                              commentCount: jsonInt(detail, ["nComment"]),
+                              follows: jsonInt(detail, ["follows"]),
+                              fans: jsonInt(detail, ["fans"]),
+                              bio: jsonStr(detail, ["bio"]),
+                              readme: jsonStr(detail, ["readme"]),
+                              joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
+                              roles: roleNames(from: detail))
+            } catch { lastError = error }
         }
-        let html = try await HTTPClient.shared.getHTML("/space/\(uid)")
-        return await Task.detached { HTMLParse.parseUserPage(html, uid: uid) }.value
+        // getInfo 三种参数都失败才退回抓主页 HTML；解析不到等级保持 nil，
+        // 界面显示加载失败可重试，不显示假 Lv0。
+        if let html = try? await HTTPClient.shared.getHTML("/space/\(uid)") {
+            let parsed = await Task.detached { HTMLParse.parseUserPage(html, uid: uid) }.value
+            if !isPlaceholderName(parsed.name) || parsed.level != nil {
+                return parsed
+            }
+        }
+        throw lastError ?? NSErr.msg("资料加载失败")
     }
 
     func currentUser() async throws -> NSUser? {

@@ -213,6 +213,15 @@ struct MessagesView: View {
             .task(id: tab) { await load() }
         }
     }
+    /// 主题帖行补作者 meta（list-discussions 不回作者/时间，框内只有
+    /// 标题撑大框；作者用主页用户名，时间字段接口有则已在仓库层填）。
+    private func withAuthor(_ post: PostSummary) -> PostSummary {
+        var p = post
+        if p.author.isEmpty { p.author = displayName }
+        if p.authorUID == nil { p.authorUID = uid }
+        if p.avatarURL == nil { p.avatarURL = "/avatar/\(uid).png" }
+        return p
+    }
     private func load() async {
         loading = true; error = nil; defer { loading = false }
         do {
@@ -301,36 +310,53 @@ struct UserProfileView: View {
     @State private var following = false
     @State private var selected: PostSummary?
     @State private var toast: String?
+    @State private var mentionTarget: MentionTarget?
+    struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
+    @State private var postTarget: PostTarget?
+    struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
     private var displayName: String {
-        sanitizedDisplayName(user?.name ?? name, uid: uid)
+        // 传入的真用户名优先于占位名，资料没拉到时也不显示「用户{uid}」
+        if let u = user, !isPlaceholderName(u.name) { return u.displayName }
+        if !isPlaceholderName(name) { return sanitizedDisplayName(name, uid: uid) }
+        return sanitizedDisplayName(user?.name ?? name, uid: uid)
     }
     private var isSelf: Bool { session.currentUser?.uid == uid }
     var body: some View {
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(spacing: 10) {
                 header
                 if !isSelf { actionButtons }
                 tabBar
                 if loading { ProgressView().padding(24) }
                 if let error {
-                    Text(error).font(.footnote).foregroundColor(.secondary).padding(.horizontal, 16)
+                    HStack(spacing: 10) {
+                        Text(error).font(.footnote).foregroundColor(.secondary)
+                        Button("重试") { Task { await load() } }
+                            .font(.footnote.weight(.semibold))
+                    }.padding(.horizontal, 16)
                 }
                 switch tab {
                 case 1:
                     if posts.isEmpty && !loading {
                         Text("暂无主题帖").foregroundColor(.secondary).padding(30)
                     }
-                    ForEach(posts, id: \.listID) { post in
-                        Button { selected = post } label: { PostRow(post: post, card: true) }
+                    // 间隙收紧：小框上下各 4pt 内距、行间不再叠加 VStack 间距
+                    VStack(spacing: 0) {
+                        ForEach(posts, id: \.listID) { post in
+                            Button { selected = post } label: {
+                                PostRow(post: withAuthor(post), card: true, dense: true)
+                            }
                             .buttonStyle(.plain)
+                        }
                     }
                 case 2:
                     if comments.isEmpty && !loading {
                         Text("暂无评论").foregroundColor(.secondary).padding(30)
                     }
+                    VStack(spacing: 8) {
                     ForEach(comments, id: \.listID) { row in
                         Button { selected = row } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(row.title).font(settings.font(15, weight: .medium))
                                     .foregroundColor(.primary).lineLimit(2)
                                 if !row.category.isEmpty {
@@ -342,11 +368,12 @@ struct UserProfileView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
+                            .padding(.horizontal, 12).padding(.vertical, 9)
                             .background(Color.secondary.opacity(0.07))
                             .cornerRadius(14)
                             .padding(.horizontal, 12)
                         }.buttonStyle(.plain)
+                    }
                     }
                 default:
                     overview
@@ -360,6 +387,17 @@ struct UserProfileView: View {
         .navigationBarHidden(true)
         .safeAreaInset(edge: .top) { topBar }
         .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .fullScreenCover(item: $mentionTarget) { t in
+            NavigationStack { UserProfileView(uid: t.uid, name: t.name) }
+        }
+        .fullScreenCover(item: $postTarget) { t in
+            NavigationStack {
+                PostDetailView(summary: PostSummary(
+                    id: t.pid, title: "", author: "", authorUID: nil,
+                    avatarURL: nil, level: nil, timeText: "", category: "",
+                    views: 0, comments: 0, countsKnown: false))
+            }
+        }
         .task { await load() }
         .task(id: tab) { await loadTab() }
         .overlay(alignment: .bottom) {
@@ -415,8 +453,27 @@ struct UserProfileView: View {
                     HStack(spacing: 6) {
                         Text(displayName).font(settings.font(19, weight: .bold))
                             .foregroundColor(.primary).lineLimit(1)
-                        // 等级必显示：getInfo rank 缺失已在仓库层按 coin 兜底到 0
-                        LevelBadge(level: user?.level ?? 0)
+                        // 等级只显示真值：没拉到显示加载中/重试，绝不假 Lv0
+                        if let lv = user?.level {
+                            LevelBadge(level: lv)
+                        } else if loading {
+                            HStack(spacing: 4) {
+                                ProgressView().controlSize(.mini)
+                                Text("加载中").font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.12)).cornerRadius(5)
+                        } else {
+                            Button { Task { await load() } } label: {
+                                Text("等级加载失败 · 重试")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.12))
+                                    .cornerRadius(5)
+                            }.buttonStyle(.plain)
+                        }
                         RoleBadges(roles: user?.roles ?? [])
                         Spacer()
                     }
@@ -442,7 +499,7 @@ struct UserProfileView: View {
     }
     private func stat(_ value: Int?, _ label: String) -> some View {
         VStack(spacing: 3) {
-            Text(value.map(String.init) ?? "—")
+            Text(value.map(String.init) ?? (loading ? "…" : "—"))
                 .font(settings.font(16, weight: .bold)).foregroundColor(.primary)
             Text(label).font(.footnote).foregroundColor(.secondary)
         }.frame(maxWidth: .infinity)
@@ -505,14 +562,21 @@ struct UserProfileView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("介绍").font(settings.font(15, weight: .semibold))
+            // 介绍/签名/Readme 富文本：链接和 @ 都可点
             if let bio = user?.bio, !bio.isEmpty {
-                Text(bio).font(settings.font(15)).foregroundColor(.primary)
+                RichTextView(text: bio, fontSize: 15, color: .primary,
+                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
+                             onPost: { postTarget = PostTarget(pid: $0) })
             }
             if let sig = user?.signature, !sig.isEmpty {
-                Text(sig).font(settings.font(14)).foregroundColor(.orange)
+                RichTextView(text: sig, fontSize: 14, color: .orange,
+                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
+                             onPost: { postTarget = PostTarget(pid: $0) })
             }
             if let readme = user?.readme, !readme.isEmpty {
-                Text(readme).font(settings.font(14)).foregroundColor(.secondary)
+                RichTextView(text: readme, fontSize: 14, color: .secondary,
+                             onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
+                             onPost: { postTarget = PostTarget(pid: $0) })
             }
             if (user?.bio ?? "").isEmpty && (user?.signature ?? "").isEmpty
                 && (user?.readme ?? "").isEmpty && !loading {

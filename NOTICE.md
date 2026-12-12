@@ -137,3 +137,14 @@ SOFTWARE.
   不每楼多发请求。
 - @提及导航上提到详情根视图统一注册，正文去掉 textSelection
   （会吞链接点击）；别人主页版式照用户提供的 Seekly 截图。
+
+## 1.1.1 参考记录
+
+- 别人主页资料：对照 NS Connect `NodeSeekUserContentClient.loadProfile`
+  只带 `?readme=1`（Referer `/space/{uid}`）；`signature=1` 只在
+  `NodeSeekProfileEditClient` 自己编辑资料时带。上一版看别人主页也带
+  `signature=1`，资料全空只剩占位名与假 Lv0。现按参考实现分开，
+  等级拿不到不兜底显示。
+- @提及/签名链接：解析层保留内联链接 href（转 Markdown），渲染层
+  统一拦截站内 `/space/`、`/post-` 链接，目的地 cover 呈现，
+  不再与行内 navigationDestination 注册冲突。

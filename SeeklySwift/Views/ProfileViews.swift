@@ -1326,7 +1326,7 @@ struct EditProfileView: View {
         // （签名键名是 signature_markdown，旧代码读 signatureMarkdown 导致回填为空）。
         // 逐字段合并：拉到的非空值覆盖，拉到空但本地有值时保留本地，
         // 避免保存时把已有签名/Bio/Readme 清空；拉取整体失败则禁止保存。
-        if let full = try? await PostRepository().user(uid: user.uid) {
+        if let full = try? await PostRepository().user(uid: user.uid, includeSignature: true) {
             if let v = full.bio, !v.isEmpty { bio = v }
             if let v = full.signature, !v.isEmpty { signature = v }
             if let v = full.readme, !v.isEmpty { readme = v }

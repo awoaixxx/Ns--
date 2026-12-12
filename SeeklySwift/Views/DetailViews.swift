@@ -51,10 +51,14 @@ struct PostDetailView: View {
     @State private var translated: String?
     @State private var translating = false
     @State private var showStickers = false
-    /// @提及导航目标：只在详情根视图注册一份 navigationDestination，
-    /// 评论区每条 BlocksView 只回调到这里（LazyVStack 里多份注册点不动）。
+    /// @提及/签名链接导航目标：fullScreenCover 独立呈现（自带
+    /// NavigationStack）。上一版 navigationDestination(item:) 与详情里
+    /// 每行头像/用户名的 navigationDestination(isPresented:) 同栈注册
+    /// 冲突，真机点 @ 不推送；cover 不与行内注册打架，必达。
     @State private var mentionTarget: MentionTarget?
     struct MentionTarget: Identifiable, Hashable { var uid: Int; var name: String; var id: Int { uid } }
+    @State private var postTarget: PostTarget?
+    struct PostTarget: Identifiable, Hashable { var pid: Int; var id: Int { pid } }
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
@@ -89,8 +93,16 @@ struct PostDetailView: View {
         }
         .hidesBottomBar()
         .navigationBarHidden(true)
-        .navigationDestination(item: $mentionTarget) { t in
-            UserProfileView(uid: t.uid, name: t.name)
+        .fullScreenCover(item: $mentionTarget) { t in
+            NavigationStack { UserProfileView(uid: t.uid, name: t.name) }
+        }
+        .fullScreenCover(item: $postTarget) { t in
+            NavigationStack {
+                PostDetailView(summary: PostSummary(
+                    id: t.pid, title: "", author: "", authorUID: nil,
+                    avatarURL: nil, level: nil, timeText: "", category: "",
+                    views: 0, comments: 0, countsKnown: false))
+            }
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(summary.title)\n\(NSConfig.base)/post-\(summary.id)-1"])
@@ -233,7 +245,9 @@ struct PostDetailView: View {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
                     .padding(12).background(Color.orange.opacity(0.07)).cornerRadius(10)
             } else {
-                BlocksView(blocks: d.blocks, onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) })
+                BlocksView(blocks: d.blocks,
+                           onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
+                           onPost: { postTarget = PostTarget(pid: $0) })
             }
             actionRow(postID: d.id, likes: d.likes, chicken: d.chicken, dislikes: d.dislikes, showFavorite: true, favorited: d.favorited)
         }
@@ -251,7 +265,8 @@ struct PostDetailView: View {
 
         ForEach(d.comments) { c in
             CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
-                       onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) })
+                       onMention: { mentionTarget = MentionTarget(uid: $0, name: $1) },
+                       onPost: { postTarget = PostTarget(pid: $0) })
             Divider().padding(.leading, 16)
         }
         if settings.commentMode == "scroll" {
@@ -394,6 +409,7 @@ struct CommentRow: View {
     var postID: Int
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
+    var onPost: ((Int) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @State private var expanded: Bool
     @State private var showEdit = false
@@ -401,9 +417,11 @@ struct CommentRow: View {
     @State private var showShare = false
     @State private var toast: String?
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
-         onMention: ((Int, String) -> Void)? = nil) {
+         onMention: ((Int, String) -> Void)? = nil,
+         onPost: ((Int) -> Void)? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
+        self.onPost = onPost
         _expanded = State(initialValue: AppSettings.shared.autoExpand)
     }
     var body: some View {
@@ -445,11 +463,13 @@ struct CommentRow: View {
                 Text("#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
             }
             .font(.system(size: 14)).foregroundColor(.secondary)
-            BlocksView(blocks: comment.blocks, onMention: onMention)
+            BlocksView(blocks: comment.blocks, onMention: onMention, onPost: onPost)
             if settings.showSignature, let sig = comment.signature, !sig.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
-                    Text(sig).font(settings.font(14)).foregroundColor(.orange)
+                    // 签名富文本：链接可点（站内进主页/帖子，外链浏览器），@可点
+                    RichTextView(text: sig, fontSize: 14, color: .orange,
+                                 onMention: onMention, onPost: onPost)
                 }
             }
             HStack {
@@ -486,7 +506,7 @@ struct CommentRow: View {
                         if expanded {
                             ForEach(comment.children) { child in
                                 CommentRow(comment: child, postID: postID, onChanged: onChanged,
-                                           onMention: onMention)
+                                           onMention: onMention, onPost: onPost)
                             }
                         }
                     }
