@@ -658,52 +658,61 @@ struct ActionRepository {
         return cid
     }
 
-    /// 四个动作（对照 NS Connect Post/Comment*AutomationScript +
+    /// 点赞/鸡腿/点踩 + 收藏（sry 2026-12-12 修改说明，
+    /// 接口对照 NS Connect Post/Comment*AutomationScript +
     /// NodeSeekCommentSubmitter，MIT）：
-    /// - 点赞 POST /api/statistics/upvote {commentId, action:"add"}
-    /// - 鸡腿 POST /api/statistics/like {commentId, action:"add"}
-    /// - 点踩 POST /api/statistics/dislike {commentId, action:"add"}
-    ///   三者只有 add、不可取消，已操作再发服务端拒绝
-    ///   （参考实现靠菜单 clicked 类提前拦「该帖子已点赞」等）。
-    /// - 收藏 POST /api/statistics/collection {postId, action:"add"/"remove"}
-    ///   可切换。主楼传主楼 commentId，不是 postId（收藏除外）。
-    /// 返回服务端最新数量：点赞/鸡腿/点踩响应 current，
-    /// 收藏响应 postCollectionCount；响应没带数量时返回 nil，
-    /// 调用方按 +1/-1 更新。success=false 由 post() 抛真实错误。
+    /// - 点赞 POST /api/statistics/upvote
+    /// - 鸡腿 POST /api/statistics/like
+    /// - 点踩 POST /api/statistics/dislike
+    ///   三者均 {commentId, action:"add"/"remove"}，可取消
+    ///   切换（推翻 1.1.18 的只有 add）；主楼传主楼
+    ///   commentId，不是 postId。
+    /// - 收藏 POST /api/statistics/collection
+    ///   {postId, action:"add"/"remove"}，可切换（文档未提，
+    ///   保持 1.1.18 实现）。
+    /// 返回服务端最新数量：三动作响应 current，收藏响应
+    /// postCollectionCount；响应没带数量时返回 nil，调用方
+    /// 按 +1/-1 更新。success=false 由 post() 抛真实错误。
     @discardableResult
-    func react(postID: Int, kind: String) async throws -> Int? {
+    func reactComment(commentID: Int, kind: ReactionKind,
+                      postID: Int? = nil, remove: Bool = false) async throws -> Int? {
+        let obj = try await post(
+            kind.apiPath,
+            ["commentId": commentID, "action": remove ? "remove" : "add"],
+            referer: postID.map { "\(NSConfig.base)/post-\($0)-1" })
+        return (obj as? [String: Any]).flatMap { jsonInt($0, ["current"]) }
+    }
+    @discardableResult
+    func reactPost(postID: Int, mainCommentID: Int?, kind: ReactionKind,
+                   remove: Bool = false) async throws -> Int? {
+        let cid: Int
+        if let mainCommentID {
+            cid = mainCommentID
+        } else {
+            cid = try await self.mainCommentID(postID: postID)
+        }
+        return try await reactComment(commentID: cid, kind: kind,
+                                      postID: postID, remove: remove)
+    }
+    @discardableResult
+    func react(postID: Int, kind: String, remove: Bool = false) async throws -> Int? {
         if kind == "favorite" {
             let obj = try await post("/api/statistics/collection",
-                               ["postId": postID, "action": "add"],
+                               ["postId": postID, "action": remove ? "remove" : "add"],
                                referer: "\(NSConfig.base)/post-\(postID)-1")
             return (obj as? [String: Any]).flatMap {
                 jsonInt($0, ["postCollectionCount", "current"])
             }
         }
-        let cid = try await mainCommentID(postID: postID)
-        return try await reactComment(commentID: cid, kind: kind, postID: postID)
-    }
-    @discardableResult
-    func reactComment(commentID: Int, kind: String, postID: Int? = nil) async throws -> Int? {
-        let path: String
-        switch kind {
-        case "like": path = "/api/statistics/upvote"
-        case "chicken": path = "/api/statistics/like"
-        case "dislike": path = "/api/statistics/dislike"
-        default: throw NSErr.msg("未知操作 \(kind)")
+        guard let rk = ReactionKind(rawValue: kind) else {
+            throw NSErr.msg("未知操作 \(kind)")
         }
-        let obj = try await post(path, ["commentId": commentID, "action": "add"],
-                           referer: postID.map { "\(NSConfig.base)/post-\($0)-1" })
-        return (obj as? [String: Any]).flatMap { jsonInt($0, ["current"]) }
+        return try await reactPost(postID: postID, mainCommentID: nil,
+                                   kind: rk, remove: remove)
     }
     @discardableResult
     func unfavorite(postID: Int) async throws -> Int? {
-        let obj = try await post("/api/statistics/collection",
-                           ["postId": postID, "action": "remove"],
-                           referer: "\(NSConfig.base)/post-\(postID)-1")
-        return (obj as? [String: Any]).flatMap {
-            jsonInt($0, ["postCollectionCount", "current"])
-        }
+        return try await react(postID: postID, kind: "favorite", remove: true)
     }
 
     func follow(uid: Int) async throws {

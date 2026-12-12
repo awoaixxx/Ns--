@@ -1,45 +1,17 @@
 import SwiftUI
 import PhotosUI
 
-/// 点赞/鸡腿/点踩/收藏点击后的确认弹窗（sry 要求：先弹窗确认，
-/// 点确认才发请求）。点赞/鸡腿/点踩只有 add、不可取消
-/// （对照 NS Connect：已 clicked 时直接报「该帖子已点赞」等），
-/// 已操作时弹窗只告知、不发请求；收藏 add/remove 可切换。
+/// 收藏点击后的确认弹窗（1.1.18 保持：先弹窗确认，点确认
+/// 才发请求；add/remove 可切换）。点赞/鸡腿/点踩的确认在
+/// ReactionBar 内按 ReactionKind 文案走（sry 修改说明）。
 struct ReactionConfirm: Identifiable {
     let id = UUID()
-    var kind: String
     var message: String
-    /// nil = 只告知（已操作），无确认按钮。
-    var confirmTitle: String?
-    static func make(kind: String, isPost: Bool, active: Bool,
-                     favorited: Bool = false) -> ReactionConfirm {
-        let target = isPost ? "这篇帖子" : "这条回复"
-        switch kind {
-        case "like":
-            return active
-                ? ReactionConfirm(kind: kind, message: "已经点过赞了，点赞不能取消。", confirmTitle: nil)
-                : ReactionConfirm(kind: kind, message: "确定给\(target)点赞？点赞后不能取消。", confirmTitle: "点赞")
-        case "chicken":
-            return active
-                ? ReactionConfirm(kind: kind, message: "已经投过鸡腿了，鸡腿不能取消。", confirmTitle: nil)
-                : ReactionConfirm(kind: kind, message: "确定给\(target)投鸡腿？投出后不能取消。", confirmTitle: "投鸡腿")
-        case "dislike":
-            return active
-                ? ReactionConfirm(kind: kind, message: "已经点过踩了，点踩不能取消。", confirmTitle: nil)
-                : ReactionConfirm(kind: kind, message: "确定给\(target)点踩？点踩后不能取消。", confirmTitle: "点踩")
-        default: // favorite
-            return favorited
-                ? ReactionConfirm(kind: kind, message: "确定取消收藏这篇帖子？", confirmTitle: "取消收藏")
-                : ReactionConfirm(kind: kind, message: "确定收藏这篇帖子？", confirmTitle: "收藏")
-        }
-    }
-    var doneToast: String {
-        switch kind {
-        case "like": return "已点赞"
-        case "chicken": return "已投鸡腿"
-        case "dislike": return "已点踩"
-        default: return "已收藏"
-        }
+    var confirmTitle: String
+    static func favorite(favorited: Bool) -> ReactionConfirm {
+        favorited
+            ? ReactionConfirm(message: "确定取消收藏这篇帖子？", confirmTitle: "取消收藏")
+            : ReactionConfirm(message: "确定收藏这篇帖子？", confirmTitle: "收藏")
     }
 }
 
@@ -159,37 +131,46 @@ final class DetailViewModel: ObservableObject {
         guard nd.mainCommentID == nil, let old = detail else { return }
         nd.likes = old.likes; nd.chicken = old.chicken
         nd.dislikes = old.dislikes; nd.favorites = old.favorites
-        nd.favorited = old.favorited; nd.liked = old.liked
-        nd.chickenGiven = old.chickenGiven; nd.disliked = old.disliked
+        nd.favorited = old.favorited; nd.upvoted = old.upvoted
+        nd.chickened = old.chickened; nd.disliked = old.disliked
         nd.mainCommentID = old.mainCommentID
     }
-    /// 主楼反应成功后即时更新数量与选中态。current 为服务端
-    /// 返回的最新数量（点赞/鸡腿/点踩 current、收藏
-    /// postCollectionCount），没带时按 +1/-1。
-    func applyMainReaction(kind: String, current: Int?) {
+    /// 主楼三动作成功后即时更新数量与选中态（add/remove
+    /// 可切换）。current 为服务端返回的最新数量，没带时
+    /// 按 +1/-1（不低于 0）。
+    func applyMainReaction(kind: ReactionKind, remove: Bool, current: Int?) {
         guard var d = detail else { return }
+        let delta = remove ? -1 : 1
         switch kind {
-        case "like": d.liked = true; d.likes = current ?? d.likes + 1
-        case "chicken": d.chickenGiven = true; d.chicken = current ?? d.chicken + 1
-        case "dislike": d.disliked = true; d.dislikes = current ?? d.dislikes + 1
-        case "favorite":
-            d.favorited = true; d.favorites = current ?? d.favorites + 1
-        case "unfavorite":
-            d.favorited = false
-            d.favorites = current ?? max(0, d.favorites - 1)
-        default: break
+        case .like:
+            d.upvoted = !remove; d.likes = current ?? max(0, d.likes + delta)
+        case .chicken:
+            d.chickened = !remove; d.chicken = current ?? max(0, d.chicken + delta)
+        case .dislike:
+            d.disliked = !remove; d.dislikes = current ?? max(0, d.dislikes + delta)
         }
         detail = d
     }
-    /// 评论/楼中楼反应成功后即时更新（allByFloor 是建树数据源，
-    /// detail.comments 同步一份）。
-    func applyCommentReaction(commentID: Int, kind: String, current: Int?) {
+    /// 收藏切换成功后即时更新（current 为 postCollectionCount）。
+    func applyMainFavorite(favorited: Bool, current: Int?) {
+        guard var d = detail else { return }
+        d.favorited = favorited
+        d.favorites = current ?? max(0, d.favorites + (favorited ? 1 : -1))
+        detail = d
+    }
+    /// 评论/楼中楼三动作成功后即时更新（allByFloor 是建树
+    /// 数据源，detail.comments 同步一份）。
+    func applyCommentReaction(commentID: Int, kind: ReactionKind,
+                              remove: Bool, current: Int?) {
         func bump(_ c: inout CommentItem) {
+            let delta = remove ? -1 : 1
             switch kind {
-            case "like": c.liked = true; c.likes = current ?? c.likes + 1
-            case "chicken": c.chickenGiven = true; c.chicken = current ?? c.chicken + 1
-            case "dislike": c.disliked = true; c.dislikes = current ?? c.dislikes + 1
-            default: break
+            case .like:
+                c.upvoted = !remove; c.likes = current ?? max(0, c.likes + delta)
+            case .chicken:
+                c.chickened = !remove; c.chicken = current ?? max(0, c.chicken + delta)
+            case .dislike:
+                c.disliked = !remove; c.dislikes = current ?? max(0, c.dislikes + delta)
             }
         }
         for (floor, var c) in allByFloor where c.commentID == commentID {
@@ -377,16 +358,17 @@ struct PostDetailView: View {
                 }
             }
         }
-        // 提示与确认共用一个 alert：同视图叠两个 alert 修饰符
-        // 真机可能只认一个，确认弹窗会弹不出来。
+        // 收藏确认与提示共用一个 alert：同视图叠两个 alert
+        // 修饰符真机可能只认一个，确认弹窗会弹不出来。
+        // 三动作确认弹窗在 ReactionBar 内。
         .alert(Text(pendingReaction != nil ? "确认操作" : "提示"),
                isPresented: Binding(
                 get: { toast != nil || pendingReaction != nil },
                 set: { if !$0 { toast = nil; pendingReaction = nil } })) {
-            if let pending = pendingReaction, let confirmTitle = pending.confirmTitle {
+            if let pending = pendingReaction {
                 Button("取消", role: .cancel) {}
-                Button(confirmTitle) {
-                    Task { await performReaction(pending) }
+                Button(pending.confirmTitle) {
+                    Task { await performFavorite() }
                 }
             } else {
                 Button("好", role: .cancel) {}
@@ -518,9 +500,9 @@ struct PostDetailView: View {
             CommentRow(comment: c, postID: d.id, onChanged: { Task { await vm.load() } },
                        onMention: { target = .mention(uid: $0, name: $1) },
                        onPost: { target = .post(pid: $0) },
-                       onReacted: { cid, kind, current in
+                       onReacted: { cid, kind, remove, current in
                            vm.applyCommentReaction(commentID: cid, kind: kind,
-                                                   current: current)
+                                                   remove: remove, current: current)
                        })
             Divider().padding(.leading, 16)
         }
@@ -571,82 +553,56 @@ struct PostDetailView: View {
         Color.clear.frame(height: 20)
     }
 
-    /// 主楼四个动作：点赞/鸡腿/点踩/收藏，数量常显（含 0，
-    /// 不加千分位），已操作橙色高亮。点击先弹确认弹窗，
-    /// 确认才发请求；未登录先走登录页，不发无效请求。
+    /// 主楼操作栏：点赞/鸡腿/点踩走 ReactionBar（二次确认、
+    /// 数量常显含 0、高亮、防连点、add/remove 可取消），
+    /// 收藏保持 1.1.18 确认弹窗 + 数量 + 可切换。
     private func actionRow(_ d: PostDetail) -> some View {
-        HStack {
-            reactionButton(icon: d.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                           count: d.likes, active: d.liked) {
-                requestReaction(kind: "like", active: d.liked)
-            }
-            Spacer()
-            reactionButton(icon: nil, count: d.chicken, active: d.chickenGiven) {
-                requestReaction(kind: "chicken", active: d.chickenGiven)
-            }
-            Spacer()
-            reactionButton(icon: d.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-                           count: d.dislikes, active: d.disliked) {
-                requestReaction(kind: "dislike", active: d.disliked)
-            }
-            Spacer()
-            reactionButton(icon: d.favorited ? "star.fill" : "star",
-                           count: d.favorites, active: d.favorited) {
-                requestReaction(kind: "favorite", active: d.favorited,
-                                favorited: d.favorited)
-            }
-        }
-        .font(settings.font(15))
-        .padding(.vertical, 4)
+        ReactionBar(
+            postID: d.id,
+            commentID: d.mainCommentID,
+            isMainPost: true,
+            targetLabel: "主楼（@\(d.author.isEmpty ? summary.author : d.author)）",
+            initialLikes: d.likes,
+            initialChicken: d.chicken,
+            initialDislikes: d.dislikes,
+            initialUpvoted: d.upvoted,
+            initialChickened: d.chickened,
+            initialDisliked: d.disliked,
+            showFavorite: true,
+            favorited: d.favorited,
+            favoriteCount: d.favorites,
+            isLoggedIn: session.isLoggedIn || session.currentUser != nil,
+            onToggleFavorite: { requestFavorite(d) },
+            onRequireLogin: { showLogin = true },
+            onReacted: { kind, remove, current in
+                vm.applyMainReaction(kind: kind, remove: remove, current: current)
+            },
+            onToast: { toast = $0 }
+        )
         .disabled(reacting)
     }
-    private func reactionButton(icon: String?, count: Int, active: Bool,
-                                action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon) } else { Text("🍗") }
-                Text(verbatim: String(count))
-            }
-            .foregroundColor(active ? .orange : .secondary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(active ? Color.orange.opacity(0.14) : Color.clear)
-            .clipShape(Capsule())
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-    private func requestReaction(kind: String, active: Bool,
-                                 favorited: Bool = false) {
+    private func requestFavorite(_ d: PostDetail) {
         guard session.isLoggedIn || session.currentUser != nil else {
             showLogin = true
             return
         }
-        pendingReaction = .make(kind: kind, isPost: true, active: active,
-                                favorited: favorited)
+        pendingReaction = .favorite(favorited: d.favorited)
     }
-    private func performReaction(_ pending: ReactionConfirm) async {
+    private func performFavorite() async {
         guard let d = vm.detail, !reacting else { return }
         reacting = true
         defer { reacting = false }
         do {
             let repo = ActionRepository()
-            let current: Int?
-            if pending.kind == "favorite" {
-                if d.favorited {
-                    current = try await repo.unfavorite(postID: d.id)
-                    vm.applyMainReaction(kind: "unfavorite", current: current)
-                    toast = "已取消收藏"
-                    return
-                }
-                current = try await repo.react(postID: d.id, kind: "favorite")
-            } else if let cid = d.mainCommentID {
-                current = try await repo.reactComment(
-                    commentID: cid, kind: pending.kind, postID: d.id)
+            if d.favorited {
+                let current = try await repo.unfavorite(postID: d.id)
+                vm.applyMainFavorite(favorited: false, current: current)
+                toast = "已取消收藏"
             } else {
-                current = try await repo.react(postID: d.id, kind: pending.kind)
+                let current = try await repo.react(postID: d.id, kind: "favorite")
+                vm.applyMainFavorite(favorited: true, current: current)
+                toast = "已收藏"
             }
-            vm.applyMainReaction(kind: pending.kind, current: current)
-            toast = pending.doneToast
         } catch {
             // 失败不改数量/选中态，弹服务端真实错误
             toast = "操作失败：\(error.localizedDescription)"
@@ -738,8 +694,9 @@ struct CommentRow: View {
     var onChanged: () -> Void
     var onMention: ((Int, String) -> Void)? = nil
     var onPost: ((Int) -> Void)? = nil
-    /// 评论反应成功回调（commentID, kind, 服务端最新数量）。
-    var onReacted: ((Int, String, Int?) -> Void)? = nil
+    /// 评论三动作成功回调（commentID, kind, 是否取消,
+    /// 服务端最新数量）。
+    var onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -747,8 +704,6 @@ struct CommentRow: View {
     var parentUID: Int? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
-    @State private var pendingReaction: ReactionConfirm?
-    @State private var reacting = false
     @State private var showLogin = false
     @State private var expanded: Bool
     @State private var showEdit = false
@@ -758,7 +713,7 @@ struct CommentRow: View {
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
          onPost: ((Int) -> Void)? = nil,
-         onReacted: ((Int, String, Int?) -> Void)? = nil,
+         onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil) {
         self.comment = comment; self.postID = postID; self.onChanged = onChanged
         self.onMention = onMention
@@ -858,22 +813,29 @@ struct CommentRow: View {
                                  onMention: onMention, onPost: onPost)
                 }
             }
-            HStack {
-                commentReactionButton(
-                    icon: comment.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                    count: comment.likes, active: comment.liked, kind: "like")
-                Spacer()
-                commentReactionButton(icon: nil, count: comment.chicken,
-                                      active: comment.chickenGiven, kind: "chicken")
-                Spacer()
-                commentReactionButton(
-                    icon: comment.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-                    count: comment.dislikes, active: comment.disliked, kind: "dislike")
-                Spacer()
-                Button(settings.t("回复")) { showReply = true }
-            }
-            .font(settings.font(14)).foregroundColor(.secondary)
-            .disabled(reacting)
+            ReactionBar(
+                postID: postID,
+                commentID: comment.commentID,
+                isMainPost: false,
+                targetLabel: "#\(comment.floor) 楼（@\(comment.author)）",
+                initialLikes: comment.likes,
+                initialChicken: comment.chicken,
+                initialDislikes: comment.dislikes,
+                initialUpvoted: comment.upvoted,
+                initialChickened: comment.chickened,
+                initialDisliked: comment.disliked,
+                fontSize: 14,
+                isLoggedIn: session.isLoggedIn || session.currentUser != nil,
+                trailingLabel: settings.t("回复"),
+                onTrailingTap: { showReply = true },
+                onRequireLogin: { showLogin = true },
+                onReacted: { kind, remove, current in
+                    if let cid = comment.commentID {
+                        onReacted?(cid, kind, remove, current)
+                    }
+                },
+                onToast: { toast = $0 }
+            )
             if !comment.children.isEmpty {
                 // 楼中楼只套一层：全部后代同一缩进+竖线平铺在根楼下；
                 // 整个线程只有一个展开/收起，在嵌套块底部
@@ -929,61 +891,300 @@ struct CommentRow: View {
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
         }
-        // 提示与确认共用一个 alert：同视图叠两个 alert 修饰符
-        // 真机可能只认一个，确认弹窗会弹不出来。
-        .alert(Text(pendingReaction != nil ? "确认操作" : "提示"),
+        // 三动作确认弹窗在 ReactionBar 内；这里只提示 toast。
+        .alert(Text("提示"),
                isPresented: Binding(
-                get: { toast != nil || pendingReaction != nil },
-                set: { if !$0 { toast = nil; pendingReaction = nil } })) {
-            if let pending = pendingReaction, let confirmTitle = pending.confirmTitle {
-                Button("取消", role: .cancel) {}
-                Button(confirmTitle) {
-                    Task { await performReaction(pending) }
-                }
-            } else {
-                Button("好", role: .cancel) {}
-            }
+                get: { toast != nil },
+                set: { if !$0 { toast = nil } })) {
+            Button("好", role: .cancel) {}
         } message: {
-            Text(pendingReaction?.message ?? toast ?? "")
+            Text(toast ?? "")
         }
         .sheet(isPresented: $showLogin) { LoginSheet() }
     }
-    private func commentReactionButton(icon: String?, count: Int,
-                                       active: Bool, kind: String) -> some View {
-        Button {
-            guard session.isLoggedIn || session.currentUser != nil else {
-                showLogin = true
-                return
-            }
-            guard comment.commentID != nil else {
-                toast = "这条回复没有服务端 ID，无法操作"
-                return
-            }
-            pendingReaction = .make(kind: kind, isPost: false, active: active)
-        } label: {
-            HStack(spacing: 4) {
-                if let icon { Image(systemName: icon) } else { Text("🍗") }
-                Text(verbatim: String(count))
-            }
-            .foregroundColor(active ? .orange : .secondary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(active ? Color.orange.opacity(0.14) : Color.clear)
-            .clipShape(Capsule())
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+}
+
+// MARK: - 点赞 / 鸡腿 / 点踩操作栏（sry 修改说明：二次确认、
+// 计数显示、高亮态、防连点，add/remove 可取消切换）
+// 与文档的适配：数量常显含 0（去掉文档的 >0 判断）；收藏带
+// 数量且点按走外层 1.1.18 确认弹窗；未登录点按先走登录页；
+// 成功后回调外层同步视图模型（换页/刷新不回退旧计数），
+// 数量以服务端 current 为准、没带时本地 +1/-1。
+private struct ReactionBar: View {
+    let postID: Int
+    let commentID: Int?
+    let isMainPost: Bool
+    let targetLabel: String
+    let initialLikes: Int
+    let initialChicken: Int
+    let initialDislikes: Int
+    let initialUpvoted: Bool
+    let initialChickened: Bool
+    let initialDisliked: Bool
+    var fontSize: CGFloat = 15
+    var showFavorite: Bool = false
+    var favorited: Bool = false
+    var favoriteCount: Int = 0
+    var isLoggedIn: Bool = true
+    var onToggleFavorite: (() -> Void)? = nil
+    var trailingLabel: String? = nil
+    var onTrailingTap: (() -> Void)? = nil
+    var onRequireLogin: (() -> Void)? = nil
+    var onReacted: ((ReactionKind, Bool, Int?) -> Void)? = nil
+    var onToast: (String) -> Void
+
+    @EnvironmentObject var settings: AppSettings
+
+    @State private var likes: Int
+    @State private var chicken: Int
+    @State private var dislikes: Int
+    @State private var upvoted: Bool
+    @State private var chickened: Bool
+    @State private var disliked: Bool
+    @State private var pendingKind: ReactionKind?
+    @State private var submittingKind: ReactionKind?
+
+    init(
+        postID: Int,
+        commentID: Int?,
+        isMainPost: Bool,
+        targetLabel: String,
+        initialLikes: Int,
+        initialChicken: Int,
+        initialDislikes: Int,
+        initialUpvoted: Bool,
+        initialChickened: Bool,
+        initialDisliked: Bool,
+        fontSize: CGFloat = 15,
+        showFavorite: Bool = false,
+        favorited: Bool = false,
+        favoriteCount: Int = 0,
+        isLoggedIn: Bool = true,
+        onToggleFavorite: (() -> Void)? = nil,
+        trailingLabel: String? = nil,
+        onTrailingTap: (() -> Void)? = nil,
+        onRequireLogin: (() -> Void)? = nil,
+        onReacted: ((ReactionKind, Bool, Int?) -> Void)? = nil,
+        onToast: @escaping (String) -> Void
+    ) {
+        self.postID = postID
+        self.commentID = commentID
+        self.isMainPost = isMainPost
+        self.targetLabel = targetLabel
+        self.initialLikes = initialLikes
+        self.initialChicken = initialChicken
+        self.initialDislikes = initialDislikes
+        self.initialUpvoted = initialUpvoted
+        self.initialChickened = initialChickened
+        self.initialDisliked = initialDisliked
+        self.fontSize = fontSize
+        self.showFavorite = showFavorite
+        self.favorited = favorited
+        self.favoriteCount = favoriteCount
+        self.isLoggedIn = isLoggedIn
+        self.onToggleFavorite = onToggleFavorite
+        self.trailingLabel = trailingLabel
+        self.onTrailingTap = onTrailingTap
+        self.onRequireLogin = onRequireLogin
+        self.onReacted = onReacted
+        self.onToast = onToast
+        _likes = State(initialValue: initialLikes)
+        _chicken = State(initialValue: initialChicken)
+        _dislikes = State(initialValue: initialDislikes)
+        _upvoted = State(initialValue: initialUpvoted)
+        _chickened = State(initialValue: initialChickened)
+        _disliked = State(initialValue: initialDisliked)
     }
-    private func performReaction(_ pending: ReactionConfirm) async {
-        guard let cid = comment.commentID, !reacting else { return }
-        reacting = true
-        defer { reacting = false }
+
+    private var syncKey: String {
+        "\(initialLikes)-\(initialChicken)-\(initialDislikes)-\(initialUpvoted)-\(initialChickened)-\(initialDisliked)"
+    }
+
+    private func isActive(_ kind: ReactionKind) -> Bool {
+        switch kind {
+        case .like:    return upvoted
+        case .chicken: return chickened
+        case .dislike: return disliked
+        }
+    }
+
+    private func request(_ kind: ReactionKind) {
+        guard isLoggedIn else {
+            onRequireLogin?()
+            return
+        }
+        if !isMainPost && commentID == nil {
+            onToast("未找到该评论 ID，无法操作")
+            return
+        }
+        pendingKind = kind
+    }
+
+    var body: some View {
+        HStack {
+            // 点赞
+            Button { request(.like) } label: {
+                HStack(spacing: 4) {
+                    if submittingKind == .like {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Image(systemName: upvoted ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    }
+                    Text(verbatim: String(likes))
+                }
+                .foregroundColor(upvoted ? settings.accent : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(upvoted ? settings.accent.opacity(0.14) : Color.clear)
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(submittingKind != nil)
+
+            Spacer()
+
+            // 鸡腿
+            Button { request(.chicken) } label: {
+                HStack(spacing: 4) {
+                    if submittingKind == .chicken {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Text("🍗")
+                    }
+                    Text(verbatim: String(chicken))
+                }
+                .foregroundColor(chickened ? settings.accent : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(chickened ? settings.accent.opacity(0.14) : Color.clear)
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(submittingKind != nil)
+
+            Spacer()
+
+            // 点踩
+            Button { request(.dislike) } label: {
+                HStack(spacing: 4) {
+                    if submittingKind == .dislike {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Image(systemName: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                    }
+                    Text(verbatim: String(dislikes))
+                }
+                .foregroundColor(disliked ? .red : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(disliked ? Color.red.opacity(0.12) : Color.clear)
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(submittingKind != nil)
+
+            if showFavorite, let onToggleFavorite {
+                Spacer()
+                Button(action: onToggleFavorite) {
+                    HStack(spacing: 4) {
+                        Image(systemName: favorited ? "star.fill" : "star")
+                        Text(verbatim: String(favoriteCount))
+                    }
+                    .foregroundColor(favorited ? .orange : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(favorited ? Color.orange.opacity(0.14) : Color.clear)
+                    .clipShape(Capsule())
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(submittingKind != nil)
+            }
+
+            if let trailingLabel, let onTrailingTap {
+                Spacer()
+                Button(trailingLabel, action: onTrailingTap)
+                    .buttonStyle(.plain)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .font(settings.font(fontSize))
+        .padding(.vertical, 4)
+        .onChange(of: syncKey) { _, _ in
+            likes = initialLikes
+            chicken = initialChicken
+            dislikes = initialDislikes
+            upvoted = initialUpvoted
+            chickened = initialChickened
+            disliked = initialDisliked
+        }
+        .alert(
+            pendingKind.map { $0.confirmTitle(isCancel: isActive($0)) } ?? "",
+            isPresented: Binding(
+                get: { pendingKind != nil },
+                set: { if !$0 { pendingKind = nil } }
+            ),
+            presenting: pendingKind
+        ) { kind in
+            let cancel = isActive(kind)
+            Button("取消", role: .cancel) { pendingKind = nil }
+            Button(
+                cancel ? "确认取消" : "确认",
+                role: (kind == .dislike && !cancel) ? .destructive : nil
+            ) {
+                pendingKind = nil
+                Task { await execute(kind, isCancel: cancel) }
+            }
+        } message: { kind in
+            Text(kind.confirmMessage(target: targetLabel, isCancel: isActive(kind)))
+        }
+    }
+
+    private func execute(_ kind: ReactionKind, isCancel: Bool) async {
+        guard submittingKind == nil else { return }
+        submittingKind = kind
+        defer { submittingKind = nil }
         do {
-            let current = try await ActionRepository().reactComment(
-                commentID: cid, kind: pending.kind, postID: postID)
-            onReacted?(cid, pending.kind, current)
-            toast = pending.doneToast
+            let current: Int?
+            if isMainPost {
+                current = try await ActionRepository().reactPost(
+                    postID: postID,
+                    mainCommentID: commentID,
+                    kind: kind,
+                    remove: isCancel
+                )
+            } else {
+                guard let cid = commentID else {
+                    onToast("未找到该评论 ID，无法操作")
+                    return
+                }
+                current = try await ActionRepository().reactComment(
+                    commentID: cid,
+                    kind: kind,
+                    postID: postID,
+                    remove: isCancel
+                )
+            }
+            let delta = isCancel ? -1 : 1
+            switch kind {
+            case .like:
+                upvoted = !isCancel
+                likes = current ?? max(0, likes + delta)
+            case .chicken:
+                chickened = !isCancel
+                chicken = current ?? max(0, chicken + delta)
+            case .dislike:
+                disliked = !isCancel
+                dislikes = current ?? max(0, dislikes + delta)
+            }
+            onReacted?(kind, isCancel, current)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onToast(kind.successToast(isCancel: isCancel))
         } catch {
-            toast = "操作失败：\(error.localizedDescription)"
+            onToast("操作失败：\(error.localizedDescription)")
         }
     }
 }

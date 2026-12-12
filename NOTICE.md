@@ -448,3 +448,35 @@ SOFTWARE.
 - 沙箱被 Cloudflare 挡，post-1125135-1 真实页面未在
   沙箱验证；解析逻辑用构造 HTML 片段等价自测（标签
   配对/ESC 还原/strip 无裸码/图片去重），以真机为准。
+
+## 1.1.20 记录
+
+- 按 sry 2026-12-12 发的修改说明
+  （Nodeseek_Swiftui-03ea314f.md，基于当前主干、无第三方
+  来源/许可证标注）改点赞/鸡腿/点踩：Models 新增
+  ReactionKind（接口路径/确认标题与文案/成功 toast 按
+  文档），CommentItem/PostDetail 状态字段对齐文档命名
+  upvoted/chickened/disliked（原 liked/chickenGiven 改名）；
+  Parsing 修主楼 cfg 三路匹配（data-comment-id → 锚点
+  楼层 → 推算楼层，commentID 从 cfg 补，修主楼计数
+  偶发为 0），计数读 upvoteCount/likeCount/dislikeCount
+  含别名字段、cfg 缺失时 DOM 操作栏兜底读数，状态读
+  upvoted/liked/disliked（缺失退菜单 clicked）；
+  Repositories 新增强类型 reactComment/reactPost，参数
+  commentId + action add/remove，三动作可取消切换
+  （推翻 1.1.18 的只有 add 与「不能取消」文案）；
+  DetailViews 主楼与评论行换 ReactionBar（二次确认
+  「确认点赞/确认赠送 1 个鸡腿/点踩」、取消时「确认
+  取消…」、成功 toast 按文档、已操作高亮、提交中转圈
+  防连点、数量常显含 0 不加千分位）。
+- 与文档的适配差异：文档 ReactionBar 计数 >0 才显示，
+  按既有要求改为常显含 0；文档收藏按钮无数量无确认，
+  保持 1.1.18 收藏真实功能 + 确认弹窗 + 数量 + 可切换
+  （点按走外层收藏确认）；未登录点按先走登录页；
+  成功后回调视图模型同步计数/状态（换页/刷新不回退），
+  数量以服务端 current 为准、没带时 +1/-1；文档
+  reactComment/reactPost 返回 Void，当前版返回服务端
+  最新数量 Int?；cfg 有但计数段缺失时保留原菜单数字
+  兜底。接口字段依据文档与 NS Connect（MIT）对照。
+- 沙箱被 Cloudflare 挡，真实请求未在沙箱验证，以真机
+  为准。

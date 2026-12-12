@@ -1,5 +1,57 @@
 import Foundation
 
+/// 点赞 / 鸡腿 / 点踩（sry 2026-12-12 修改说明）：三者接口
+/// 均为 commentId + action add/remove，可取消切换；
+/// 计数字段 upvoteCount/likeCount/dislikeCount，状态字段
+/// upvoted/liked/disliked。收藏不在此枚举内（postId 切换）。
+enum ReactionKind: String, Identifiable {
+    case like      // 点赞 -> /api/statistics/upvote
+    case chicken   // 鸡腿 -> /api/statistics/like
+    case dislike   // 点踩 -> /api/statistics/dislike
+
+    var id: String { rawValue }
+
+    var apiPath: String {
+        switch self {
+        case .like:    return "/api/statistics/upvote"
+        case .chicken: return "/api/statistics/like"
+        case .dislike: return "/api/statistics/dislike"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .like:    return "点赞"
+        case .chicken: return "加鸡腿"
+        case .dislike: return "点踩"
+        }
+    }
+
+    func confirmTitle(isCancel: Bool) -> String {
+        isCancel ? "取消\(title)" : "确认\(title)"
+    }
+
+    func confirmMessage(target: String, isCancel: Bool) -> String {
+        if isCancel {
+            return "确认取消对\(target)的「\(title)」？"
+        }
+        switch self {
+        case .like:    return "确认给\(target)点赞？"
+        case .chicken: return "确认赠送 1 个鸡腿 🍗 给\(target)？"
+        case .dislike: return "确认对\(target)点踩（反对）？"
+        }
+    }
+
+    func successToast(isCancel: Bool) -> String {
+        if isCancel { return "已取消\(title)" }
+        switch self {
+        case .like:    return "点赞成功"
+        case .chicken: return "已赠送鸡腿 🍗"
+        case .dislike: return "已点踩"
+        }
+    }
+}
+
 struct PostSummary: Identifiable, Hashable, Codable {
     var id: Int
     var title: String
@@ -74,11 +126,11 @@ struct CommentItem: Identifiable, Hashable {
     var likes: Int = 0
     var chicken: Int = 0
     var dislikes: Int = 0
-    /// 当前账号是否已点赞/投鸡腿/点踩（__config__ upvoted +
-    /// 渲染菜单 .menu-item.clicked，对照 NS Connect
-    /// parseReactionClicked）。三者只有 add、不可取消。
-    var liked: Bool = false
-    var chickenGiven: Bool = false
+    /// 当前账号是否已点赞/投鸡腿/点踩（__config__
+    /// upvoted/liked/disliked，缺失退渲染菜单
+    /// .menu-item.clicked）。三者 add/remove 可取消切换。
+    var upvoted: Bool = false
+    var chickened: Bool = false
     var disliked: Bool = false
     var children: [CommentItem] = []
     /// 楼中楼父楼层（原始 Markdown 前导引用/@回复前缀的第一个目标，
@@ -113,8 +165,8 @@ struct PostDetail {
     /// 是否已收藏（postData.collected）。收藏可 add/remove 切换。
     var favorites: Int = 0
     var favorited: Bool = false
-    var liked: Bool = false
-    var chickenGiven: Bool = false
+    var upvoted: Bool = false
+    var chickened: Bool = false
     var disliked: Bool = false
     /// 主楼的服务端评论 ID（点赞/鸡腿/反对接口传的是它，不是 postId）。
     var mainCommentID: Int? = nil

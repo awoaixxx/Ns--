@@ -531,8 +531,8 @@ enum HTMLParse {
         var cfgByID: [Int: [String: Any]] = [:]
         var cfgByFloor: [Int: [String: Any]] = [:]
         for c in cfgComments {
-            if let id = cfgInt(c, ["commentId"]) { cfgByID[id] = c }
-            if let f = cfgInt(c, ["floorIndex"]) { cfgByFloor[f] = c }
+            if let id = cfgInt(c, ["commentId", "comment_id"]) { cfgByID[id] = c }
+            if let f = cfgInt(c, ["floorIndex", "floor_index", "floor"]) { cfgByFloor[f] = c }
         }
 
         var title = firstText(doc.body() ?? doc, [".post-title a.post-title-link", ".post-title h1"])
@@ -584,9 +584,16 @@ enum HTMLParse {
         }
 
         func parseItem(_ el: Element, fallbackFloor: Int) -> CommentItem {
-            let commentID = Int((try? el.attr("data-comment-id")) ?? "")
+            // cfg 匹配三路：data-comment-id → 锚点楼层 id →
+            // 推算楼层。主楼节点常无 data-comment-id、锚点也
+            // 对不上，只认前两路会匹配失败、主楼计数偶发为 0
+            // （sry 修改说明 2.1）；commentID 再从 cfg 补。
             let anchorFloor = Int((try? el.attr("id")) ?? "")
-            let cfg = commentID.flatMap { cfgByID[$0] } ?? anchorFloor.flatMap { cfgByFloor[$0] }
+            let rawCommentID = Int((try? el.attr("data-comment-id")) ?? "")
+            let cfg = rawCommentID.flatMap { cfgByID[$0] }
+                ?? anchorFloor.flatMap { cfgByFloor[$0] }
+                ?? cfgByFloor[fallbackFloor]
+            let commentID = rawCommentID ?? cfgInt(cfg, ["commentId", "comment_id"])
             let floor = cfgInt(cfg, ["floorIndex"]) ?? anchorFloor
                 ?? firstInt(in: firstText(el, [".floor-link"])) ?? fallbackFloor
             let authorEl = sel(el, ".author-name").first
@@ -663,18 +670,38 @@ enum HTMLParse {
                 timeText: englishRelative(time), blocks: blks, signature: sig,
                 roles: roleTags,
                 rawText: markdown ?? blks.map { $0.text }.joined(separator: "\n"))
-            // 反应计数以配置为准：upvoteCount=点赞，likeCount=鸡腿，
-            // dislikeCount=反对；配置缺失时退到渲染菜单里的数字
-            // （对照 NS Connect parseReactionCount）。
-            item.likes = cfgInt(cfg, ["upvoteCount"]) ?? menuCount(el, kind: "like") ?? 0
-            item.chicken = cfgInt(cfg, ["likeCount"]) ?? menuCount(el, kind: "chicken") ?? 0
-            item.dislikes = cfgInt(cfg, ["dislikeCount"]) ?? menuCount(el, kind: "dislike") ?? 0
-            // 已操作状态：点赞看配置 upvoted，鸡腿/点踩配置无此字段，
-            // 看渲染菜单 .menu-item.clicked（对照 NS Connect
-            // parseReactionClicked：clicked 类 + title/文字匹配种类）。
-            item.liked = cfgBool(cfg, ["upvoted"]) ?? menuClicked(el, kind: "like")
-            item.chickenGiven = menuClicked(el, kind: "chicken")
-            item.disliked = menuClicked(el, kind: "dislike")
+            // 反应计数优先读 __config__（upvoteCount=点赞，
+            // likeCount=鸡腿，dislikeCount=点踩，含别名字段）。
+            var upCount = cfgInt(cfg, ["upvoteCount", "upvote_count", "upvotes"])
+            var ckCount = cfgInt(cfg, ["likeCount", "like_count", "likes"])
+            var dnCount = cfgInt(cfg, ["dislikeCount", "dislike_count", "dislikes"])
+            // __config__ 缺失时从页面操作栏 DOM 兜底读数字
+            // （图标 use 引用 / title 匹配种类，sry 修改说明 2.2）。
+            if cfg == nil {
+                for btn in sel(el, ".comment-menu .menu-item, .nsk-content-meta-info .menu-item") {
+                    let html = (try? btn.html()) ?? ""
+                    let title = (try? btn.attr("title")) ?? ""
+                    let n = intFrom(text(btn))
+                    if html.contains("#thumbs-up") || title.contains("赞") {
+                        upCount = max(upCount ?? 0, n)
+                    } else if html.contains("#chicken") || html.contains("drumstick") || title.contains("鸡腿") {
+                        ckCount = max(ckCount ?? 0, n)
+                    } else if html.contains("#thumbs-down") || title.contains("反对") || title.contains("踩") {
+                        dnCount = max(dnCount ?? 0, n)
+                    }
+                }
+            }
+            // cfg 有但某计数段缺失时，再退渲染菜单数字
+            // （对照 NS Connect parseReactionCount，原有兜底保留）。
+            item.likes = upCount ?? menuCount(el, kind: "like") ?? 0
+            item.chicken = ckCount ?? menuCount(el, kind: "chicken") ?? 0
+            item.dislikes = dnCount ?? menuCount(el, kind: "dislike") ?? 0
+            // 已操作状态看配置 upvoted/liked/disliked，配置无
+            // 此字段时退渲染菜单 .menu-item.clicked（对照
+            // NS Connect parseReactionClicked）。
+            item.upvoted = cfgBool(cfg, ["upvoted"]) ?? menuClicked(el, kind: "like")
+            item.chickened = cfgBool(cfg, ["liked"]) ?? menuClicked(el, kind: "chicken")
+            item.disliked = cfgBool(cfg, ["disliked"]) ?? menuClicked(el, kind: "dislike")
             return item
         }
 
@@ -684,7 +711,7 @@ enum HTMLParse {
         var mainCommentID: Int?
         var rawContent = ""
         var likes = 0, chicken = 0, dislikes = 0
-        var liked = false, chickenGiven = false, disliked = false
+        var upvoted = false, chickened = false, disliked = false
         if let bodyItem {
             let main = parseItem(bodyItem, fallbackFloor: 0)
             opAuthor = main.author; opUID = main.authorUID; opAvatar = main.avatarURL
@@ -692,15 +719,17 @@ enum HTMLParse {
             opRoles = main.roles
             mainCommentID = main.commentID; rawContent = main.rawText
             likes = main.likes; chicken = main.chicken; dislikes = main.dislikes
-            liked = main.liked; chickenGiven = main.chickenGiven
+            upvoted = main.upvoted; chickened = main.chickened
             disliked = main.disliked
         } else if let mainCfg = cfgByFloor[0] {
             // 后续页无主楼节点时，配置里若带 0 楼计数/状态也用上；
             // 没有则视图模型保留上一页主楼数据，不显示假 0。
-            likes = cfgInt(mainCfg, ["upvoteCount"]) ?? 0
-            chicken = cfgInt(mainCfg, ["likeCount"]) ?? 0
-            dislikes = cfgInt(mainCfg, ["dislikeCount"]) ?? 0
-            liked = cfgBool(mainCfg, ["upvoted"]) ?? false
+            likes = cfgInt(mainCfg, ["upvoteCount", "upvote_count", "upvotes"]) ?? 0
+            chicken = cfgInt(mainCfg, ["likeCount", "like_count", "likes"]) ?? 0
+            dislikes = cfgInt(mainCfg, ["dislikeCount", "dislike_count", "dislikes"]) ?? 0
+            upvoted = cfgBool(mainCfg, ["upvoted"]) ?? false
+            chickened = cfgBool(mainCfg, ["liked"]) ?? false
+            disliked = cfgBool(mainCfg, ["disliked"]) ?? false
         }
         // 后续页没有主楼，楼主身份/等级从 postData.op 取
         if let op = postData?["op"] as? [String: Any] {
@@ -714,7 +743,7 @@ enum HTMLParse {
             }
         }
         if mainCommentID == nil, let main = cfgByFloor[0] {
-            mainCommentID = cfgInt(main, ["commentId"])
+            mainCommentID = cfgInt(main, ["commentId", "comment_id"])
         }
 
         var comments: [CommentItem] = []
@@ -771,7 +800,7 @@ enum HTMLParse {
                                 blocks: opBlocks, comments: comments,
                                 totalComments: totalComments, page: page, totalPages: totalPages)
         detail.likes = likes; detail.chicken = chicken; detail.dislikes = dislikes
-        detail.liked = liked; detail.chickenGiven = chickenGiven
+        detail.upvoted = upvoted; detail.chickened = chickened
         detail.disliked = disliked
         detail.favorites = cfgInt(postData, ["collectionCount"])
             ?? bodyItem.flatMap { menuCount($0, kind: "favorite") } ?? 0
