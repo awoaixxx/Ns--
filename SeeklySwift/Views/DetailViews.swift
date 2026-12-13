@@ -785,8 +785,6 @@ struct PostDetailView: View {
                                    pageMode: settings.commentMode != "scroll")
                            }
                        },
-                       onEdit: { editingComment = $0 },
-                       onReplyComment: { replyingComment = $0 },
                        onMention: { target = .mention(uid: $0, name: $1) },
                        onPost: { target = .post(pid: $0) },
                        onReacted: { cid, kind, remove, current in
@@ -794,6 +792,8 @@ struct PostDetailView: View {
                                                    remove: remove, current: current)
                        },
                        onToast: { toast = $0 },
+                       onEdit: { editingComment = $0 },
+                       onReplyComment: { replyingComment = $0 },
                        highlightedFloor: highlightedFloor,
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
