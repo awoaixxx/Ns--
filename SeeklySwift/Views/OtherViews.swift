@@ -235,6 +235,7 @@ struct MessagesView: View {
     @ObservedObject var chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var threads: [MessageThread] = []
     @State private var loading = false
     @State private var refreshing = false
@@ -353,12 +354,18 @@ struct MessagesView: View {
             }
             .task(id: "\(session.currentID)-\(isLoggedIn)") { await load() }
             .onReceive(NotificationCenter.default.publisher(for: .nsUnreadDidChange)) { _ in
-                Task { await refreshUnreadOnly() }
+                Task { await refreshSilently() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task { await refreshSilently() }
+                }
             }
             .onChange(of: msgTarget) { oldVal, newVal in
-                // 从 @我 / 回复我的 / 私信返回消息首页时立即同步角标。
+                // 从 @我 / 回复我的 / 私信返回消息首页时，
+                // 立即同步最新角标与会话列表。
                 if oldVal != nil && newVal == nil {
-                    Task { await refreshUnreadOnly() }
+                    Task { await refreshSilently() }
                 }
             }
         }
@@ -566,14 +573,22 @@ struct MessagesView: View {
         unreadAtMe = counts.atMe
     }
 
-    /// 只刷新三宫格角标，不触发整页 loading 闪烁。
-    private func refreshUnreadOnly() async {
+    /// 前台静默刷新三宫格未读角标与私信列表
+    /// （不触发 loading 全屏转圈闪烁；请求失败保留旧值）。
+    private func refreshSilently() async {
         guard isLoggedIn else { return }
         let accountID = session.currentID
-        let counts = await MessageRepository().unreadBreakdown()
+        async let countsTask = MessageRepository().unreadBreakdownIfAvailable()
+        async let threadsTask = try? MessageRepository().threads()
+        let (counts, list) = await (countsTask, threadsTask)
         guard !Task.isCancelled, session.currentID == accountID else { return }
-        unreadReply = counts.reply
-        unreadAtMe = counts.atMe
+        if let counts {
+            unreadReply = counts.reply
+            unreadAtMe = counts.atMe
+        }
+        if let list {
+            threads = list
+        }
     }
 }
 
@@ -779,6 +794,7 @@ struct ChatView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var messages: [ChatMessage] = []
     @State private var text = ""
     @State private var loading = false
@@ -970,6 +986,20 @@ struct ChatView: View {
             Text("屏蔽后将不再看到对方的内容，可随时在「我的 → 屏蔽」解除。")
         }
         .task { await load() }
+        .task(id: "\(scenePhase == .active)-\(thread.uid)") {
+            // 停留在对话页且在前台时每 10 秒静默拉新消息；
+            // 退出对话或退后台自动停止，不打断输入草稿。
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, !loading, !sending, !uploadingImage else { continue }
+                await pollNewMessagesSilently()
+            }
+        }
         .sheet(isPresented: $showNodeImageAuth) {
             NodeImageAuthSheet { showPhotoPicker = true }
         }
@@ -1232,6 +1262,31 @@ struct ChatView: View {
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
+        }
+    }
+
+    /// 停留在对话页时静默拉取最新私信，仅消息有变化时更新
+    /// （messages.count 变化会触发既有滚到底部），避免无意义
+    /// 重绘和打断输入；新到的对方消息顺手标记已读再广播，
+    /// 免得正看着对话底栏却亮红点。
+    private func pollNewMessagesSilently() async {
+        let accountID = session.currentID
+        do {
+            let latest = try await MessageRepository().conversation(uid: thread.uid)
+            guard !Task.isCancelled, session.currentID == accountID else { return }
+            if latest.count != messages.count || latest.last?.id != messages.last?.id {
+                messages = latest
+                let unreadIDs = latest
+                    .filter { !$0.mine && !$0.viewed }
+                    .compactMap { Int($0.id) }
+                    .filter { $0 > 0 }
+                if !unreadIDs.isEmpty {
+                    try? await MessageRepository().markMessagesViewed(ids: unreadIDs)
+                }
+                NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
+            }
+        } catch {
+            // 静默轮询失败不弹红字打扰聊天，下次轮询自动重试
         }
     }
 

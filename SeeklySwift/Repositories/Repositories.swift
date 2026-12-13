@@ -1072,12 +1072,18 @@ extension Notification.Name {
 
 struct MessageRepository {
     func unreadCount() async -> Int {
+        await unreadCountIfAvailable() ?? 0
+    }
+
+    /// 未读总数；请求失败返回 nil，轮询/静默刷新据此保留旧值，
+    /// 不把网络抖动误报成「已读清零」。
+    func unreadCountIfAvailable() async -> Int? {
         // {success, unreadCount:{message, atMe, reply, all}}
         guard let obj = try? await HTTPClient.shared.requestJSON(
             "/api/notification/unread-count",
             extra: ["Referer": "\(NSConfig.base)/notification"]),
               let d = obj as? [String: Any],
-              let counts = d["unreadCount"] as? [String: Any] else { return 0 }
+              let counts = d["unreadCount"] as? [String: Any] else { return nil }
         if let all = jsonInt(counts, ["all"]) { return all }
         return (jsonInt(counts, ["message"]) ?? 0) + (jsonInt(counts, ["atMe"]) ?? 0)
             + (jsonInt(counts, ["reply"]) ?? 0)
@@ -1085,12 +1091,17 @@ struct MessageRepository {
 
     /// 拆分未读数：私信 / @我 / 回复（供消息页顶部三宫格角标展示）
     func unreadBreakdown() async -> (message: Int, atMe: Int, reply: Int) {
+        await unreadBreakdownIfAvailable() ?? (0, 0, 0)
+    }
+
+    /// 拆分未读数；请求失败返回 nil，静默刷新保留旧角标。
+    func unreadBreakdownIfAvailable() async -> (message: Int, atMe: Int, reply: Int)? {
         guard let obj = try? await HTTPClient.shared.requestJSON(
             "/api/notification/unread-count",
             extra: ["Referer": "\(NSConfig.base)/notification"]),
               let d = obj as? [String: Any],
               let counts = d["unreadCount"] as? [String: Any] else {
-            return (0, 0, 0)
+            return nil
         }
         return (
             jsonInt(counts, ["message"]) ?? 0,

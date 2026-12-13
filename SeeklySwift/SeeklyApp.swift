@@ -96,8 +96,33 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: checkInToast)
         .task {
-            unread = await MessageRepository().unreadCount()
             await autoCheckIn()
+        }
+        .task(id: "\(scenePhase == .active)-\(session.currentID)-\(session.isLoggedIn)") {
+            // 参考 iNod：仅在前台且已登录时运行 30 秒轮询；
+            // 进前台立刻查一次，退后台或切号时 SwiftUI 自动取消任务。
+            guard scenePhase == .active, session.isLoggedIn || session.currentUser != nil else {
+                if !(session.isLoggedIn || session.currentUser != nil) { unread = 0 }
+                return
+            }
+            let accountID = session.currentID
+            while !Task.isCancelled {
+                // 请求失败保留旧红点，不误清零、不广播。
+                if let latest = await MessageRepository().unreadCountIfAvailable() {
+                    guard !Task.isCancelled, session.currentID == accountID else { return }
+                    let changed = (latest != unread)
+                    unread = latest
+                    UserDefaults.standard.set(latest, forKey: "notify.lastUnread")
+                    if changed {
+                        NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
+                    }
+                }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    return
+                }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await autoCheckIn() } }
@@ -108,21 +133,21 @@ struct RootView: View {
         .onChange(of: session.currentID) { _, _ in
             // 切号/退出登录后底栏未读徽标立即按新账号刷新，
             // 不残留上个账号的数字。
-            Task { unread = await MessageRepository().unreadCount() }
+            Task { await refreshUnreadNow() }
         }
         .onChange(of: tab) { old, new in
             visited.insert(new)
             depthByTab[old] = chrome.pushedDepth
             chrome.reset()
             chrome.setPushedDepth(depthByTab[new] ?? 0)
-            Task { unread = await MessageRepository().unreadCount() }
+            Task { await refreshUnreadNow() }
         }
         .onChange(of: chrome.pushedDepth) { _, depth in
             depthByTab[tab] = depth
         }
         .onReceive(NotificationCenter.default.publisher(for: .nsUnreadDidChange)) { _ in
             // 通知/私信标记已读后底栏「消息」红点立即同步。
-            Task { unread = await MessageRepository().unreadCount() }
+            Task { await refreshUnreadNow() }
         }
     }
 
@@ -135,6 +160,19 @@ struct RootView: View {
             .allowsHitTesting(tab == t)
             .accessibilityHidden(tab != t)
             .zIndex(tab == t ? 1 : 0)
+    }
+
+    /// 立即刷新底栏未读红点；未登录清零，请求失败保留旧值。
+    private func refreshUnreadNow() async {
+        guard session.isLoggedIn || session.currentUser != nil else {
+            unread = 0
+            return
+        }
+        let accountID = session.currentID
+        guard let latest = await MessageRepository().unreadCountIfAvailable(),
+              !Task.isCancelled, session.currentID == accountID else { return }
+        unread = latest
+        UserDefaults.standard.set(latest, forKey: "notify.lastUnread")
     }
 
     private func autoCheckIn() async {
