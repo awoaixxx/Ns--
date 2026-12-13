@@ -352,6 +352,15 @@ struct MessagesView: View {
                 }
             }
             .task(id: "\(session.currentID)-\(isLoggedIn)") { await load() }
+            .onReceive(NotificationCenter.default.publisher(for: .nsUnreadDidChange)) { _ in
+                Task { await refreshUnreadOnly() }
+            }
+            .onChange(of: msgTarget) { oldVal, newVal in
+                // 从 @我 / 回复我的 / 私信返回消息首页时立即同步角标。
+                if oldVal != nil && newVal == nil {
+                    Task { await refreshUnreadOnly() }
+                }
+            }
         }
     }
 
@@ -556,6 +565,16 @@ struct MessagesView: View {
         unreadReply = counts.reply
         unreadAtMe = counts.atMe
     }
+
+    /// 只刷新三宫格角标，不触发整页 loading 闪烁。
+    private func refreshUnreadOnly() async {
+        guard isLoggedIn else { return }
+        let accountID = session.currentID
+        let counts = await MessageRepository().unreadBreakdown()
+        guard !Task.isCancelled, session.currentID == accountID else { return }
+        unreadReply = counts.reply
+        unreadAtMe = counts.atMe
+    }
 }
 
 /// 二级页：回复我的 / @ 我的通知列表
@@ -566,6 +585,7 @@ struct NoticeListView: View {
     @EnvironmentObject var session: SessionStore
     @State private var notices: [NoticeItem] = []
     @State private var loading = false
+    @State private var markingAll = false
     @State private var error: String?
     @State private var target: Target?
     /// 上次加载所属账号：切号后先清旧账号通知不残留。
@@ -582,6 +602,10 @@ struct NoticeListView: View {
         }
     }
 
+    private var hasUnread: Bool {
+        notices.contains { $0.unread }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
@@ -590,54 +614,7 @@ struct NoticeListView: View {
                     Text(error).font(.footnote).foregroundColor(.secondary).padding(16)
                 }
                 ForEach(notices) { n in
-                    HStack(alignment: .top, spacing: 10) {
-                        // 消息场景（非帖子列表）：点头像进对方主页，整行进帖子。
-                        if let uid = n.uid, uid > 0 {
-                            UserProfileTap(uid: uid, name: "",
-                                           onTap: { target = .user(uid: $0, name: $1) }) {
-                                AvatarView(uid: uid, pageURL: n.avatarURL, size: 38, name: n.title)
-                            }
-                        } else {
-                            Color.clear.frame(width: 38, height: 38)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                if n.unread {
-                                    Circle().fill(Color.red).frame(width: 7, height: 7)
-                                }
-                                Text(n.title.isEmpty ? "通知" : n.title)
-                                    .font(settings.font(15, weight: .semibold))
-                                    .foregroundColor(.primary)
-                                    .lineLimit(2)
-                                Spacer()
-                                Text(n.timeText).font(.footnote).foregroundColor(.secondary)
-                            }
-                            HStack {
-                                Text(n.body)
-                                    .font(settings.font(14))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(2)
-                                Spacer()
-                                if n.postID != nil {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundColor(.secondary.opacity(0.6))
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let pid = n.postID, pid > 0 {
-                            chrome.expand()
-                            target = .post(pid: pid, floor: n.floor)
-                        } else if let uid = n.uid, uid > 0 {
-                            chrome.expand()
-                            target = .user(uid: uid, name: "")
-                        }
-                    }
+                    noticeRow(n)
                     Divider().padding(.leading, 16)
                 }
                 if notices.isEmpty && !loading && error == nil {
@@ -649,6 +626,23 @@ struct NoticeListView: View {
         .scrollBounceBehavior(.always)
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if hasUnread {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await markAllRead() }
+                    } label: {
+                        if markingAll {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("全部已读")
+                                .font(settings.font(14, weight: .medium))
+                        }
+                    }
+                    .disabled(markingAll)
+                }
+            }
+        }
         .hidesBottomBar()
         .navigationDestination(item: $target) { t in
             switch t {
@@ -664,6 +658,100 @@ struct NoticeListView: View {
             }
         }
         .task(id: session.currentID) { await load() }
+    }
+
+    @ViewBuilder
+    private func noticeRow(_ n: NoticeItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            // 消息场景（非帖子列表）：点头像进对方主页，整行进帖子。
+            if let uid = n.uid, uid > 0 {
+                UserProfileTap(uid: uid, name: "",
+                               onTap: { target = .user(uid: $0, name: $1) }) {
+                    AvatarView(uid: uid, pageURL: n.avatarURL, size: 38, name: n.title)
+                }
+            } else {
+                Color.clear.frame(width: 38, height: 38)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if n.unread {
+                        Circle().fill(Color.red).frame(width: 7, height: 7)
+                    }
+                    Text(n.title.isEmpty ? "通知" : n.title)
+                        .font(settings.font(15, weight: n.unread ? .semibold : .regular))
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                    Spacer()
+                    Text(n.timeText).font(.footnote).foregroundColor(.secondary)
+                }
+                HStack {
+                    Text(n.body)
+                        .font(settings.font(14))
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                    if n.postID != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Color.secondary.opacity(0.6))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if n.unread {
+                markItemRead(n)
+            }
+            if let pid = n.postID, pid > 0 {
+                chrome.expand()
+                target = .post(pid: pid, floor: n.floor)
+            } else if let uid = n.uid, uid > 0 {
+                chrome.expand()
+                target = .user(uid: uid, name: "")
+            }
+        }
+    }
+
+    /// 乐观更新单条已读并异步提交服务端；接口失败回滚红点，
+    /// 成功后广播全局未读数刷新（消息页三宫格 + 底栏徽标）。
+    private func markItemRead(_ item: NoticeItem) {
+        if let idx = notices.firstIndex(where: { $0.id == item.id }) {
+            notices[idx].unread = false
+        }
+        guard let numericID = Int(item.id), numericID > 0 else { return }
+        let kindRaw = kind.rawValue
+        Task {
+            do {
+                try await MessageRepository().markNoticeViewed(type: kindRaw, ids: [numericID])
+                NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
+            } catch {
+                await MainActor.run {
+                    if let idx = notices.firstIndex(where: { $0.id == item.id }) {
+                        notices[idx].unread = true
+                    }
+                }
+            }
+        }
+    }
+
+    private func markAllRead() async {
+        guard !markingAll, hasUnread else { return }
+        markingAll = true
+        defer { markingAll = false }
+        let snapshot = notices
+        for i in notices.indices {
+            notices[i].unread = false
+        }
+        do {
+            try await MessageRepository().markAllNoticesViewed(type: kind.rawValue)
+            NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
+        } catch {
+            notices = snapshot
+            self.error = "标记全部已读失败：\(error.localizedDescription)"
+        }
     }
 
     private func load() async {
@@ -689,6 +777,7 @@ struct NoticeListView: View {
 struct ChatView: View {
     var thread: MessageThread
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
     @State private var messages: [ChatMessage] = []
     @State private var text = ""
     @State private var loading = false
@@ -698,40 +787,62 @@ struct ChatView: View {
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploadingImage = false
+    @State private var openPeerProfile = false
+
+    private var peerName: String {
+        sanitizedDisplayName(thread.name, uid: thread.uid)
+    }
 
     private var canSend: Bool {
-        !sending && !uploadingImage && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !sending && !uploadingImage
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 第 idx 条消息前是否显示居中时间分隔胶囊（首条 / 相隔 ≥5 分钟 /
+    /// 相对时间文案变化），取消每条气泡下方的重复时间。
+    private func shouldShowTimeHeader(at idx: Int) -> Bool {
+        guard idx > 0 else { return !messages[idx].timeText.isEmpty }
+        let curr = messages[idx]
+        let prev = messages[idx - 1]
+        if let d1 = prev.createdAt, let d2 = curr.createdAt {
+            return abs(d2.timeIntervalSince(d1)) >= 300
+        }
+        return curr.timeText != prev.timeText && !curr.timeText.isEmpty
+    }
+
+    /// 第 idx 条是否为同一发送方连续分组的首条（头像显示与气泡圆角）。
+    private func isGroupStart(at idx: Int) -> Bool {
+        guard idx > 0 else { return true }
+        if shouldShowTimeHeader(at: idx) { return true }
+        return messages[idx].mine != messages[idx - 1].mine
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 0) {
                         if loading && messages.isEmpty {
-                            ProgressView().padding(24)
+                            ProgressView().padding(28)
                         }
                         if !loading && messages.isEmpty && error == nil {
-                            Text("暂无私信记录").font(.footnote).foregroundColor(.secondary).padding(30)
+                            emptyPlaceholder
                         }
-                        ForEach(messages) { m in
-                            HStack {
-                                if m.mine { Spacer(minLength: 48) }
-                                VStack(alignment: m.mine ? .trailing : .leading, spacing: 3) {
-                                    ChatBubbleContent(text: m.text, mine: m.mine)
-                                    Text(m.timeText).font(.caption2).foregroundColor(.secondary)
-                                }
-                                if !m.mine { Spacer(minLength: 48) }
-                            }
-                            .id(m.id)
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, m in
+                            messageCell(idx: idx, message: m)
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
+                .background(Color(uiColor: .systemGroupedBackground))
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable { await load() }
                 .onChange(of: messages.count) { _, _ in
                     if let last = messages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -740,41 +851,35 @@ struct ChatView: View {
                 Text(error)
                     .font(.footnote)
                     .foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .systemGroupedBackground))
             }
 
-            HStack(spacing: 10) {
+            chatInputBar
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
                 Button {
-                    if NodeImageKey.isAuthorized { showPhotoPicker = true }
-                    else { showNodeImageAuth = true }
+                    openPeerProfile = true
                 } label: {
-                    if uploadingImage {
-                        ProgressView().controlSize(.small).frame(width: 28, height: 28)
-                    } else {
-                        Image(systemName: "photo")
-                            .font(.system(size: 20))
-                            .foregroundColor(.secondary)
-                            .frame(width: 28, height: 28)
+                    HStack(spacing: 8) {
+                        AvatarView(uid: thread.uid, pageURL: thread.avatarURL,
+                                   size: 26, name: peerName)
+                        Text(peerName)
+                            .font(settings.font(16, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
                     }
                 }
-                .accessibilityLabel("上传图片")
-                .disabled(uploadingImage || sending)
-
-                TextField("发送私信", text: $text, axis: .vertical)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color.secondary.opacity(0.1))
-                    .cornerRadius(20)
-
-                Button(sending ? "…" : settings.t("发送")) { Task { await send() } }
-                    .disabled(!canSend)
-                    .foregroundColor(canSend ? settings.accent : .secondary)
+                .buttonStyle(.plain)
             }
-            .padding(12)
         }
-        .navigationTitle(sanitizedDisplayName(thread.name, uid: thread.uid))
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $openPeerProfile) {
+            UserProfileView(uid: thread.uid, name: peerName)
+        }
         .hidesBottomBar()
         .task { await load() }
         .sheet(isPresented: $showNodeImageAuth) {
@@ -787,12 +892,138 @@ struct ChatView: View {
         }
     }
 
+    private var emptyPlaceholder: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 30))
+                .foregroundColor(Color.secondary.opacity(0.5))
+            Text("暂无私信记录，发一句打个招呼吧")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+    }
+
+    @ViewBuilder
+    private func messageCell(idx: Int, message m: ChatMessage) -> some View {
+        let showTime = shouldShowTimeHeader(at: idx)
+        let groupStart = isGroupStart(at: idx)
+        VStack(spacing: 0) {
+            if showTime {
+                Text(m.timeText)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    .padding(.top, idx == 0 ? 4 : 16)
+                    .padding(.bottom, 10)
+            }
+            ChatMessageRow(
+                message: m,
+                isGroupStart: groupStart,
+                peerUID: thread.uid,
+                peerName: peerName,
+                peerAvatarURL: thread.avatarURL,
+                myUID: session.currentUser?.uid ?? 0,
+                myName: session.currentUser?.displayName ?? "",
+                myAvatarURL: session.currentUser?.avatarURL,
+                onTapPeerAvatar: { openPeerProfile = true }
+            )
+            .padding(.top, showTime ? 0 : (groupStart ? 14 : 4))
+        }
+        .id(m.id)
+    }
+
+    private var chatInputBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(alignment: .bottom, spacing: 10) {
+                photoButton
+                TextField("发送私信…", text: $text, axis: .vertical)
+                    .font(settings.font(15))
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
+                    )
+                sendButton
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    private var photoButton: some View {
+        Button {
+            if NodeImageKey.isAuthorized { showPhotoPicker = true }
+            else { showNodeImageAuth = true }
+        } label: {
+            Group {
+                if uploadingImage {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(Color.secondary.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("上传图片")
+        .disabled(uploadingImage || sending)
+    }
+
+    private var sendButton: some View {
+        Button {
+            Task { await send() }
+        } label: {
+            Group {
+                if sending {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(canSend ? Color.white : Color.secondary)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .background(
+                Circle().fill(canSend ? settings.accent : Color.secondary.opacity(0.16))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .accessibilityLabel("发送")
+    }
+
     private func load() async {
         loading = true
         defer { loading = false }
         do {
             messages = try await MessageRepository().conversation(uid: thread.uid)
             error = nil
+            // 进入对话把对方未读私信标记已读（message/markViewed），
+            // 成功后广播刷新消息页与底栏未读数；标记失败不假清，
+            // 广播仍按服务端真实计数刷新。
+            let unreadIDs = messages
+                .filter { !$0.mine && !$0.viewed }
+                .compactMap { Int($0.id) }
+                .filter { $0 > 0 }
+            if !unreadIDs.isEmpty {
+                try? await MessageRepository().markMessagesViewed(ids: unreadIDs)
+            }
+            NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
@@ -807,7 +1038,15 @@ struct ChatView: View {
         defer { sending = false }
         do {
             try await MessageRepository().send(uid: thread.uid, content: trimmed)
-            messages.append(ChatMessage(id: UUID().uuidString, mine: true, text: trimmed, timeText: "just now"))
+            messages.append(
+                ChatMessage(
+                    id: UUID().uuidString,
+                    mine: true,
+                    text: trimmed,
+                    timeText: "just now",
+                    createdAt: Date()
+                )
+            )
             text = ""
         } catch {
             self.error = "发送失败：\(error.localizedDescription)"
@@ -836,10 +1075,49 @@ struct ChatView: View {
     }
 }
 
-/// 私信气泡渲染：自动拆分文本与 Markdown 图片 `![...](url)`
+/// 单条私信行：头像占位 + 气泡内容（对方头像点击进主页）
+private struct ChatMessageRow: View {
+    let message: ChatMessage
+    let isGroupStart: Bool
+    let peerUID: Int
+    let peerName: String
+    let peerAvatarURL: String?
+    let myUID: Int
+    let myName: String
+    let myAvatarURL: String?
+    let onTapPeerAvatar: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            if message.mine {
+                Spacer(minLength: 44)
+                ChatBubbleContent(text: message.text, mine: true, isGroupStart: isGroupStart)
+                if isGroupStart && myUID > 0 {
+                    AvatarView(uid: myUID, pageURL: myAvatarURL, size: 34, name: myName)
+                } else {
+                    Color.clear.frame(width: 34, height: 1)
+                }
+            } else {
+                if isGroupStart {
+                    Button(action: onTapPeerAvatar) {
+                        AvatarView(uid: peerUID, pageURL: peerAvatarURL, size: 34, name: peerName)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 34, height: 1)
+                }
+                ChatBubbleContent(text: message.text, mine: false, isGroupStart: isGroupStart)
+                Spacer(minLength: 44)
+            }
+        }
+    }
+}
+
+/// 私信气泡渲染：拆分文本与 Markdown 图片，非对称圆角，长按复制
 private struct ChatBubbleContent: View {
     let text: String
     let mine: Bool
+    let isGroupStart: Bool
     @EnvironmentObject var settings: AppSettings
 
     private enum Segment: Identifiable {
@@ -880,27 +1158,66 @@ private struct ChatBubbleContent: View {
         return out
     }
 
+    private var bubbleShape: UnevenRoundedRectangle {
+        let big: CGFloat = 18
+        let small: CGFloat = isGroupStart ? 6 : 14
+        return UnevenRoundedRectangle(
+            topLeadingRadius: mine ? big : small,
+            bottomLeadingRadius: big,
+            bottomTrailingRadius: big,
+            topTrailingRadius: mine ? small : big,
+            style: .continuous
+        )
+    }
+
     var body: some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
             ForEach(segments) { seg in
                 switch seg {
                 case .text(_, let str):
-                    Text(str)
-                        .font(settings.font(15))
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(mine ? Color.orange : Color.secondary.opacity(0.14))
-                        .foregroundColor(mine ? .white : .primary)
-                        .cornerRadius(16)
+                    textBubble(str)
                 case .image(_, let url):
-                    // 当前 RemoteImageView 只有 maxHeight 参数（无文档写的 maxWidth），
-                    // 用 maxHeight 封顶 + 外框限宽适配。
-                    RemoteImageView(url: url, maxHeight: 220,
-                                    allowLongImageFold: false)
+                    RemoteImageView(url: url, maxHeight: 220, allowLongImageFold: false)
                         .frame(maxWidth: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func textBubble(_ str: String) -> some View {
+        let accentGradient = LinearGradient(
+            colors: [settings.accent, settings.accent.opacity(0.86)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        Text(str)
+            .font(settings.font(15))
+            .lineSpacing(3)
+            .foregroundColor(mine ? Color.white : Color.primary)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .background {
+                if mine {
+                    bubbleShape.fill(accentGradient)
+                } else {
+                    bubbleShape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                }
+            }
+            .overlay {
+                if !mine {
+                    bubbleShape.stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+                }
+            }
+            .shadow(color: Color.black.opacity(mine ? 0.06 : 0.03), radius: 3, x: 0, y: 1)
+            .contextMenu {
+                Button {
+                    UIPasteboard.general.string = str
+                } label: {
+                    Label("复制文本", systemImage: "doc.on.doc")
+                }
+            }
     }
 }
 

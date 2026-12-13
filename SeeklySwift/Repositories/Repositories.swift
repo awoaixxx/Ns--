@@ -1065,6 +1065,11 @@ final class UploadSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable
     }
 }
 
+extension Notification.Name {
+    /// 通知或私信标记已读后广播，驱动 MessagesView 与底栏徽标立即刷新。
+    static let nsUnreadDidChange = Notification.Name("nsUnreadDidChange")
+}
+
 struct MessageRepository {
     func unreadCount() async -> Int {
         // {success, unreadCount:{message, atMe, reply, all}}
@@ -1108,7 +1113,7 @@ struct MessageRepository {
         let items = (obj as? [String: Any])?["data"] as? [[String: Any]] ?? []
         return items.map { d in
             let commenter = jsonInt(d, ["commenter_id"])
-            let floor = jsonInt(d, ["floor_id"]) ?? 0
+            let floor = jsonInt(d, ["floor_id", "floor"]) ?? 0
             let name = jsonStr(d, ["commenter_name"]) ?? ""
             return NoticeItem(
                 id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
@@ -1121,6 +1126,74 @@ struct MessageRepository {
                 avatarURL: commenter.map { "/avatar/\($0).png" },
                 unread: (jsonInt(d, ["viewed"]) ?? 1) == 0)
         }
+    }
+
+    /// 标记指定通知为已读（type: "mention" | "reply"；接口对照
+    /// 开源客户端 tyrad/nodeseek，回复字段服务端拼写为 replys）。
+    func markNoticeViewed(type: String, ids: [Int]) async throws {
+        let validIDs = ids.filter { $0 > 0 }
+        guard !validIDs.isEmpty else { return }
+        let path: String
+        let bodyKey: String
+        switch type {
+        case "mention":
+            path = "/api/notification/at-me/markViewed"
+            bodyKey = "atMe"
+        case "reply":
+            path = "/api/notification/reply-to-me/markViewed"
+            bodyKey = "replys"
+        default:
+            return
+        }
+        let obj = try await HTTPClient.shared.requestJSON(
+            path,
+            method: "POST",
+            body: [bodyKey: validIDs],
+            extra: [
+                "Referer": "\(NSConfig.base)/notification",
+                "Origin": NSConfig.base,
+                "csrf-token": DynamicSign.csrfToken()
+            ]
+        )
+        try checkSuccess(obj)
+    }
+
+    /// 将当前分类（@我 / 回复我的）全部未读通知标记为已读。
+    func markAllNoticesViewed(type: String) async throws {
+        let path: String
+        switch type {
+        case "mention": path = "/api/notification/at-me/markViewed?all=true"
+        case "reply": path = "/api/notification/reply-to-me/markViewed?all=true"
+        default: return
+        }
+        let obj = try await HTTPClient.shared.requestJSON(
+            path,
+            method: "POST",
+            body: [:],
+            extra: [
+                "Referer": "\(NSConfig.base)/notification",
+                "Origin": NSConfig.base,
+                "csrf-token": DynamicSign.csrfToken()
+            ]
+        )
+        try checkSuccess(obj)
+    }
+
+    /// 标记指定私信为已读（进对话页时调用）。
+    func markMessagesViewed(ids: [Int]) async throws {
+        let validIDs = ids.filter { $0 > 0 }
+        guard !validIDs.isEmpty else { return }
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/notification/message/markViewed",
+            method: "POST",
+            body: ["messages": validIDs],
+            extra: [
+                "Referer": "\(NSConfig.base)/notification",
+                "Origin": NSConfig.base,
+                "csrf-token": DynamicSign.csrfToken()
+            ]
+        )
+        try checkSuccess(obj)
     }
 
     func threads() async throws -> [MessageThread] {
@@ -1159,10 +1232,14 @@ struct MessageRepository {
         // uid 是对方：sender_id 不是对方即自己发的，不依赖
         // currentUser（未加载/切号时判 mine 会全错位）。
         return items.map { d in
-            ChatMessage(id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
-                        mine: jsonInt(d, ["sender_id"]).map { $0 != uid } ?? false,
-                        text: jsonStr(d, ["content"]) ?? "",
-                        timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""))
+            let rawTime = jsonStr(d, ["created_at"]) ?? ""
+            return ChatMessage(
+                id: jsonInt(d, ["id"]).map(String.init) ?? UUID().uuidString,
+                mine: jsonInt(d, ["sender_id"]).map { $0 != uid } ?? false,
+                text: jsonStr(d, ["content"]) ?? "",
+                timeText: englishRelative(rawTime),
+                createdAt: parseNSDate(rawTime),
+                viewed: (jsonInt(d, ["viewed"]) ?? 1) != 0)
         }
     }
 

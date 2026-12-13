@@ -120,6 +120,10 @@ struct RootView: View {
         .onChange(of: chrome.pushedDepth) { _, depth in
             depthByTab[tab] = depth
         }
+        .onReceive(NotificationCenter.default.publisher(for: .nsUnreadDidChange)) { _ in
+            // 通知/私信标记已读后底栏「消息」红点立即同步。
+            Task { unread = await MessageRepository().unreadCount() }
+        }
     }
 
     @ViewBuilder

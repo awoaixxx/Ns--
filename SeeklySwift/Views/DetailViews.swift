@@ -178,45 +178,70 @@ final class DetailViewModel: ObservableObject {
             guard let floor = initialFloor, floor > 0 else { return }
             let targetPage = max(1, (floor - 1) / 10 + 1)
             let clampedPage = min(targetPage, max(first.totalPages, 1))
-            guard clampedPage > 1 else { return }
 
-            if pageMode {
-                if var target = try? await PostRepository().detail(
-                    id: postID, page: clampedPage) {
-                    preserveMain(into: &target)
-                    detail = target
-                    ingest(target, reset: false)
-                    loadedPages = clampedPage
-                    scheduleMetaFill(for: target)
-                }
-            } else {
-                if clampedPage <= 5 {
-                    // 并发拉取 2...clampedPage，不再串行逐页等
-                    // （跳第 4~5 页耗时不再乘以页数）。
-                    let pid = postID
-                    let extras: [(Int, PostDetail)] = await withTaskGroup(of: (Int, PostDetail?).self) { group in
-                        for pg in 2...clampedPage {
-                            group.addTask {
-                                (pg, try? await PostRepository().detail(id: pid, page: pg))
-                            }
-                        }
-                        var out: [(Int, PostDetail)] = []
-                        for await (pg, res) in group {
-                            if let res { out.append((pg, res)) }
-                        }
-                        return out.sorted { $0.0 < $1.0 }
+            if clampedPage > 1 {
+                if pageMode {
+                    if var target = try? await PostRepository().detail(
+                        id: postID, page: clampedPage) {
+                        preserveMain(into: &target)
+                        detail = target
+                        ingest(target, reset: false)
+                        loadedPages = clampedPage
+                        scheduleMetaFill(for: target)
                     }
-                    for (_, extra) in extras { ingest(extra, reset: false) }
-                } else if let target = try? await PostRepository().detail(
-                    id: postID, page: clampedPage) {
-                    ingest(target, reset: false)
+                } else {
+                    if clampedPage <= 5 {
+                        // 并发拉取 2...clampedPage，不再串行逐页等
+                        // （跳第 4~5 页耗时不再乘以页数）。
+                        let pid = postID
+                        let extras: [(Int, PostDetail)] = await withTaskGroup(of: (Int, PostDetail?).self) { group in
+                            for pg in 2...clampedPage {
+                                group.addTask {
+                                    (pg, try? await PostRepository().detail(id: pid, page: pg))
+                                }
+                            }
+                            var out: [(Int, PostDetail)] = []
+                            for await (pg, res) in group {
+                                if let res { out.append((pg, res)) }
+                            }
+                            return out.sorted { $0.0 < $1.0 }
+                        }
+                        for (_, extra) in extras { ingest(extra, reset: false) }
+                    } else if let target = try? await PostRepository().detail(
+                        id: postID, page: clampedPage) {
+                        ingest(target, reset: false)
+                    }
+                    loadedPages = clampedPage
                 }
-                if var merged = detail {
-                    merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
-                    detail = merged
-                    scheduleMetaFill(for: merged)
+            }
+
+            // 邻页兜底：删楼或主楼编号偏移时目标 floor 可能落在
+            // clampedPage ± 1 页，缺失才补拉，不多发请求。
+            if allByFloor[floor] == nil {
+                let total = max(detail?.totalPages ?? first.totalPages, 1)
+                let candidates = [clampedPage - 1, clampedPage + 1]
+                    .filter { $0 >= 1 && $0 <= total && $0 != clampedPage }
+                for pg in candidates {
+                    if var neighbor = try? await PostRepository().detail(id: postID, page: pg) {
+                        if pageMode {
+                            preserveMain(into: &neighbor)
+                            detail = neighbor
+                            ingest(neighbor, reset: false)
+                            loadedPages = pg
+                        } else {
+                            ingest(neighbor, reset: false)
+                            loadedPages = max(loadedPages, pg)
+                        }
+                        scheduleMetaFill(for: neighbor)
+                        if allByFloor[floor] != nil { break }
+                    }
                 }
-                loadedPages = clampedPage
+            }
+
+            if !pageMode, var merged = detail {
+                merged.comments = allByFloor.values.sorted { $0.floor < $1.floor }
+                detail = merged
+                scheduleMetaFill(for: merged)
             }
         } catch {
             self.error = error.localizedDescription
@@ -382,6 +407,19 @@ final class DetailViewModel: ObservableObject {
     /// 连续滚动：全部已加载评论建树，父楼未加载的子楼暂作根楼。
     /// 翻页：根楼只取当前页（父楼不在本页的子楼在本页作根楼显示，
     /// 带「回复 @对方」），其后代从全部已加载页里平铺挂在它下一层。
+    /// 包含 targetFloor 的根楼号（目标本身是根楼返回自身，
+    /// 在楼中楼内返回父根楼，找不到返回 nil）：跳楼层先物化根楼。
+    func rootFloorContaining(_ targetFloor: Int, pageMode: Bool) -> Int? {
+        let tree = commentTree(pageMode: pageMode)
+        for root in tree {
+            if root.floor == targetFloor { return root.floor }
+            if root.children.contains(where: { $0.floor == targetFloor }) {
+                return root.floor
+            }
+        }
+        return nil
+    }
+
     func commentTree(pageMode: Bool) -> [CommentItem] {
         if let cachedTree, cachedTreeVersion == treeVersion,
            cachedTreePageMode == pageMode {
@@ -569,24 +607,13 @@ struct PostDetailView: View {
                 .task {
                     Task { await vm.loadUserRelationsIfNeeded() }
                     guard vm.detail == nil else { return }
-                    await vm.load(initialFloor: initialFloor,
-                                  pageMode: settings.commentMode != "scroll")
+                    let isPageMode = settings.commentMode != "scroll"
+                    await vm.load(initialFloor: initialFloor, pageMode: isPageMode)
                     guard let floor = initialFloor, floor > 0,
                           !didJumpToInitialFloor else { return }
                     didJumpToInitialFloor = true
-                    // 等 LazyVStack 完成首帧布局再定位；楼层不存在/
-                    // 已删时 scrollTo 无此 id 自动无操作，不卡死。
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo("floor-\(floor)", anchor: .center)
-                    }
-                    highlightedFloor = floor
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
-                    if !Task.isCancelled, highlightedFloor == floor {
-                        withAnimation(.easeOut(duration: 0.4)) {
-                            highlightedFloor = nil
-                        }
-                    }
+                    await scrollToInitialFloor(proxy: proxy, floor: floor,
+                                               pageMode: isPageMode)
                 }
             }
             replyBar
@@ -765,6 +792,37 @@ struct PostDetailView: View {
     }
 
     /// 主楼/评论「+ / ✓」关注：未登录先登录，成功/失败都 toast 真实结果。
+    /// 多阶段稳健跳楼层：先物化根楼（兼容 LazyVStack 与楼中楼），
+    /// 再精确定位，图片排版完成后二次校准防漂移；楼层不存在/
+    /// 已删时 scrollTo 无此 id 自动无操作，不卡死。
+    @MainActor
+    private func scrollToInitialFloor(proxy: ScrollViewProxy, floor: Int,
+                                      pageMode: Bool) async {
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled else { return }
+        if let rootFloor = vm.rootFloorContaining(floor, pageMode: pageMode),
+           rootFloor != floor {
+            proxy.scrollTo("floor-\(rootFloor)", anchor: .top)
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+        }
+        withAnimation(.easeInOut(duration: 0.3)) {
+            proxy.scrollTo("floor-\(floor)", anchor: .center)
+        }
+        highlightedFloor = floor
+        try? await Task.sleep(nanoseconds: 380_000_000)
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            proxy.scrollTo("floor-\(floor)", anchor: .center)
+        }
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        if !Task.isCancelled, highlightedFloor == floor {
+            withAnimation(.easeOut(duration: 0.4)) {
+                highlightedFloor = nil
+            }
+        }
+    }
+
     private func handleFollowTap(uid: Int, name: String) {
         guard session.isLoggedIn else { showLogin = true; return }
         Task {

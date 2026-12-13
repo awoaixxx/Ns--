@@ -380,6 +380,10 @@ struct ChatMessage: Identifiable, Hashable {
     var mine: Bool
     var text: String
     var timeText: String
+    /// 解析后的原始时间（私信页按 5 分钟间隔聚合时间分隔胶囊）。
+    var createdAt: Date? = nil
+    /// 服务端已读标记（进对话后把对方未读私信 markViewed）。
+    var viewed: Bool = true
 }
 
 enum Category: String, CaseIterable, Identifiable {

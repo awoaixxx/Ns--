@@ -1040,3 +1040,57 @@ SOFTWARE.
 - 沙箱被 Cloudflare 挡，/api/progress/today 与投票
   接口真实响应、滑到底修复的真机手感验证不了，未真机
   测过，以真机为准。
+
+## 1.1.38 记录（2026-12-13）
+
+- 1.1.37 构建失败根因与修复（sry 文档复盘）：连续 5 次
+  失败——VoteCreateModalView body 嵌套过深类型推断超时、
+  卡片填充色 .opacity 缺显式类型重载歧义、.background
+  圆角矩形填充色推断歧义、选项行表达式过复杂、
+  withAnimation 内 options.remove(at:) 返回值推断歧义
+  （ambiguous use of 'remove(at:)'）；main 77f859f 改
+  `_ = options.remove(at: idx)` 丢弃返回值后 run
+  49063057256 BUILD SUCCEEDED，1.1.37 代码已在仓库，
+  只是 IPA 未下载交付。防踩坑规范：withAnimation 内带
+  返回值方法用 `_ =` 丢弃、复杂视图拆小计算属性/私有
+  struct、背景描边色显式 Color 不裸写 .opacity。本版
+  以仓库 77f859f 为准同步本地（核对 22 文件一致、
+  投票浮窗/今日进度官方接口/滑到底修复都在）再叠加。
+- @我/回复我已读同步：MessageRepository 新增
+  markNoticeViewed（POST /api/notification/at-me/
+  markViewed {"atMe":[id]}、reply-to-me/markViewed
+  {"replys":[id]}，注意 replys 拼写）、
+  markAllNoticesViewed（?all=true）、markMessagesViewed
+  （message/markViewed {"messages":[id]}），均带
+  Referer/Origin/csrf-token 头（接口对照开源客户端
+  tyrad/nodeseek，MIT）；notifications 楼层解析兜底
+  floor_id→floor。NoticeListView 点击通知乐观清红点
+  并提交已读、失败回滚红点，右上角「全部已读」
+  乐观清零失败回滚+报错；成功广播 nsUnreadDidChange，
+  MessagesView 三宫格角标与底栏消息徽标实时刷新，
+  从通知/私信返回消息首页也刷新角标。适配：私信进
+  对话页把对方未读消息 markMessagesViewed 后广播
+  （文档列了 message 接口但代码未接，本版接上；
+  ChatMessage 新增 viewed 字段，标记失败不假清，
+  广播按服务端真实计数刷新）。
+- @我/回复我进帖子定位楼层修复：DetailViewModel
+  load 目标楼层缺失时邻页兜底（clampedPage±1，删楼/
+  编号偏移），新增 rootFloorContaining 找父根楼；
+  PostDetailView 三阶段跳楼层（等首帧→先滚父根楼
+  物化 LazyVStack 子楼→滚目标楼层居中高亮→380ms
+  后二次校准防图片排版漂移→2.5 秒淡出高亮），
+  楼中楼自动展开沿用 autoExpandForFloor。
+- 私信对话页 ChatView UI 优化：systemGroupedBackground
+  分组画布、居中时间分隔胶囊（首条/相隔≥5 分钟/
+  文案变化，ChatMessage 新增 createdAt，取消气泡下
+  重复时间）、连续消息分组（同组间距 4、跨组 14，
+  组首 34pt 头像、非对称气泡圆角，对方头像与导航栏
+  头像+昵称点击进主页）、对方气泡卡片白+细描边、
+  自己气泡主题色渐变、毛玻璃底部输入栏+圆形上箭头
+  发送按钮、长按复制、随滑收键盘。拆小视图
+  ChatMessageRow/ChatBubbleContent/messageCell/
+  chatInputBar 防类型推断超时。私信发图（NodeImage
+  授权/上传插入 Markdown 图）与气泡图片渲染不变。
+- 沙箱被 Cloudflare 挡，markViewed 接口真实响应、
+  红点/角标联动、跳楼层与私信 UI 真机效果验证不了，
+  未真机测过，以真机为准。
