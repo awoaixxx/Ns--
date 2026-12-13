@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Release version to publish (e.g. 1.1.39); empty = build only"
+        description: "Release version to publish (e.g. 1.0); empty = build only"
         required: false
         default: ""
         type: string
@@ -46,8 +46,8 @@ jobs:
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
           mkdir -p Payload dist
           cp -R "$APP" Payload/
-          zip -qry "dist/SeeklySwift-$VERSION.ipa" Payload
-          shasum -a 256 "dist/SeeklySwift-$VERSION.ipa" | tee dist/sha256.txt
+          zip -qry "dist/Ns---$VERSION.ipa" Payload
+          shasum -a 256 "dist/Ns---$VERSION.ipa" | tee dist/sha256.txt
           ls -la dist
       - name: Publish IPA to GitHub Release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_version != '' }}
@@ -58,10 +58,9 @@ jobs:
           set -euo pipefail
           VERSION="${RELEASE_VERSION#v}"
           TAG="v$VERSION"
-          SRC="dist/SeeklySwift-$VERSION.ipa"
-          IPA="dist/NSMJ-$VERSION.ipa"
+          SRC="dist/Ns---$VERSION.ipa"
+          IPA="dist/Ns---$VERSION.ipa"
           test -f "$SRC"
-          cp "$SRC" "$IPA"
           shasum -a 256 "$IPA"
           ls -la "$IPA"
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -69,7 +68,7 @@ jobs:
             gh release edit "$TAG" --draft=false
           else
             gh release create "$TAG" "$IPA" \
-              --title "NSMJ $VERSION" \
+              --title "Ns-- $VERSION" \
               --generate-notes \
               --target "$GITHUB_SHA"
           fi
