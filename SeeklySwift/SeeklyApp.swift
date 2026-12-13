@@ -76,15 +76,23 @@ struct RootView: View {
             // popping back to the root restores it in its prior
             // expanded/shrunk state.
             if chrome.pushedDepth == 0 {
-                tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
-                    .padding(.leading, 18 - 2 * chromeProgress)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, bottomBarBottomInset)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    // Slide only, no opacity: alpha on an ancestor of the
-                    // glass breaks its backdrop sampling (zhihu glass
-                    // mode hides by translation only).
-                    .transition(.move(edge: .bottom))
+                // Full-height VStack + Spacer so ignoresSafeArea on the
+                // greedy container truly extends to the physical bottom
+                // edge; on the fixed-height tabBar alone it was a no-op
+                // and the bar sat at safeArea(34) + inset(21) = 55pt.
+                // Spacer does not intercept touches above the bar.
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
+                        .padding(.leading, 18 - 2 * chromeProgress)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, bottomBarBottomInset)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                // Slide only, no opacity: alpha on an ancestor of the
+                // glass breaks its backdrop sampling (zhihu glass
+                // mode hides by translation only).
+                .transition(.move(edge: .bottom))
             }
         }
         .background(SwipeBackEnabler())
