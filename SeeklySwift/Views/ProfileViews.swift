@@ -595,6 +595,19 @@ struct ProfileView: View {
                 rowLabel("通知提醒", icon: "bell.fill", color: .purple, chevron: true)
             }.buttonStyle(.plain)
             rowDivider
+            NavigationLink { KeywordBlockSettingsView() } label: {
+                rowLabel(
+                    "关键词屏蔽",
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    color: .red,
+                    subtitle: settings.blockedKeywordsEnabled
+                        && !settings.blockedKeywords.isEmpty
+                        ? "已启用 \(settings.blockedKeywords.count) 个关键词"
+                        : "按标题关键词自动隐藏帖子",
+                    chevron: true
+                )
+            }.buttonStyle(.plain)
+            rowDivider
             navRow("清理图片缓存（含头像）", icon: "trash", color: .gray) {
                 Task { await ImageLoader.shared.clearDisk(); showToast("图片与头像缓存已清理") }
             }
@@ -918,7 +931,13 @@ struct BlockedListView: View {
         .hidesBottomBar()
         .glassBackButton()
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                NavigationLink {
+                    KeywordBlockSettingsView()
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+                .accessibilityLabel("关键词屏蔽")
                 Button { showAdd = true } label: { Image(systemName: "plus") }
             }
         }
@@ -954,6 +973,126 @@ struct BlockedListView: View {
             members.removeAll { $0.id == m.id }
             toast = "已解除屏蔽 \(m.displayName)"
         } catch { toast = "解除失败：\(error.localizedDescription)" }
+    }
+}
+
+
+// MARK: - 关键词屏蔽管理
+struct KeywordBlockSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+    @State private var inputText = ""
+    @State private var showClearConfirm = false
+    @FocusState private var inputFocused: Bool
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("开启关键词屏蔽", isOn: $settings.blockedKeywordsEnabled)
+                    .tint(settings.accent)
+                Toggle("同时过滤置顶帖",
+                       isOn: $settings.blockedKeywordsIncludePinned)
+                    .tint(settings.accent)
+                    .disabled(!settings.blockedKeywordsEnabled)
+                Toggle("同时过滤搜索与热榜",
+                       isOn: $settings.blockedKeywordsIncludeSearch)
+                    .tint(settings.accent)
+                    .disabled(!settings.blockedKeywordsEnabled)
+            } footer: {
+                Text("帖子标题包含任一关键词时自动隐藏（不区分大小写），即时生效且不影响论坛原数据。")
+            }
+
+            Section {
+                HStack(spacing: 10) {
+                    TextField("输入关键词（可用逗号分隔多个）", text: $inputText)
+                        .focused($inputFocused)
+                        .submitLabel(.done)
+                        .onSubmit { addKeywords() }
+                    Button("添加") { addKeywords() }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            inputText
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .isEmpty
+                                ? Color.gray.opacity(0.35)
+                                : settings.accent,
+                            in: Capsule()
+                        )
+                        .buttonStyle(.plain)
+                        .disabled(inputText
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .isEmpty)
+                }
+            } header: {
+                Text("添加关键词")
+            }
+
+            Section {
+                if settings.blockedKeywords.isEmpty {
+                    Text("暂无屏蔽关键词")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(settings.blockedKeywords, id: \.self) { kw in
+                        HStack {
+                            Image(systemName: "nosign")
+                                .font(.system(size: 13))
+                                .foregroundColor(Color.red.opacity(0.85))
+                            Text(kw)
+                                .foregroundColor(settings.blockedKeywordsEnabled
+                                                 ? Color.primary
+                                                 : Color.secondary)
+                            Spacer()
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button("删除", role: .destructive) {
+                                withAnimation {
+                                    settings.removeBlockedKeyword(kw)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        settings.removeBlockedKeywords(at: offsets)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("已屏蔽列表（\(settings.blockedKeywords.count)）")
+                    Spacer()
+                    if !settings.blockedKeywords.isEmpty {
+                        Button("全部清空", role: .destructive) {
+                            showClearConfirm = true
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+        .navigationTitle("关键词屏蔽")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .glassBackButton()
+        .confirmationDialog("清空全部屏蔽关键词？",
+                            isPresented: $showClearConfirm,
+                            titleVisibility: .visible) {
+            Button("全部清空", role: .destructive) {
+                withAnimation { settings.clearBlockedKeywords() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清空后被隐藏的帖子会立即恢复显示。")
+        }
+    }
+
+    private func addKeywords() {
+        let added = settings.addBlockedKeywords(from: inputText)
+        if added > 0 {
+            inputText = ""
+            inputFocused = false
+        }
     }
 }
 

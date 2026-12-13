@@ -59,6 +59,18 @@ struct SearchView: View {
 
     private var currentHot: [PostSummary] { hotCache[hotPeriod] ?? [] }
 
+    /// 关键词屏蔽视图层过滤（受「同时过滤搜索与热榜」开关控制）
+    private var visibleHot: [PostSummary] {
+        settings.blockedKeywordsIncludeSearch
+            ? currentHot.filter { !settings.isPostBlocked($0) }
+            : currentHot
+    }
+    private var visibleResults: [PostSummary] {
+        settings.blockedKeywordsIncludeSearch
+            ? results.filter { !settings.isPostBlocked($0) }
+            : results
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -140,7 +152,13 @@ struct SearchView: View {
                             .foregroundColor(.secondary)
                             .padding(24)
                         } else {
-                            ForEach(Array(currentHot.prefix(20).enumerated()), id: \.element.id) { i, post in
+                            if visibleHot.isEmpty {
+                                Text("热榜帖子已被关键词屏蔽")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                    .padding(24)
+                            }
+                            ForEach(Array(visibleHot.prefix(20).enumerated()), id: \.element.id) { i, post in
                                 HStack(spacing: 4) {
                                     Text(verbatim: String(i + 1))
                                         .font(.system(size: 15, weight: .bold))
@@ -163,7 +181,13 @@ struct SearchView: View {
                             .foregroundColor(.secondary)
                             .padding(16)
                     }
-                    ForEach(results, id: \.listID) { post in
+                    if !results.isEmpty && visibleResults.isEmpty && !loading {
+                        Text("搜索结果已被关键词屏蔽")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .padding(24)
+                    }
+                    ForEach(visibleResults, id: \.listID) { post in
                         VStack(spacing: 0) {
                             PostRow(post: post,
                                     onOpen: { target = .post(post); local.recordView(post) })

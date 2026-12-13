@@ -116,6 +116,74 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.notifyKeyword") var notifyKeyword = false
     @AppStorage("set.notifyInbox") var notifyInbox = false
     @AppStorage("set.keywords") var keywordsText = ""
+
+    // MARK: - 关键词屏蔽帖子（与通知关键词 set.keywords 独立）
+    @AppStorage("set.blockedKeywordsEnabled") var blockedKeywordsEnabled = true
+    @AppStorage("set.blockedKeywordsRaw") var blockedKeywordsRaw = ""
+    @AppStorage("set.blockedKeywordsIncludePinned") var blockedKeywordsIncludePinned = false
+    @AppStorage("set.blockedKeywordsIncludeSearch") var blockedKeywordsIncludeSearch = true
+
+    /// 已生效的屏蔽关键词数组（按换行存储，自动去空）
+    var blockedKeywords: [String] {
+        blockedKeywordsRaw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 添加一个或多个关键词（支持换行、英文/中文逗号、顿号分隔），自动大小写无关去重
+    @discardableResult
+    func addBlockedKeywords(from input: String) -> Int {
+        let separators = CharacterSet(charactersIn: ",，、\n\r")
+        let incoming = input
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !incoming.isEmpty else { return 0 }
+        var list = blockedKeywords
+        var existingLower = Set(list.map { $0.lowercased() })
+        var added = 0
+        for kw in incoming {
+            let key = kw.lowercased()
+            if existingLower.insert(key).inserted {
+                list.append(kw)
+                added += 1
+            }
+        }
+        if added > 0 {
+            blockedKeywordsRaw = list.joined(separator: "\n")
+        }
+        return added
+    }
+
+    /// 删除指定关键词
+    func removeBlockedKeyword(_ keyword: String) {
+        let list = blockedKeywords.filter { $0 != keyword }
+        blockedKeywordsRaw = list.joined(separator: "\n")
+    }
+
+    /// 按索引批量删除（供 SwiftUI List `.onDelete` 使用）
+    func removeBlockedKeywords(at offsets: IndexSet) {
+        var list = blockedKeywords
+        list.remove(atOffsets: offsets)
+        blockedKeywordsRaw = list.joined(separator: "\n")
+    }
+
+    /// 清空全部屏蔽关键词
+    func clearBlockedKeywords() {
+        blockedKeywordsRaw = ""
+    }
+
+    /// 判断帖子是否命中关键词屏蔽（不区分大小写匹配标题）
+    func isPostBlocked(_ post: PostSummary, isPinned: Bool = false) -> Bool {
+        guard blockedKeywordsEnabled else { return false }
+        if isPinned && !blockedKeywordsIncludePinned { return false }
+        let keywords = blockedKeywords
+        guard !keywords.isEmpty else { return false }
+        return keywords.contains { kw in
+            post.title.localizedCaseInsensitiveContains(kw)
+        }
+    }
     @AppStorage("set.sort") var sortRaw = SortMode.newPost.rawValue
 
     // MARK: 首页板块排序与隐藏

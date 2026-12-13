@@ -165,6 +165,20 @@ final class HomeViewModel: ObservableObject {
             feeds[cat] = updated
         }
     }
+
+    /// 列表被关键词过滤后可见条数不足时，主动补拉下一页。
+    /// 失败不推进 page（哨兵 task id 不变，不会死循环重试）；
+    /// 拉到空页由 load 置 ended，补页自然停止。
+    func loadNextPageIfNeeded(category cat: Category) async {
+        let st = state(for: cat)
+        guard !st.ended, !st.loading, st.error == nil else { return }
+        let nextPage = st.page + 1
+        if await load(category: cat, reset: false, targetPage: nextPage) {
+            var updated = state(for: cat)
+            updated.page = nextPage
+            feeds[cat] = updated
+        }
+    }
 }
 
 struct HomeView: View {
@@ -422,6 +436,12 @@ private struct CategoryFeedPage: View {
 
     var body: some View {
         let st = vm.state(for: category)
+        // 视图层实时过滤：不破坏底层缓存，增删关键词立即生效，
+        // 删词后被隐藏帖子无需重新请求即可恢复。
+        let visiblePinned = st.pinned.filter {
+            !settings.isPostBlocked($0, isPinned: true)
+        }
+        let visiblePosts = st.posts.filter { !settings.isPostBlocked($0) }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -437,9 +457,9 @@ private struct CategoryFeedPage: View {
                         .padding(.vertical, 10)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    if !st.pinned.isEmpty {
+                    if !visiblePinned.isEmpty {
                         PinnedPostCarousel(
-                            posts: st.pinned,
+                            posts: visiblePinned,
                             autoPlayAllowed: vm.category == category
                                 && chrome.topOffset < 20,
                             onOpen: onOpen
@@ -463,7 +483,7 @@ private struct CategoryFeedPage: View {
                         }
                         .padding(30)
                     }
-                    ForEach(st.posts, id: \.listID) { post in
+                    ForEach(visiblePosts, id: \.listID) { post in
                         VStack(spacing: 0) {
                             PostRow(post: post, onOpen: { onOpen(post) })
                             Divider().padding(.leading, 16)
@@ -472,6 +492,18 @@ private struct CategoryFeedPage: View {
                             await vm.loadMoreIfNeeded(category: category,
                                                       current: post)
                         }
+                    }
+                    // 过滤后可见条数过少时自动补拉下一页，防滚动卡死；
+                    // 仅当前板块触发，相邻预加载页不后台连环请求；
+                    // 出错时停（error 非空），避免失败死循环。
+                    if vm.category == category, !st.ended, !st.loading,
+                       st.error == nil, !st.posts.isEmpty,
+                       visiblePosts.count < 12 {
+                        Color.clear
+                            .frame(height: 1)
+                            .task(id: "\(st.page)-\(visiblePosts.count)") {
+                                await vm.loadNextPageIfNeeded(category: category)
+                            }
                     }
                     if st.loading && !st.posts.isEmpty {
                         ProgressView().padding(20)
