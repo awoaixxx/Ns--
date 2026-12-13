@@ -1342,3 +1342,38 @@ SOFTWARE.
 - 版本 1.5（build 6），本版只构建不发 Release。
 - 沙箱验证不了真机渲染与玻璃折射，未真机
   测过，以真机为准。
+
+## 1.6 记录（2026-12-13）
+
+- 顶栏选中胶囊平滑滑动（sry 文档，参考
+  zhihu-minus-minus 录屏效果）：categoryBar
+  选中 pill 改条件渲染 Capsule +
+  matchedGeometryEffect(categoryPill)，点选与
+  左右滑板块时胶囊在板块间平滑滑移；顶栏包
+  ScrollViewReader，选中变化自动 scrollTo
+  居中。统一弹簧 response 0.30 / damping 0.82。
+- 底栏 Tab 选中胶囊平滑滑动：tabButton 选中
+  背景改 Capsule + matchedGeometryEffect
+  (bottomTabPill)，切换动画统一同一弹簧；
+  缩回时胶囊透明度随进度淡出，缩回小胶囊
+  手动点展开不受影响。
+- 首页板块左右滑动：HomeViewModel 升级为按
+  Category 独立缓存 CategoryFeedState（帖子/
+  置顶/页码/排序/加载态各自独立，每板块在途
+  任务与 token 防旧请求覆盖），HomeView 改
+  TabView page 分页、每页 CategoryFeedPage
+  独立滚动/下拉刷新/顶底栏追踪
+  (home-<板块>)；已访板块秒切保留数据与滚动
+  位置，未访板块骨架屏（6 张灰卡脉冲）再出
+  列表；点顶栏驱动分页滑动。置顶轮播仅当前
+  板块自动播放。切排序当前板块立即重拉、其余
+  板块滑入时因 loadedSort 不一致自动刷新；
+  板块排序/隐藏联动分页顺序，隐藏当前板块
+  切回第一个可见。适配：切号/退出整表缓存
+  失效（generation 代次，旧账号请求晚到不
+  回写）并按新账号重拉当前板块；悬浮按钮抽
+  独立小视图、刷新改 scrollTopTick 驱动当前
+  页滚回顶部；骨架卡补 Spacer 防宽度收缩。
+- 版本 1.6（build 7），本版只构建不发 Release。
+- 沙箱验证不了真机手势与动画，未真机测过，
+  以真机为准。

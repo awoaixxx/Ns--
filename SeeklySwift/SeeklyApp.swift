@@ -41,6 +41,7 @@ struct RootView: View {
     // drives the same controller this root view renders from.
     @StateObject private var chrome = ScrollChromeController.shared
     @State private var unread = 0
+    @Namespace private var bottomTabNS
     @State private var checkInToast: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -241,7 +242,7 @@ struct RootView: View {
                 chrome.expandBottomBar()
             } else {
                 visited.insert(t)
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = t }
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) { tab = t }
             }
         } label: {
             VStack(spacing: 2) {
@@ -254,10 +255,15 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: height - 8)
-            // zhihu-minus-minus bottomIndicator: primary_26 capsule
-            // behind the selected tab, fading out as the bar shrinks.
-            .background(selected ? settings.accent.opacity(0.26 * Double(1 - p)) : Color.clear)
-            .clipShape(Capsule())
+            // 选中胶囊 matchedGeometry 平滑滑动（1.6）；缩回时
+            // 透明度随 p 淡出，缩回小胶囊态不受影响。
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(settings.accent.opacity(0.26 * Double(1 - p)))
+                        .matchedGeometryEffect(id: "bottomTabPill", in: bottomTabNS)
+                }
+            }
             .overlay(alignment: .topTrailing) { unreadBadge(for: t, opacity: labelOpacity) }
         }
         .foregroundColor(selected ? settings.accent : .primary)

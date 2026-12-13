@@ -7,86 +7,136 @@ struct RefreshBanner: Equatable {
     let text: String
 }
 
+/// 单个板块的独立列表状态：左右滑动时相邻页面同时保留各自
+/// 内容，已访板块秒切、未访板块骨架屏（1.6）。
+struct CategoryFeedState {
+    var posts: [PostSummary] = []
+    var pinned: [PostSummary] = []
+    var loading = false
+    var refreshing = false
+    var error: String? = nil
+    var page = 1
+    var ended = false
+    var loadedSort: SortMode? = nil
+    var loadedOnce = false
+}
+
 @MainActor
 final class HomeViewModel: ObservableObject {
-    @Published var posts: [PostSummary] = []
-    @Published var pinned: [PostSummary] = []
-    @Published var loading = false
-    @Published var refreshing = false
-    @Published var error: String?
+    @Published var feeds: [Category: CategoryFeedState] = [:]
     @Published var category: Category = .all
     @Published var sort: SortMode = .newPost
-    private var page = 1
-    private var ended = false
+    @Published var refreshBanner: RefreshBanner?
+
     private let repo = PostRepository()
-    /// 在途加载任务与代次号：reset（切分类/排序/刷新）先取消旧任务，
-    /// 回写前校验 token，旧请求晚到也不能覆盖新分类列表。
-    private var loadTask: Task<Bool, Never>?
-    private var loadToken = 0
+    /// 每板块在途任务与代次号：reset 先取消旧任务，回写前校验
+    /// token，旧请求晚到也不能覆盖该板块新列表。
+    private var loadTasks: [Category: Task<Bool, Never>] = [:]
+    private var loadTokens: [Category: Int] = [:]
+    /// 切号代次：切号后整表缓存失效，旧账号请求晚到不回写。
+    private var generation = 0
+    private var bannerTask: Task<Void, Never>?
+
+    func state(for cat: Category) -> CategoryFeedState {
+        feeds[cat] ?? CategoryFeedState()
+    }
+
+    /// 切号/退出：取消全部在途请求并清空各板块缓存。
+    func invalidateAll() {
+        generation += 1
+        for task in loadTasks.values { task.cancel() }
+        loadTasks.removeAll()
+        feeds.removeAll()
+        refreshBanner = nil
+    }
+
+    /// 滑入某板块时按需加载：已加载且排序一致直接复用缓存。
+    func loadIfNeeded(category cat: Category) async {
+        let s = state(for: cat)
+        if s.loadedOnce && s.loadedSort == sort && !s.posts.isEmpty { return }
+        if s.loading && s.loadedSort == sort { return }
+        await load(category: cat, reset: true)
+    }
 
     @discardableResult
-    func load(reset: Bool = true, targetPage: Int? = nil) async -> Bool {
+    func load(category cat: Category? = nil, reset: Bool = true,
+              targetPage: Int? = nil) async -> Bool {
+        let targetCat = cat ?? category
+        var cur = state(for: targetCat)
         if reset {
-            loadTask?.cancel()
-        } else if loading {
+            loadTasks[targetCat]?.cancel()
+        } else if cur.loading {
             return false
         }
-        loadToken += 1
-        let token = loadToken
-        if reset { page = 1; ended = false }
-        let requestPage = reset ? 1 : (targetPage ?? page)
-        let requestCategory = category
+        let nextToken = (loadTokens[targetCat] ?? 0) + 1
+        loadTokens[targetCat] = nextToken
+        let gen = generation
+        if reset { cur.page = 1; cur.ended = false }
+        let requestPage = reset ? 1 : (targetPage ?? cur.page)
         let requestSort = sort
-        loading = true
+        cur.loading = true
+        cur.loadedSort = requestSort
+        feeds[targetCat] = cur
+
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
             do {
                 let result = try await self.repo.homeList(
-                    category: requestCategory, sort: requestSort, page: requestPage)
-                guard token == self.loadToken, !Task.isCancelled else { return false }
+                    category: targetCat, sort: requestSort, page: requestPage)
+                guard self.generation == gen,
+                      self.loadTokens[targetCat] == nextToken,
+                      !Task.isCancelled else { return false }
+                var st = self.state(for: targetCat)
                 let list = result.posts
                 if reset {
-                    self.posts = list
-                    self.pinned = result.pinned
+                    st.posts = list
+                    st.pinned = result.pinned
                 } else {
-                    let ids = Set(self.posts.map { $0.id })
-                    self.posts += list.filter { !ids.contains($0.id) }
+                    let ids = Set(st.posts.map(\.id))
+                    st.posts += list.filter { !ids.contains($0.id) }
                 }
-                if list.isEmpty { self.ended = true }
-                self.error = nil
-                self.loading = false
+                if list.isEmpty { st.ended = true }
+                st.error = nil
+                st.loading = false
+                st.loadedOnce = true
+                st.loadedSort = requestSort
+                self.feeds[targetCat] = st
                 return true
             } catch {
-                guard token == self.loadToken, !Task.isCancelled else { return false }
-                self.error = error.localizedDescription
-                self.loading = false
+                guard self.generation == gen,
+                      self.loadTokens[targetCat] == nextToken,
+                      !Task.isCancelled else { return false }
+                var st = self.state(for: targetCat)
+                st.error = error.localizedDescription
+                st.loading = false
+                self.feeds[targetCat] = st
                 return false
             }
         }
-        loadTask = task
+        loadTasks[targetCat] = task
         let ok = await task.value
-        if token == loadToken { loadTask = nil }
+        if loadTokens[targetCat] == nextToken { loadTasks[targetCat] = nil }
         return ok
     }
-    @Published var refreshBanner: RefreshBanner?
-    private var bannerTask: Task<Void, Never>?
 
-    /// 下拉刷新/刷新按钮共用：回到第一页重新请求当前分类，
-    /// 列表与置顶轮播一起更新；防连点，失败保留旧列表。
-    /// 成功后对比刷新前后帖子 id 弹结果胶囊；切分类/排序会
-    /// 取消本次 load（返回 false），不误弹，失败也不弹。
-    func refresh() async {
-        guard !refreshing else { return }
-        refreshing = true
-        let oldIDs = Set(posts.map(\.id))
-        let hadPosts = !posts.isEmpty
-        let ok = await load(reset: true)
-        refreshing = false
-
-        guard ok else { return }
+    /// 下拉刷新/刷新按钮共用：只刷该板块，成功后对比帖子 id
+    /// 弹结果胶囊；失败/已切走不误弹，失败保留旧列表。
+    func refresh(category cat: Category? = nil) async {
+        let targetCat = cat ?? category
+        var cur = state(for: targetCat)
+        guard !cur.refreshing else { return }
+        cur.refreshing = true
+        feeds[targetCat] = cur
+        let oldIDs = Set(cur.posts.map(\.id))
+        let hadPosts = !cur.posts.isEmpty
+        let ok = await load(category: targetCat, reset: true)
+        var after = state(for: targetCat)
+        after.refreshing = false
+        feeds[targetCat] = after
+        guard ok, targetCat == category else { return }
         let newCount = hadPosts
-            ? posts.reduce(0) { $0 + (oldIDs.contains($1.id) ? 0 : 1) }
-            : posts.count
+            ? after.posts.reduce(0) { $0 + (oldIDs.contains($1.id) ? 0 : 1) }
+            : after.posts.count
         showRefreshBanner(newCount > 0 ? "更新了 \(newCount) 条帖子" : "已是最新")
     }
 
@@ -96,16 +146,23 @@ final class HomeViewModel: ObservableObject {
         refreshBanner = banner
         bannerTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, let self, self.refreshBanner?.id == banner.id else { return }
+            guard !Task.isCancelled, let self,
+                  self.refreshBanner?.id == banner.id else { return }
             self.refreshBanner = nil
         }
     }
-    func loadMoreIfNeeded(current: PostSummary) async {
-        guard !ended, !loading, let idx = posts.firstIndex(of: current), idx >= posts.count - 5 else { return }
-        // 先算目标页、成功后才推进 page：失败不跳页，下次触底重试同一页。
-        let nextPage = page + 1
-        if await load(reset: false, targetPage: nextPage) {
-            page = nextPage
+
+    func loadMoreIfNeeded(category cat: Category, current: PostSummary) async {
+        let st = state(for: cat)
+        guard !st.ended, !st.loading,
+              let idx = st.posts.firstIndex(of: current),
+              idx >= st.posts.count - 5 else { return }
+        // 先算目标页、成功后才推进 page：失败不跳页。
+        let nextPage = st.page + 1
+        if await load(category: cat, reset: false, targetPage: nextPage) {
+            var updated = state(for: cat)
+            updated.page = nextPage
+            feeds[cat] = updated
         }
     }
 }
@@ -113,104 +170,134 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
+    @EnvironmentObject var session: SessionStore
     @StateObject private var vm = HomeViewModel()
     @ObservedObject var chrome: ScrollChromeController
+    @Namespace private var categoryNS
     @State private var showEditor = false
     @State private var target: PostListTarget?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
+    @State private var scrollTopTick = 0
 
     var body: some View {
+        let curState = vm.state(for: vm.category)
         NavigationStack {
-          ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        Color.clear.frame(height: settings.topBarH + 16).id("home-top")
-                        if vm.refreshing {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("正在刷新…")
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                // 板块左右滑动分页：每页独立缓存/滚动，点顶栏
+                // 同样驱动 selection 平滑滑动（1.6）。
+                TabView(selection: Binding(
+                    get: { vm.category },
+                    set: { newCat in
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            vm.category = newCat
                         }
-                        if !vm.pinned.isEmpty {
-                            PinnedPostCarousel(
-                                posts: vm.pinned,
-                                autoPlayAllowed: chrome.topOffset < 20,
-                                onOpen: { post in
-                                    target = .post(post)
-                                    local.recordView(post)
-                                }
-                            )
-                        }
-                        if let e = vm.error, vm.posts.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundColor(.secondary)
-                                Text(e).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
-                                Button("重试") { Task { await vm.load() } }
-                            }.padding(30)
-                        }
-                        ForEach(vm.posts, id: \.listID) { post in
-                            VStack(spacing: 0) {
-                                PostRow(post: post,
-                                        onOpen: { target = .post(post); local.recordView(post) })
-                                Divider()
-                                    .padding(.leading, 16)
-                            }
-                            .task { await vm.loadMoreIfNeeded(current: post) }
-                        }
-                        if vm.loading { ProgressView().padding(20) }
-                        Color.clear.frame(height: 130) // bottom padding, last row not covered
                     }
-                    .animation(.easeInOut(duration: 0.2), value: vm.refreshing)
-                    .scrollChromeTracker(id: "home")
-                    .hideSystemRefreshIndicator()
+                )) {
+                    ForEach(settings.visibleCategories) { cat in
+                        CategoryFeedPage(
+                            category: cat,
+                            vm: vm,
+                            chrome: chrome,
+                            scrollTopTick: vm.category == cat ? scrollTopTick : 0,
+                            onOpen: { post in
+                                target = .post(post)
+                                local.recordView(post)
+                            }
+                        )
+                        .tag(cat)
+                    }
                 }
-                // 下拉刷新直接挂滚动容器并强制可回弹：旧版 refreshable
-                // 挂在 scrollChrome/onChange 修饰链末尾、内容顶部有
-                // 顶栏占位+横幅横向滚动区，真机下拉不触发/无转圈。
-                .refreshable { chrome.expand(); await vm.refresh() }
-                .scrollBounceBehavior(.always)
-                .scrollChrome(chrome, id: "home")
-                .onChange(of: vm.posts.count) { _, _ in
-                    // Warm the on-phone avatar cache for the visible page.
-                    let items = vm.posts.prefix(40).map { (uid: $0.authorUID, pageURL: $0.avatarURL) }
-                    Task { await ImageLoader.shared.prefetchAvatars(items) }
-                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea(.container, edges: .bottom)
 
-                // floating buttons: refresh + sort (icon only) + new post
-                // 三个按钮可在「我的 → 首页悬浮按钮」分别隐藏，
-                // 全部关闭时整组不渲染、不留空白占位。
-                if settings.showRefreshButton || settings.showSortButton || settings.showNewPostButton {
-                VStack(alignment: .trailing, spacing: 12) {
-                    if settings.showRefreshButton {
+                floatingButtons(refreshing: curState.refreshing)
+            }
+            .appPageBackground()
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    Group {
+                        if let banner = vm.refreshBanner {
+                            Text(banner.text)
+                                .font(settings.font(13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 7)
+                                .background(settings.accent, in: Capsule())
+                                .shadow(color: settings.accent.opacity(0.28), radius: 8, y: 3)
+                                .padding(.top, settings.topBarH + 14)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    // 动画仅作用于刷新胶囊，不包裹 categoryBar，
+                    // 避免动画组破坏顶栏液态玻璃折射（1.5）
+                    .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                               value: vm.refreshBanner)
+
+                    categoryBar
+                }
+            }
+            .navigationBarHidden(true)
+            .postListDestination($target)
+            .sheet(isPresented: $showEditor) {
+                EditorSheet(mode: .newPost) {
+                    Task { await vm.load(category: vm.category, reset: true) }
+                }
+            }
+            .task {
+                vm.sort = SortMode(rawValue: settings.sortRaw) ?? .newPost
+                await vm.loadIfNeeded(category: vm.category)
+            }
+            .onChange(of: vm.category) { _, newCat in
+                chrome.expand()
+                Task { await vm.loadIfNeeded(category: newCat) }
+            }
+            // 切号/退出：各板块缓存整表失效并按新账号重拉当前板块。
+            .onChange(of: session.currentID) { _, _ in
+                vm.invalidateAll()
+                Task { await vm.loadIfNeeded(category: vm.category) }
+            }
+            // 当前选中板块被隐藏后自动切回第一个可见板块，
+            // 不停留在已隐藏板块上。
+            .onChange(of: settings.visibleCategories) { _, visible in
+                if !visible.contains(vm.category), let first = visible.first {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                        vm.category = first
+                    }
+                    Task { await vm.loadIfNeeded(category: first) }
+                }
+            }
+        }
+    }
+
+    /// 右下角悬浮按钮：刷新 / 排序 / 发帖，可在「我的 →
+    /// 首页悬浮按钮」分别隐藏，全部关闭整组不渲染。
+    @ViewBuilder
+    private func floatingButtons(refreshing: Bool) -> some View {
+        if settings.showRefreshButton || settings.showSortButton
+            || settings.showNewPostButton {
+            VStack(alignment: .trailing, spacing: 12) {
+                if settings.showRefreshButton {
                     Button {
                         chrome.expand()
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo("home-top", anchor: .top)
-                        }
-                        Task { await vm.refresh() }
+                        scrollTopTick += 1
+                        Task { await vm.refresh(category: vm.category) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 17, weight: .medium))
                             .frame(width: 52, height: 52)
-                            .rotationEffect(.degrees(vm.refreshing ? 360 : 0))
-                            .animation(vm.refreshing
+                            .rotationEffect(.degrees(refreshing ? 360 : 0))
+                            .animation(refreshing
                                        ? .linear(duration: 0.8).repeatForever(autoreverses: false)
                                        : .default,
-                                       value: vm.refreshing)
+                                       value: refreshing)
                     }
                     .glassCapsule(radius: 26)
-                    .disabled(vm.refreshing)
+                    .disabled(refreshing)
                     .accessibilityLabel("刷新")
-                    }
-                    if settings.showSortButton {
+                }
+                if settings.showSortButton {
                     HStack(spacing: 8) {
                         if showSortLabel {
                             Text(vm.sort.rawValue)
@@ -222,7 +309,6 @@ struct HomeView: View {
                         Button {
                             vm.sort = vm.sort == .newPost ? .newComment : .newPost
                             settings.sortRaw = vm.sort.rawValue
-                            // Show which sort is active, hide after 2s.
                             sortLabelToken += 1
                             let token = sortLabelToken
                             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
@@ -236,7 +322,9 @@ struct HomeView: View {
                                     }
                                 }
                             }
-                            Task { await vm.load() }
+                            // 当前板块立即按新排序重拉，其余板块滑过去时
+                            // 因 loadedSort != sort 自动刷新。
+                            Task { await vm.load(category: vm.category, reset: true) }
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 17, weight: .medium))
@@ -245,62 +333,19 @@ struct HomeView: View {
                         .glassCapsule(radius: 26)
                         .accessibilityLabel("排序：\(vm.sort.rawValue)")
                     }
-                    }
-                    if settings.showNewPostButton {
+                }
+                if settings.showNewPostButton {
                     Button { showEditor = true } label: {
-                        Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium))
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 18, weight: .medium))
                             .frame(width: 52, height: 52)
                     }
                     .glassCapsule(radius: 26)
-                    }
-                }
-                .foregroundColor(.primary)
-                .padding(.trailing, 16)
-                .padding(.bottom, 104 - 20 * chrome.bottomProgress)
                 }
             }
-            .appPageBackground()
-            .overlay(alignment: .top) {
-                ZStack(alignment: .top) {
-                    Group {
-                        if let banner = vm.refreshBanner {
-                        Text(banner.text)
-                            .font(settings.font(13, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 7)
-                            .background(settings.accent, in: Capsule())
-                            .shadow(color: settings.accent.opacity(0.28), radius: 8, y: 3)
-                            .padding(.top, settings.topBarH + 14)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                            .allowsHitTesting(false)
-                        }
-                    }
-                    // 动画仅作用于刷新胶囊，不包裹 categoryBar，
-                    // 避免动画组破坏顶栏液态玻璃折射（1.5）
-                    .animation(.spring(response: 0.3, dampingFraction: 0.85), value: vm.refreshBanner)
-
-                    categoryBar
-                }
-            }
-            .navigationBarHidden(true)
-            .postListDestination($target)
-            .sheet(isPresented: $showEditor) {
-                EditorSheet(mode: .newPost) { Task { await vm.load() } }
-            }
-            .task {
-                vm.sort = SortMode(rawValue: settings.sortRaw) ?? .newPost
-                if vm.posts.isEmpty { await vm.load() }
-            }
-            // 当前选中板块被隐藏后自动切回第一个可见板块，
-            // 不停留在已隐藏板块上。
-            .onChange(of: settings.visibleCategories) { _, visible in
-                if !visible.contains(vm.category), let first = visible.first {
-                    vm.category = first
-                    Task { await vm.load() }
-                }
-            }
-          }
+            .foregroundColor(.primary)
+            .padding(.trailing, 16)
+            .padding(.bottom, 104 - 20 * chrome.bottomProgress)
         }
     }
 
@@ -314,43 +359,186 @@ struct HomeView: View {
             // 外层普通 ZStack 承接液态玻璃，ScrollView 只做胶囊裁切；
             // 玻璃直接挂 UIScrollView 会被其独立图层压平（1.5）
             ZStack {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(settings.visibleCategories) { c in
-                        Button {
-                            vm.category = c
-                            chrome.expand()
-                            Task { await vm.load() }
-                        } label: {
-                            Text(c.rawValue)
-                                .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
-                                .foregroundColor(vm.category == c ? settings.accent : .primary)
-                                .padding(.horizontal, 14).padding(.vertical, pillVPad)
-                                // zhihu-minus-minus indicator: primary_26 pill
-                                // behind the label.
-                                .background(vm.category == c ? settings.accent.opacity(0.26) : Color.clear)
-                                .clipShape(Capsule())
+                ScrollViewReader { barProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(settings.visibleCategories) { c in
+                                Button {
+                                    withAnimation(.spring(response: 0.30,
+                                                          dampingFraction: 0.82)) {
+                                        vm.category = c
+                                    }
+                                    chrome.expand()
+                                } label: {
+                                    Text(c.rawValue)
+                                        .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
+                                        .foregroundColor(vm.category == c ? settings.accent : .primary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, pillVPad)
+                                        .background {
+                                            if vm.category == c {
+                                                Capsule()
+                                                    .fill(settings.accent.opacity(0.26))
+                                                    .matchedGeometryEffect(
+                                                        id: "categoryPill",
+                                                        in: categoryNS)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .id(c)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                    .clipShape(Capsule())
+                    // 选中板块自动滚入顶栏居中（点选/左右滑都走这里）
+                    .onChange(of: vm.category) { _, newCat in
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            barProxy.scrollTo(newCat, anchor: .center)
                         }
                     }
                 }
-                .padding(.horizontal, 6)
-            }
-            .clipShape(Capsule())
             }
             .frame(height: barH)
-            // zhihu-minus-minus GlassTopNavigation track: regular
-            // liquid glass, BlurView fallback intensity 100
-            // (see ChromeViews chromeGlassCapsule).
             .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        // 只靠位移隐藏，绝不套 .opacity：外层透明度合成组会破坏
-        // UIGlassEffect 折射采样、把顶栏压成灰白实底（1.5 修复）。
-        // 完全隐藏时再多移 120pt 彻底出屏不露边。
+        // 只靠位移隐藏，绝不套 .opacity（1.5 修复）。
         .offset(y: -chrome.topOffset - hiddenShift)
         .allowsHitTesting(chrome.topVisibility > 0)
     }
+}
 
+/// 单个板块的帖子列表页：独立滚动/下拉刷新/顶底栏追踪，
+/// 未加载时骨架屏，已加载秒切保留数据与滚动位置（1.6）。
+private struct CategoryFeedPage: View {
+    let category: Category
+    @ObservedObject var vm: HomeViewModel
+    @ObservedObject var chrome: ScrollChromeController
+    let scrollTopTick: Int
+    let onOpen: (PostSummary) -> Void
+    @EnvironmentObject var settings: AppSettings
+
+    var body: some View {
+        let st = vm.state(for: category)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    Color.clear.frame(height: settings.topBarH + 16).id("home-top")
+                    if st.refreshing {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在刷新…")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                    if !st.pinned.isEmpty {
+                        PinnedPostCarousel(
+                            posts: st.pinned,
+                            autoPlayAllowed: vm.category == category
+                                && chrome.topOffset < 20,
+                            onOpen: onOpen
+                        )
+                    }
+                    if st.posts.isEmpty && (st.loading || !st.loadedOnce)
+                        && st.error == nil {
+                        CategorySkeletonList()
+                    } else if let e = st.error, st.posts.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .font(.largeTitle)
+                                .foregroundColor(.secondary)
+                            Text(e)
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("重试") {
+                                Task { await vm.load(category: category, reset: true) }
+                            }
+                        }
+                        .padding(30)
+                    }
+                    ForEach(st.posts, id: \.listID) { post in
+                        VStack(spacing: 0) {
+                            PostRow(post: post, onOpen: { onOpen(post) })
+                            Divider().padding(.leading, 16)
+                        }
+                        .task {
+                            await vm.loadMoreIfNeeded(category: category,
+                                                      current: post)
+                        }
+                    }
+                    if st.loading && !st.posts.isEmpty {
+                        ProgressView().padding(20)
+                    }
+                    Color.clear.frame(height: 130)
+                }
+                .animation(.easeInOut(duration: 0.2), value: st.refreshing)
+                .scrollChromeTracker(id: "home-\(category.rawValue)")
+                .hideSystemRefreshIndicator()
+            }
+            .refreshable {
+                chrome.expand()
+                await vm.refresh(category: category)
+            }
+            .scrollBounceBehavior(.always)
+            .scrollChrome(chrome, id: "home-\(category.rawValue)")
+            .onChange(of: scrollTopTick) { _, _ in
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo("home-top", anchor: .top)
+                }
+            }
+            .onChange(of: st.posts.count) { _, _ in
+                let items = st.posts.prefix(40).map {
+                    (uid: $0.authorUID, pageURL: $0.avatarURL)
+                }
+                Task { await ImageLoader.shared.prefetchAvatars(items) }
+            }
+        }
+    }
+}
+
+/// 首次滑入未加载板块时的骨架屏占位。
+private struct CategorySkeletonList: View {
+    @State private var pulse = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach(0..<6, id: \.self) { _ in
+                HStack(alignment: .top, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.secondary.opacity(pulse ? 0.12 : 0.22))
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.secondary.opacity(pulse ? 0.12 : 0.22))
+                            .frame(height: 14)
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.secondary.opacity(pulse ? 0.10 : 0.18))
+                            .frame(width: 160, height: 10)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
+                .background(Color.secondary.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 14,
+                                                 style: .continuous))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9)
+                .repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
 }
 
 // MARK: - 置顶帖轮播（信息流样式 + 可滑动圆点指示器 + 自动轮播）
