@@ -255,6 +255,9 @@ struct RootView: View {
                     tabButton(t, p: p, height: height)
                 }
             }
+            // GeometryReader 默认 topLeading 对齐，tabButton 高
+            // height-8 会让图标整体偏上 4pt；撑满并居中修复（1.8）。
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .center)
             .contentShape(Rectangle())
             // 按住弹出液态放大透镜 + 横向拖动扫选、松手提交（1.7）。
             // simultaneous 与 tabButton 的 onTapGesture 并行：轻点走

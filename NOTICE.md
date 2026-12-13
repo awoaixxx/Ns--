@@ -1417,3 +1417,16 @@ SOFTWARE.
 - 版本 1.7（build 8），本版只构建不发 Release。
 - 沙箱验证不了真机手势与玻璃效果，未真机
   测过，以真机为准。
+
+## 1.8 记录（2026-12-13）
+
+- 底栏图标垂直居中偏移修复（sry 文档）：
+  tabRow 的 GeometryReader 默认 topLeading 对齐，
+  tabButton 高 height-8 导致图标与选中胶囊
+  整体偏上 4pt；HStack 补
+  .frame(width:height:alignment:.center)
+  撑满居中，展开态上下各 4pt、按压透镜
+  对称外溢、底栏高度 52–80 调节始终居中。
+- 版本 1.8（build 9），本版只构建不发 Release。
+- 沙箱验证不了真机视觉，未真机测过，
+  以真机为准。
