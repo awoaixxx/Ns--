@@ -31,6 +31,13 @@ enum ChromeGlassStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// 帖子/评论长图展示方式（1.2，sry 文档）
+enum LongImageMode: String, CaseIterable {
+    case square // 方形截顶 + 渐变遮罩（默认）
+    case thumb  // 缩略小图
+    case full   // 原图直出
+}
+
 /// 顶栏/底栏预设颜色（hex 为空代表自动冷灰，随日夜模式切换）
 struct ChromeColorPreset: Identifiable {
     let id: String
@@ -50,6 +57,8 @@ final class AppSettings: ObservableObject {
     /// 滑杆连续调节 0.8–1.25，1.0 为默认。旧开关值在 init 迁移。
     @AppStorage("set.layoutScale") var layoutScale = 1.0
     @AppStorage("set.commentMode") var commentMode = "scroll"   // scroll/page
+    /// 帖子与评论内的竖向长图展示方式：square / thumb / full
+    @AppStorage("set.longImageMode") var longImageMode = LongImageMode.square.rawValue
     @AppStorage("set.autoExpand.v2") var autoExpand = true   // 楼中楼默认展开（照 Seekly 视频），设置里可关
     @AppStorage("set.showSignature") var showSignature = true
     @AppStorage("set.translate") var translateEnabled = false

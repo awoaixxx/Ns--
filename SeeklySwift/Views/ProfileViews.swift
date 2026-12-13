@@ -529,6 +529,15 @@ struct ProfileView: View {
                           options: [("scroll", "连续滚动"), ("page", "翻页")],
                           subtitle: "滚到底自动加载下一页")
             rowDivider
+            settingPicker("长图展示方式", icon: "photo.stack.fill", color: .cyan,
+                          selection: $settings.longImageMode,
+                          options: [
+                              (LongImageMode.square.rawValue, "方形遮罩"),
+                              (LongImageMode.thumb.rawValue, "缩略小图"),
+                              (LongImageMode.full.rawValue, "原图直出")
+                          ],
+                          subtitle: "帖子和评论中的竖向长图显示样式")
+            rowDivider
             settingToggle("自动展开楼中楼", icon: "rectangle.expand.vertical", color: .blue,
                           isOn: $settings.autoExpand)
             rowDivider

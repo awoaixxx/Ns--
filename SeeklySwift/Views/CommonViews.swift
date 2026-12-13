@@ -258,9 +258,36 @@ struct RemoteImageView: View {
     /// 长图是否已在帖子内原地展开完整高度（每图独立状态，
     /// 换 URL 时 load() 重置，不串图/不串帖）。
     @State private var expandedLongImage = false
+    /// 直接订阅长图模式键值：设置页切换后返回帖子即时生效，
+    /// 无关设置变化不触发图片视图重绘（1.2 sry 文档）。
+    @AppStorage("set.longImageMode")
+    private var longImageModeRaw = LongImageMode.square.rawValue
     /// 方形折叠预览最大边长（1.2 收敛至 260，长图下方
     /// 可直接露出一截评论区，不用翻屏）。
     private let longImageSquareCap: CGFloat = 260
+    /// 缩略小图模式的最大宽、最大高与超细长图保底宽
+    private let longImageThumbMaxWidth: CGFloat = 150
+    private let longImageThumbMaxHeight: CGFloat = 260
+    private let longImageThumbMinWidth: CGFloat = 100
+
+    private var longImageMode: LongImageMode {
+        LongImageMode(rawValue: longImageModeRaw) ?? .square
+    }
+
+    /// 缩略小图尺寸：常规长图等比完整展示；超细长图保底
+    /// 100pt 宽顶部裁切，避免缩成细线难以点击。
+    private func thumbMetrics(ratio: CGFloat,
+                              maxW: CGFloat) -> (size: CGSize, needsCrop: Bool) {
+        let capW = min(maxW, longImageThumbMaxWidth)
+        let capH = longImageThumbMaxHeight
+        let fitH = min(capH, capW * ratio)
+        let fitW = fitH / max(ratio, 0.01)
+        let minW = min(capW, longImageThumbMinWidth)
+        if fitW < minW {
+            return (CGSize(width: minW, height: capH), true)
+        }
+        return (CGSize(width: fitW, height: fitH), false)
+    }
 
     init(url: String, maxHeight: CGFloat = 420, sticker: Bool = false,
          declaredWidth: Double? = nil, declaredHeight: Double? = nil,
@@ -298,13 +325,21 @@ struct RemoteImageView: View {
                 GeometryReader { geo in
                     let maxW = max(geo.size.width, 1)
                     let longImage = isLongImage(image, maxWidth: maxW)
-                    let collapsedLong = longImage && !expandedLongImage
+                    let mode = longImageMode
+                    let collapsedLong = longImage && mode == .square
+                        && !expandedLongImage
+                    let isThumbMode = longImage && mode == .thumb
+                    let imgRatio = max(image.size.height, 1)
+                        / max(image.size.width, 1)
+                    let thumbNeedsCrop = isThumbMode
+                        && thumbMetrics(ratio: imgRatio, maxW: maxW).needsCrop
                     let size = resolvedSize(for: image, maxWidth: maxW)
                     let corner: CGFloat = sticker ? 6 : (size.height <= 40 ? min(4, size.height / 5) : 12)
                     ZStack(alignment: .topTrailing) {
                         Group {
-                            if collapsedLong {
-                                // 折叠态：顶部对齐填满方形视口，展示上半部分
+                            if collapsedLong || thumbNeedsCrop {
+                                // 折叠态/超细长缩略图：顶部对齐填满视口，
+                                // 展示上半部分
                                 Image(uiImage: image).resizable().scaledToFill()
                                     .frame(width: size.width, height: size.height,
                                            alignment: .top)
@@ -346,13 +381,15 @@ struct RemoteImageView: View {
                                     .padding(.bottom, 11)
                                 }
                                 .allowsHitTesting(false)
+                            } else if isThumbMode {
+                                thumbOverlay
                             }
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { showPreview = true }
-                        // 右上角原地「展开 / 收起」：独立 Button，
-                        // 点击不触发图片本体的全屏预览。
-                        if longImage {
+                        // 右上角原地「展开 / 收起」：仅方形遮罩模式，
+                        // 独立 Button，点击不触发全屏预览。
+                        if longImage && mode == .square {
                             Button {
                                 withAnimation(.spring(response: 0.32,
                                                       dampingFraction: 0.86)) {
@@ -383,7 +420,8 @@ struct RemoteImageView: View {
                     .clipShape(RoundedRectangle(cornerRadius: corner,
                                                 style: .continuous))
                     .frame(maxWidth: .infinity,
-                           alignment: sticker || size.width < maxW ? .leading : .center)
+                           alignment: sticker || isThumbMode || size.width < maxW
+                               ? .leading : .center)
                 }
                 .frame(height: displayHeight)
             } else if failed {
@@ -408,9 +446,34 @@ struct RemoteImageView: View {
             }
         )
         .task(id: "\(url)#\(retryTick)") { await load() }
+        .onChange(of: longImageModeRaw) { _, _ in
+            expandedLongImage = false
+        }
         .fullScreenCover(isPresented: $showPreview) {
             ImageLightboxView(url: absoluteURL, initialImage: image)
         }
+    }
+    /// 缩略小图底部渐变 +「长图」胶囊（拆小视图防类型推断超时）
+    private var thumbOverlay: some View {
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [Color.black.opacity(0), Color.black.opacity(0.45)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 36)
+            HStack(spacing: 3) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 9, weight: .semibold))
+                Text("长图")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Color.black.opacity(0.58), in: Capsule())
+            .padding(.bottom, 7)
+        }
+        .allowsHitTesting(false)
     }
     private var absoluteURL: String {
         url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
@@ -453,12 +516,19 @@ struct RemoteImageView: View {
         let w = min(maxWidth, max(naturalWidth(for: image), 1))
         var h = w * imgH / imgW
         if isLongImage(image, maxWidth: maxWidth) {
-            if expandedLongImage {
-                // 展开态：铺满可用宽度按原比例完整高度，不做 420 压缩
+            switch longImageMode {
+            case .square:
+                if expandedLongImage {
+                    // 展开态：铺满宽度按原比例完整高度，不做 420 压缩
+                    return CGSize(width: w, height: h)
+                }
+                // 折叠态：方形展示上半部分
+                return CGSize(width: w, height: min(w, longImageSquareCap))
+            case .thumb:
+                return thumbMetrics(ratio: imgH / imgW, maxW: w).size
+            case .full:
                 return CGSize(width: w, height: h)
             }
-            // 折叠态：方形展示上半部分
-            return CGSize(width: w, height: min(w, longImageSquareCap))
         }
         var width = w
         if h > maxHeight {
@@ -487,7 +557,15 @@ struct RemoteImageView: View {
                 && (declaredHeight ?? 0) <= 60
             if allowLongImageFold, !declaredSmall, ratio >= 1.5,
                fullH > min(w, longImageSquareCap) * 1.15 {
-                return expandedLongImage ? fullH : min(w, longImageSquareCap)
+                switch longImageMode {
+                case .square:
+                    return expandedLongImage
+                        ? fullH : min(w, longImageSquareCap)
+                case .thumb:
+                    return thumbMetrics(ratio: ratio, maxW: w).size.height
+                case .full:
+                    return fullH
+                }
             }
             return min(fullH, maxHeight)
         }

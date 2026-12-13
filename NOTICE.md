@@ -1235,3 +1235,16 @@ SOFTWARE.
   只 import PhotosUI 找不到 PhotosPickerItem（补
   import SwiftUI）；编辑器/详情 body 内多选闭包致
   类型推断超时（抽 handlePickedPhotos 独立方法）。
+- 长图展示方式设置（sry 文档，同版并入）：我的→设置
+  新增「长图展示方式」三模式——square 方形遮罩
+  （默认，260pt 截顶+三段渐变+展开/收起）/ thumb
+  缩略小图（宽上限 150、高上限 260，超细长图保底
+  100 宽顶部裁切，底部「长图」胶囊，无展开按钮）/
+  full 原图直出（满宽完整比例不折叠）；@AppStorage
+  set.longImageMode 持久化，RemoteImageView 直接订阅
+  键值即时生效、切换重置展开态；仅帖子/评论长图
+  生效，私聊/表格并排图/贴纸/SVG 徽章不受影响；
+  resolvedSize 与 displayHeight 占位态三模式高度
+  一致防滚动跳动。适配：方形遮罩保留同版三段渐变
+  精修样式（文档示例渐变参数较旧），缩略遮罩拆
+  thumbOverlay 小视图防类型推断超时。
