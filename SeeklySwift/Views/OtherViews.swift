@@ -659,6 +659,7 @@ struct NoticeListView: View {
             }
         }
         .hidesBottomBar()
+        .glassBackButton()
         .navigationDestination(item: $target) { t in
             switch t {
             case .post(let pid, let floor):

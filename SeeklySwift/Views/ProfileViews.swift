@@ -856,6 +856,7 @@ struct SiteWebPageView: View {
         SiteWebView(url: url)
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .hidesBottomBar()
+            .glassBackButton()
     }
 }
 
@@ -889,6 +890,7 @@ struct BlockedListView: View {
         }
         .navigationTitle("屏蔽").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showAdd = true } label: { Image(systemName: "plus") }
@@ -965,6 +967,7 @@ struct FavoritesView: View {
         }
         .navigationTitle("收藏").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .postListDestination($target)
         .task { await loadMore() }
         .onDisappear { backfillTask?.cancel() }
@@ -1102,6 +1105,7 @@ struct ConnectionsView: View {
         }
         .navigationTitle(kind == "fans" ? "粉丝" : "关注").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .alert("提示", isPresented: Binding(get: { toast != nil },
                                               set: { if !$0 { toast = nil } })) {
             Button("好") { toast = nil }
@@ -1143,6 +1147,7 @@ struct MailboxView: View {
         }
         .navigationTitle("邮箱").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .toolbar {
             if bound {
                 ToolbarItem(placement: .primaryAction) {
@@ -1293,6 +1298,7 @@ struct MailDetailView: View {
         }
         .navigationTitle("邮件").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .task {
             guard let key = SeekMailKey.load() else { return }
             do { detail = try await SeekMailRepository().mail(key: key, id: mail.id) }
@@ -1337,6 +1343,7 @@ struct NodeImageManageView: View {
         }
         .navigationTitle("图床").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .onAppear { authorized = NodeImageKey.isAuthorized }
         .sheet(isPresented: $showAuth) { NodeImageAuthSheet { authorized = true } }
     }
@@ -1381,6 +1388,7 @@ struct AccountsView: View {
         }
         .navigationTitle("账号管理").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
     }
     /// 账号显示名一律用户名：当前账号优先用已刷新的 currentUser.name，
     /// 旧快照里若存了邮箱也不显示邮箱。
@@ -1417,6 +1425,7 @@ struct StickerManageView: View {
         }
         .navigationTitle("表情包").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .toolbar { EditButton() }
     }
 }
@@ -1441,6 +1450,7 @@ struct NotifySettingsView: View {
         }
         .navigationTitle("通知提醒").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .onChange(of: settings.notifyInbox) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
         .onChange(of: settings.notifyKeyword) { _, v in if v { NotifyService.requestAuth(); NotifyService.scheduleBackground() } }
     }
@@ -1484,6 +1494,7 @@ struct CreditListView: View {
         }
         .navigationTitle("鸡腿流水").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .task { if records.isEmpty { await loadMore() } }
         .refreshable { page = 0; records = []; await loadMore() }
         .scrollBounceBehavior(.always)
@@ -1536,6 +1547,7 @@ struct StardustListView: View {
         }
         .navigationTitle("星辰记录").navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .task { if records.isEmpty { await loadMore() } }
         .refreshable { cursor = nil; records = []; hasMore = true; await loadMore() }
         .scrollBounceBehavior(.always)
@@ -1588,6 +1600,7 @@ struct MyContentListView: View {
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .postListDestination($target)
         .task { if posts.isEmpty { await loadMore() } }
         .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; await loadMore() }
@@ -1672,15 +1685,9 @@ struct EditProfileView: View {
             .padding(.horizontal, 16)
         }
         .navigationTitle("编辑资料").navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(true)
         .hidesBottomBar()
+        .glassBackButton()
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                }.glassCapsule(radius: 20)
-            }
             ToolbarItem(placement: .primaryAction) {
                 Button(saving ? "保存中…" : "保存") { Task { await save() } }
                     .disabled(saving || !loaded || loadFailed)
@@ -1976,6 +1983,7 @@ struct ChromeBarSettingsView: View {
         .navigationTitle("顶栏与底栏外观")
         .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
     }
 
     /// 模拟真实页面底图（含彩色内容块）叠加真实 ChromeGlassCapsule，所见即所得
@@ -2098,6 +2106,7 @@ struct LayoutSizeSettingsView: View {
         .navigationTitle("布局大小")
         .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
     }
 
     private func sampleRow(title: String, meta: String) -> some View {
@@ -2167,6 +2176,7 @@ struct CategoryManageView: View {
         .navigationTitle("板块排序与隐藏")
         .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
         .onAppear { items = settings.orderedCategories }
     }
 }
@@ -2190,6 +2200,7 @@ struct HomeFloatingButtonsSettingsView: View {
         .navigationTitle("首页悬浮按钮")
         .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
+        .glassBackButton()
     }
 }
 
@@ -2313,6 +2324,7 @@ struct LevelProgressView: View {
         }
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
+        .glassBackButton()
         .task(id: "\(user.uid)#\(session.currentID)") { await reload() }
         .refreshable { await reload() }
     }

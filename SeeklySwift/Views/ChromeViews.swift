@@ -230,11 +230,42 @@ struct ScrollChromeModifier: ViewModifier {
     }
 }
 
+
+/// 统一私信页（ChatView）同款 40x40 液态玻璃圆形返回按钮：
+/// 隐藏系统蓝色 `< 上一页标题` 返回键，并通过 SwipeBackEnabler 保留边缘右滑返回。
+struct GlassBackButtonModifier: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .navigationBarBackButtonHidden(true)
+            .background(SwipeBackEnabler())
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .glassCapsule(radius: 20)
+                    .accessibilityLabel("返回")
+                }
+            }
+    }
+}
+
 extension View {
     /// Apply to a pushed page's root view to hide the bottom tab bar
     /// while it (or anything pushed above it) is on screen.
     func hidesBottomBar() -> some View {
         modifier(HideBottomBarModifier())
+    }
+
+    /// 将系统默认返回键替换为私信页同款液态玻璃圆形返回按钮，并保留侧滑返回。
+    func glassBackButton() -> some View {
+        modifier(GlassBackButtonModifier())
     }
 
     /// Apply to a tab's main ScrollView.

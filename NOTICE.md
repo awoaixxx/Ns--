@@ -1270,3 +1270,29 @@ SOFTWARE.
 - 版本 1.3（build 4），本版只构建不发 Release。
 - 沙箱验证不了真机 Popover 展示与键盘拉起，未真机
   测过，以真机为准。
+
+## 1.4 记录（2026-12-13）
+
+- 统一私信同款液态玻璃返回按钮（sry 文档）：
+  ChromeViews 新增公共 GlassBackButtonModifier /
+  glassBackButton()（40x40 圆形玻璃返回键
+  .glassCapsule(radius: 20) + chevron.left 16pt
+  semibold，隐藏系统蓝色返回键，
+  SwipeBackEnabler 保留边缘右滑返回）。应用到
+  19 个仍用系统返回的二级页面：通知列表
+  （NoticeListView）、抽奖/邀请等网页页
+  （SiteWebPageView）、屏蔽、收藏、关注/粉丝、
+  邮箱、邮件详情、图床、账号、表情包、通知提醒、
+  鸡腿明细、星辰明细、主题帖/评论
+  （MyContentListView）、顶底栏设置、布局大小、
+  板块管理、悬浮按钮设置、今日进度
+  （LevelProgressView，保留底栏）；EditProfileView
+  一并改用公共修饰符，补齐此前漏挂的
+  SwipeBackEnabler、图标字号统一 16pt。右侧
+  Toolbar（通知全部已读、屏蔽/邮箱操作、编辑资料
+  保存）与 topBarLeading 玻璃返回互不冲突，
+  页面标题保留。ChatView/PostDetailView/
+  UserProfileView 原有自定义顶栏不变。
+- 版本 1.4（build 5），本版只构建不发 Release。
+- 沙箱验证不了真机手势与玻璃效果，未真机测过，
+  以真机为准。
