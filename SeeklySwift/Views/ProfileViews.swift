@@ -182,6 +182,7 @@ struct LoginSheet: View {
 // MARK: - Me（截图版式：头部/数据行/介绍/八宫格/设置列表，ScrollView 分区）
 struct ProfileView: View {
     @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var session: SessionStore
     @EnvironmentObject var local: LocalStore
     @State private var showLogin = false
@@ -226,7 +227,9 @@ struct ProfileView: View {
                     Color.clear.frame(height: 110)
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(settings.hasCustomPageBackground
+                        ? settings.resolvedPageBackground(dark: scheme == .dark)
+                        : Color(.systemGroupedBackground))
             // 顶栏标题是用户名，未登录显示「我的」
             .navigationTitle(user?.displayName ?? settings.t("我的"))
             .navigationBarTitleDisplayMode(.inline)
@@ -279,7 +282,10 @@ struct ProfileView: View {
     private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.systemBackground))
+            // 自定义背景底色时分区跟随，未设置保持系统白底（1.5）
+            .background(settings.hasCustomPageBackground
+                        ? settings.resolvedPageBackground(dark: scheme == .dark)
+                        : Color(.systemBackground))
     }
 
     // MARK: 头部：大头像+用户名+Lv徽标+UID/加入天数+齿轮，下方数据行
@@ -446,6 +452,26 @@ struct ProfileView: View {
                     }.buttonStyle(.plain)
                 }
             }.padding(.horizontal, 16).padding(.vertical, 9)
+            rowDivider
+            NavigationLink { PageBackgroundSettingsView() } label: {
+                HStack(spacing: 12) {
+                    rowIcon("paintbrush.fill", .pink)
+                    Text("背景底色").foregroundColor(.primary)
+                    Spacer()
+                    Circle()
+                        .fill(settings.resolvedPageBackground(dark: scheme == .dark))
+                        .frame(width: 20, height: 20)
+                        .overlay(Circle().stroke(Color.secondary.opacity(0.35), lineWidth: 1))
+                    Text(settings.pageBackgroundHex.isEmpty ? "随系统" : "自定义")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
             rowDivider
             settingPicker("字体", icon: "textformat", color: .indigo,
                           selection: $settings.fontName,
@@ -1853,20 +1879,45 @@ struct ChromeBarSettingsView: View {
                 Text("滚动缩回与固定")
             }
 
-            // 3. 玻璃样式
+            // 3. 顶栏与底栏材质样式（分开设置，1.5）
             Section {
-                Picker("玻璃样式", selection: $settings.chromeGlassStyleRaw) {
-                    ForEach(ChromeGlassStyle.allCases) { style in
-                        Text(style.title).tag(style.rawValue)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("顶栏样式")
+                        .font(.subheadline.weight(.medium))
+                    Picker("顶栏样式", selection: Binding(
+                        get: { settings.topChromeGlassStyle.rawValue },
+                        set: { settings.topChromeGlassStyleRaw = $0 }
+                    )) {
+                        ForEach(ChromeGlassStyle.allCases) { style in
+                            Text(style.title).tag(style.rawValue)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    Text(settings.topChromeGlassStyle.subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 4)
 
-                Text(settings.chromeGlassStyle.subtitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("底栏样式")
+                        .font(.subheadline.weight(.medium))
+                    Picker("底栏样式", selection: Binding(
+                        get: { settings.bottomChromeGlassStyle.rawValue },
+                        set: { settings.bottomChromeGlassStyleRaw = $0 }
+                    )) {
+                        ForEach(ChromeGlassStyle.allCases) { style in
+                            Text(style.title).tag(style.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(settings.bottomChromeGlassStyle.subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 4)
             } header: {
-                Text("材质样式")
+                Text("材质样式（顶栏 / 底栏分开设置）")
             }
 
             // 4. 颜色调节（预设色板 + 自定义取色）
@@ -2031,7 +2082,7 @@ struct ChromeBarSettingsView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: settings.topBarH)
-                .chromeGlassCapsule(radius: settings.topBarH / 2, fallbackIntensity: 100)
+                .chromeGlassCapsule(radius: settings.topBarH / 2, fallbackIntensity: 100, slot: .top)
 
                 // 模拟底栏胶囊（实时跟随 bottomBarH）
                 HStack(spacing: 22) {
@@ -2044,12 +2095,12 @@ struct ChromeBarSettingsView: View {
                 .font(.system(size: 16))
                 .padding(.horizontal, 22)
                 .frame(height: settings.bottomBarH)
-                .chromeGlassCapsule(radius: settings.bottomBarH / 2, fallbackIntensity: 130)
+                .chromeGlassCapsule(radius: settings.bottomBarH / 2, fallbackIntensity: 130, slot: .bottom)
             }
             .padding(.vertical, 12)
         }
         .frame(maxWidth: .infinity)
-        .background(Color(.systemBackground))
+        .background(settings.resolvedPageBackground(dark: scheme == .dark))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -2322,7 +2373,7 @@ struct LevelProgressView: View {
             // 底栏保留可见，内容底部留出栏高不被遮挡
             .padding(.bottom, 110)
         }
-        .background(Color(.systemBackground))
+        .appPageBackground()
         .navigationBarTitleDisplayMode(.inline)
         .glassBackButton()
         .task(id: "\(user.uid)#\(session.currentID)") { await reload() }
@@ -2396,3 +2447,116 @@ struct LevelProgressView: View {
     }
 }
 
+
+// MARK: - 页面背景底色自定义设置（1.5）
+struct PageBackgroundSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
+
+    private var customBgBinding: Binding<Color> {
+        Binding(
+            get: { settings.resolvedPageBackground(dark: scheme == .dark) },
+            set: { newColor in
+                settings.pageBackgroundHex = UIColor(newColor).chromeHexString
+            }
+        )
+    }
+
+    var body: some View {
+        List {
+            Section {
+                previewBlock
+            } header: {
+                Text("效果预览")
+            }
+
+            Section {
+                presetRow
+                ColorPicker("自由选择背景底色", selection: customBgBinding, supportsOpacity: false)
+            } header: {
+                Text("背景底色选择")
+            } footer: {
+                Text("选择自定义底色后将覆盖首页、帖子详情、搜索、历史、消息与个人主页背景；点击下方按钮可恢复随系统日夜模式切换。")
+            }
+
+            Section {
+                Button(role: .destructive) {
+                    withAnimation { settings.resetPageBackground() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("恢复跟随系统背景色")
+                        Spacer()
+                    }
+                }
+                .disabled(settings.pageBackgroundHex.isEmpty)
+            }
+        }
+        .navigationTitle("背景底色")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .glassBackButton()
+    }
+
+    private var previewBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("帖子标题预览效果")
+                .font(settings.font(15, weight: .semibold))
+                .foregroundColor(.primary)
+            Text("在这里预览自定义背景底色与文字的对比度，以及浅色/护眼纸张质感。")
+                .font(settings.font(13))
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(settings.resolvedPageBackground(dark: scheme == .dark),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.secondary.opacity(0.2), lineWidth: 0.6)
+        )
+    }
+
+    private var presetRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(AppSettings.pageBgPresets) { preset in
+                    presetButton(preset)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func presetButton(_ preset: ChromeColorPreset) -> some View {
+        let selected = settings.pageBackgroundHex
+            .caseInsensitiveCompare(preset.hex) == .orderedSame
+        return Button {
+            settings.pageBackgroundHex = preset.hex
+        } label: {
+            VStack(spacing: 6) {
+                Circle()
+                    .fill(preset.previewColor)
+                    .frame(width: 32, height: 32)
+                    .overlay(
+                        Circle().stroke(
+                            selected ? settings.accent : Color.secondary.opacity(0.35),
+                            lineWidth: selected ? 2.5 : 1)
+                    )
+                    .overlay {
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(
+                                    (preset.id == "night" || preset.id == "oled")
+                                        ? Color.white : settings.accent)
+                        }
+                    }
+                Text(preset.name)
+                    .font(.caption2)
+                    .foregroundColor(selected ? settings.accent : Color.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}

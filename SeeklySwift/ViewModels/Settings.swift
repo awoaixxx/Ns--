@@ -38,6 +38,12 @@ enum LongImageMode: String, CaseIterable {
     case full   // 原图直出
 }
 
+/// 顶栏/底栏槽位（1.5 样式拆分：顶/底各自独立设置）
+enum ChromeBarSlot {
+    case top
+    case bottom
+}
+
 /// 顶栏/底栏预设颜色（hex 为空代表自动冷灰，随日夜模式切换）
 struct ChromeColorPreset: Identifiable {
     let id: String
@@ -132,7 +138,14 @@ final class AppSettings: ObservableObject {
 
     // MARK: 顶栏与底栏外观 & 缩回/固定
     /// 玻璃样式：liquid_regular / liquid_clear / frosted_blur / solid_tint
+    /// 旧统一玻璃样式（保留用于升级迁移兜底）
     @AppStorage("set.chrome.style") var chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+    /// 顶栏独立玻璃样式（空字符串时回退到 chromeGlassStyleRaw）
+    @AppStorage("set.chrome.topStyle") var topChromeGlassStyleRaw = ""
+    /// 底栏独立玻璃样式（空字符串时回退到 chromeGlassStyleRaw）
+    @AppStorage("set.chrome.bottomStyle") var bottomChromeGlassStyleRaw = ""
+    /// 页面背景底色 Hex（空字符串 = 跟随系统 systemBackground）
+    @AppStorage("set.pageBgHex") var pageBackgroundHex = 
     /// 顶栏/底栏着色 Hex（空字符串 = 自动冷灰，浅色 #E3E3E8 / 深色 #29292E）
     @AppStorage("set.chrome.tintHex") var chromeTintHex = ""
     /// 顶栏/底栏着色不透明度（0.0 ~ 0.95，默认 0.58）
@@ -166,6 +179,58 @@ final class AppSettings: ObservableObject {
         set { chromeGlassStyleRaw = newValue.rawValue }
     }
 
+    var topChromeGlassStyle: ChromeGlassStyle {
+        get {
+            let raw = topChromeGlassStyleRaw.isEmpty ? chromeGlassStyleRaw : topChromeGlassStyleRaw
+            return ChromeGlassStyle(rawValue: raw) ?? .liquidRegular
+        }
+        set { topChromeGlassStyleRaw = newValue.rawValue }
+    }
+
+    var bottomChromeGlassStyle: ChromeGlassStyle {
+        get {
+            let raw = bottomChromeGlassStyleRaw.isEmpty ? chromeGlassStyleRaw : bottomChromeGlassStyleRaw
+            return ChromeGlassStyle(rawValue: raw) ?? .liquidRegular
+        }
+        set { bottomChromeGlassStyleRaw = newValue.rawValue }
+    }
+
+    func glassStyle(for slot: ChromeBarSlot) -> ChromeGlassStyle {
+        slot == .top ? topChromeGlassStyle : bottomChromeGlassStyle
+    }
+
+    // MARK: 页面背景底色自定义
+    static let pageBgPresets: [ChromeColorPreset] = [
+        ChromeColorPreset(id: "system", name: "随系统",   hex: "",        previewColor: Color(.systemBackground)),
+        ChromeColorPreset(id: "white",  name: "纯白",     hex: "#FFFFFF", previewColor: .white),
+        ChromeColorPreset(id: "paper",  name: "护眼米纸", hex: "#F6F1E7", previewColor: Color(red: 0.965, green: 0.945, blue: 0.906)),
+        ChromeColorPreset(id: "mist",   name: "浅雾灰",   hex: "#F2F3F5", previewColor: Color(red: 0.949, green: 0.953, blue: 0.961)),
+        ChromeColorPreset(id: "ice",    name: "浅冰蓝",   hex: "#EEF4FA", previewColor: Color(red: 0.933, green: 0.957, blue: 0.980)),
+        ChromeColorPreset(id: "sage",   name: "淡豆沙绿", hex: "#EDF4EE", previewColor: Color(red: 0.929, green: 0.957, blue: 0.933)),
+        ChromeColorPreset(id: "night",  name: "暗夜深灰", hex: "#16171A", previewColor: Color(red: 0.086, green: 0.090, blue: 0.102)),
+        ChromeColorPreset(id: "oled",   name: "纯黑",     hex: "#000000", previewColor: .black),
+    ]
+
+    /// 是否设置了自定义页面背景（空 = 随系统，各页保留原有默认底）
+    var hasCustomPageBackground: Bool {
+        UIColor(chromeHex: pageBackgroundHex) != nil
+    }
+
+    func resolvedPageBackgroundUIColor(dark: Bool) -> UIColor {
+        if let custom = UIColor(chromeHex: pageBackgroundHex) {
+            return custom
+        }
+        return .systemBackground
+    }
+
+    func resolvedPageBackground(dark: Bool) -> Color {
+        Color(uiColor: resolvedPageBackgroundUIColor(dark: dark))
+    }
+
+    func resetPageBackground() {
+        pageBackgroundHex = ""
+    }
+
     /// 根据当前日夜模式和用户设置解析出 UIColor（不含 alpha）
     func resolvedChromeTintBaseColor(dark: Bool) -> UIColor {
         if let custom = UIColor(chromeHex: chromeTintHex) {
@@ -179,6 +244,8 @@ final class AppSettings: ObservableObject {
     /// 恢复顶栏与底栏默认外观与滚动行为
     func resetChromeBarAppearance() {
         chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+        topChromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+        bottomChromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
         chromeTintHex = ""
         chromeTintAlpha = 0.58
         chromeBorderAlpha = 0.10

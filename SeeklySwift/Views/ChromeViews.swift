@@ -572,6 +572,7 @@ struct ChromeGlassBackground: UIViewRepresentable {
 struct ChromeGlassCapsuleModifier: ViewModifier {
     var radius: CGFloat
     var fallbackIntensity: CGFloat
+    var slot: ChromeBarSlot = .top
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @EnvironmentObject private var settings: AppSettings
@@ -585,7 +586,7 @@ struct ChromeGlassCapsuleModifier: ViewModifier {
                 fallbackIntensity: fallbackIntensity,
                 dark: dark,
                 reduceTransparency: reduceTransparency,
-                style: settings.chromeGlassStyle,
+                style: settings.glassStyle(for: slot),
                 tintBaseColor: settings.resolvedChromeTintBaseColor(dark: dark),
                 tintAlpha: CGFloat(settings.chromeTintAlpha)))
             .overlay(
@@ -603,9 +604,12 @@ extension View {
     /// Top category capsule / bottom five-tab capsule material,
     /// zhihu-minus-minus regular liquid glass (see above). Not for
     /// detail-page buttons, which keep glassCapsule.
-    func chromeGlassCapsule(radius: CGFloat, fallbackIntensity: CGFloat) -> some View {
+    func chromeGlassCapsule(radius: CGFloat,
+                            fallbackIntensity: CGFloat,
+                            slot: ChromeBarSlot = .top) -> some View {
         modifier(ChromeGlassCapsuleModifier(radius: radius,
-                                            fallbackIntensity: fallbackIntensity))
+                                            fallbackIntensity: fallbackIntensity,
+                                            slot: slot))
     }
 }
 
@@ -655,5 +659,26 @@ extension View {
     /// 配合自定义刷新指示条使用（首页/详情页顶栏下方「正在刷新…」）。
     func hideSystemRefreshIndicator() -> some View {
         background(HideSystemRefreshControl())
+    }
+}
+
+// MARK: - 页面背景底色（1.5 自定义：预设/取色，空 = 随系统）
+struct AppPageBackgroundModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject private var settings: AppSettings
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                settings.resolvedPageBackground(dark: scheme == .dark)
+                    .ignoresSafeArea()
+            )
+    }
+}
+
+extension View {
+    /// 应用用户自定义的页面背景底色（未设置时自动回退为系统 systemBackground）。
+    func appPageBackground() -> some View {
+        modifier(AppPageBackgroundModifier())
     }
 }

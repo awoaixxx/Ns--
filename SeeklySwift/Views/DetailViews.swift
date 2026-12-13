@@ -672,6 +672,7 @@ struct PostDetailView: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86),
                    value: showLotterySheet)
+        .appPageBackground()
         .hidesBottomBar()
         .navigationBarHidden(true)
         // 隐藏导航栏 push 时系统会关左滑返回：本页挂载即重新

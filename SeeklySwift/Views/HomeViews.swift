@@ -259,9 +259,11 @@ struct HomeView: View {
                 .padding(.bottom, 104 - 20 * chrome.bottomProgress)
                 }
             }
+            .appPageBackground()
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
-                    if let banner = vm.refreshBanner {
+                    Group {
+                        if let banner = vm.refreshBanner {
                         Text(banner.text)
                             .font(settings.font(13, weight: .semibold))
                             .foregroundColor(.white)
@@ -272,10 +274,14 @@ struct HomeView: View {
                             .padding(.top, settings.topBarH + 14)
                             .transition(.move(edge: .top).combined(with: .opacity))
                             .allowsHitTesting(false)
+                        }
                     }
+                    // 动画仅作用于刷新胶囊，不包裹 categoryBar，
+                    // 避免动画组破坏顶栏液态玻璃折射（1.5）
+                    .animation(.spring(response: 0.3, dampingFraction: 0.85), value: vm.refreshBanner)
+
                     categoryBar
                 }
-                .animation(.spring(response: 0.3, dampingFraction: 0.85), value: vm.refreshBanner)
             }
             .navigationBarHidden(true)
             .postListDestination($target)
@@ -303,7 +309,11 @@ struct HomeView: View {
         // 胶囊圆角 = 高度/2，选中 pill 上下内边距随高度联动。
         let barH = settings.topBarH
         let pillVPad = max(4, min(10, (barH - 28) / 2))
+        let hiddenShift: CGFloat = chrome.topVisibility > 0 ? 0 : 120
         return HStack(spacing: 10) {
+            // 外层普通 ZStack 承接液态玻璃，ScrollView 只做胶囊裁切；
+            // 玻璃直接挂 UIScrollView 会被其独立图层压平（1.5）
+            ZStack {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     ForEach(settings.visibleCategories) { c in
@@ -325,22 +335,19 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 6)
             }
+            .clipShape(Capsule())
+            }
             .frame(height: barH)
             // zhihu-minus-minus GlassTopNavigation track: regular
             // liquid glass, BlurView fallback intensity 100
             // (see ChromeViews chromeGlassCapsule).
-            .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100)
+            .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        // zhihu-minus-minus topGlassNavAnimStyle (glass mode):
-        // translateY = -topOffset ONLY, no opacity — its comment notes
-        // intermediate opacity destroys the native glass refraction
-        // context, which flattened this bar to solid white. No touch
-        // once hidden. Direct follow, no spring: scroll-driven offset.
-        .offset(y: -chrome.topOffset)
-        // 二值透明度兜底：完全移出后置 0 不露边，过渡期间保持 1，
-        // 避免中间透明度破坏液态玻璃折射。
-        .opacity(chrome.topVisibility > 0 ? 1 : 0)
+        // 只靠位移隐藏，绝不套 .opacity：外层透明度合成组会破坏
+        // UIGlassEffect 折射采样、把顶栏压成灰白实底（1.5 修复）。
+        // 完全隐藏时再多移 120pt 彻底出屏不露边。
+        .offset(y: -chrome.topOffset - hiddenShift)
         .allowsHitTesting(chrome.topVisibility > 0)
     }
 

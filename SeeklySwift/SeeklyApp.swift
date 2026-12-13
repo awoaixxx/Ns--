@@ -220,7 +220,7 @@ struct RootView: View {
         // track, BlurView fallback intensity 130; no clipShape mask,
         // no shadow, no white sheen around the glass (that grouping
         // flattened it to a solid white capsule). See ChromeViews.
-        .chromeGlassCapsule(radius: height / 2, fallbackIntensity: 130)
+        .chromeGlassCapsule(radius: height / 2, fallbackIntensity: 130, slot: .bottom)
     }
 
     private func tabRow(p: CGFloat, height: CGFloat) -> some View {

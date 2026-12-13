@@ -25,6 +25,7 @@ struct HistoryView: View {
                 .scrollChromeTracker(id: "history")
             }
             .scrollChrome(chrome, id: "history")
+            .appPageBackground()
             .navigationTitle("历史")
             .toolbar {
                 if !local.history.isEmpty {
@@ -184,6 +185,7 @@ struct SearchView: View {
             }
             .scrollBounceBehavior(.always)
             .scrollChrome(chrome, id: "search")
+            .appPageBackground()
             .navigationTitle(settings.t("搜索"))
             .postListDestination($target)
             .onChange(of: target?.id) { _, id in if id != nil { chrome.expand() } }
@@ -335,6 +337,7 @@ struct MessagesView: View {
                 await load()
             }
             .scrollBounceBehavior(.always)
+            .appPageBackground()
             .navigationTitle(settings.t("消息"))
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showLogin) { LoginSheet() }
@@ -796,6 +799,7 @@ struct ChatView: View {
     @EnvironmentObject var session: SessionStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
     @State private var messages: [ChatMessage] = []
     @State private var text = ""
     @State private var loading = false
@@ -920,7 +924,9 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .background((settings.hasCustomPageBackground
+                         ? settings.resolvedPageBackground(dark: scheme == .dark)
+                         : Color(uiColor: .systemGroupedBackground)).ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await load() }
             .onChange(of: messages.count) { _, _ in
@@ -1691,6 +1697,7 @@ struct UserProfileView: View {
             .padding(.top, 8)
         }
         .background(Color.secondary.opacity(0.06))
+        .appPageBackground()
         .hidesBottomBar()
         .navigationBarHidden(true)
         .background(SwipeBackEnabler())
