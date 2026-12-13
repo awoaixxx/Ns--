@@ -500,11 +500,13 @@ struct EditorSheet: View {
     @State private var sending = false
     @State private var error: String?
     @State private var showStickers = false
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploading = false
     @State private var uploadProgress: Double = 0
+    /// 多选上传进度文案「上传中 i/N」（1.2）。
+    @State private var uploadStatusText: String = ""
     @State private var confirmFee: String?
     @State private var showDiscardConfirm = false
     @State private var showVoteCreator = false
@@ -709,7 +711,9 @@ struct EditorSheet: View {
                         if uploading {
                             HStack(spacing: 10) {
                                 ProgressView(value: uploadProgress)
-                                Text(verbatim: "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
+                                Text(verbatim: uploadStatusText.isEmpty
+                                     ? "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%"
+                                     : "\(uploadStatusText) · \(Int(uploadProgress * 100))%")
                                     .font(.footnote).foregroundColor(.secondary)
                             }
                             .padding(.horizontal, 16).padding(.vertical, 8)
@@ -804,30 +808,41 @@ struct EditorSheet: View {
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.86),
                        value: showVoteCreator)
-            .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                guard !uploading else { photoItem = nil; return }
+            .photosPicker(
+                isPresented: $showPhotoPicker,
+                selection: $photoItems,
+                maxSelectionCount: 9,
+                matching: .images
+            )
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                guard !uploading else { photoItems = []; return }
+                // 同步置 uploading 防重复提交/重复选图。
+                uploading = true
+                uploadProgress = 0
+                uploadStatusText = "上传中 1/\(items.count)"
                 Task {
-                    uploading = true; uploadProgress = 0
-                    defer { uploading = false; photoItem = nil }
-                    let data: Data
-                    do {
-                        guard let loaded = try await item.loadTransferable(type: Data.self) else {
-                            self.error = "读取所选图片失败，请重新选择"
-                            return
-                        }
-                        data = loaded
-                    } catch {
-                        self.error = "读取所选图片失败：\(error.localizedDescription)"
-                        return
+                    defer {
+                        uploading = false
+                        uploadStatusText = ""
+                        photoItems = []
                     }
-                    do {
-                        let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { p in
-                            Task { @MainActor in uploadProgress = p }
+                    let result = await MultiImageUploader.upload(items: items) { current, total, overall in
+                        Task { @MainActor in
+                            uploadProgress = overall
+                            uploadStatusText = "上传中 \(current)/\(total)"
                         }
-                        controller.insert("\n![图片](\(url))\n", binding: $text)
-                    } catch { self.error = "图片上传失败：\(error.localizedDescription)" }
+                    }
+                    if !result.urls.isEmpty {
+                        let markdown = result.urls.map { "![图片](\($0))" }.joined(separator: "\n")
+                        controller.insert("\n\(markdown)\n", binding: $text)
+                    }
+                    if result.failedCount > 0 {
+                        let detail = result.lastError.map { "：\($0)" } ?? ""
+                        self.error = result.urls.isEmpty
+                            ? "图片上传失败\(detail)"
+                            : "已插入 \(result.urls.count) 张，\(result.failedCount) 张上传失败\(detail)"
+                    }
                 }
             }
             .alert("提示", isPresented: .constant(error != nil)) {

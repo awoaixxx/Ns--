@@ -258,8 +258,9 @@ struct RemoteImageView: View {
     /// 长图是否已在帖子内原地展开完整高度（每图独立状态，
     /// 换 URL 时 load() 重置，不串图/不串帖）。
     @State private var expandedLongImage = false
-    /// 方形折叠预览最大边长。
-    private let longImageSquareCap: CGFloat = 360
+    /// 方形折叠预览最大边长（1.2 收敛至 260，长图下方
+    /// 可直接露出一截评论区，不用翻屏）。
+    private let longImageSquareCap: CGFloat = 260
 
     init(url: String, maxHeight: CGFloat = 420, sticker: Bool = false,
          declaredWidth: Double? = nil, declaredHeight: Double? = nil,
@@ -315,25 +316,35 @@ struct RemoteImageView: View {
                         }
                         .overlay(alignment: .bottom) {
                             if collapsedLong {
-                                LinearGradient(
-                                    colors: [.clear, Color.black.opacity(0.48)],
-                                    startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 52)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .overlay(alignment: .bottomLeading) {
-                            if collapsedLong {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "photo.on.rectangle")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text("长图 · 点击看全图")
-                                        .font(.system(size: 11, weight: .medium))
+                                // 三段柔和渐变 + 居中毛玻璃胶囊
+                                // （1.2 长图折叠精修）；不拦截点击，
+                                // 点图片本体仍进全屏缩放。
+                                ZStack(alignment: .bottom) {
+                                    LinearGradient(
+                                        colors: [
+                                            Color.black.opacity(0),
+                                            Color.black.opacity(0.52),
+                                            Color.black.opacity(0.82)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .frame(height: 76)
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "arrow.up.left.and.arrow.down.right.circle")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("长图 · 点击看全图缩放")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Color.white.opacity(0.18), in: Capsule())
+                                    .overlay(
+                                        Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.6)
+                                    )
+                                    .padding(.bottom, 11)
                                 }
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 9).padding(.vertical, 4)
-                                .background(Color.black.opacity(0.55), in: Capsule())
-                                .padding(10)
                                 .allowsHitTesting(false)
                             }
                         }

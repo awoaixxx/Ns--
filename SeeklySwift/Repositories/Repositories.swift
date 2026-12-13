@@ -4,6 +4,7 @@
 // 这里用 URLSession + 同步 Cookie 发同样的请求；Cloudflare 拦截时仍可能失败并如实报错。
 import Foundation
 import CryptoKit
+import PhotosUI
 
 /// 站点写接口的两种校验（对照参考项目验证过的做法）：
 /// - 发帖/编辑：请求头 `csrf-token` 是前端随机生成的 16 位字符串，无动态签名。
@@ -982,6 +983,57 @@ struct ActionRepository {
         if b.count >= 3, b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 { return ("gif", "image/gif") }
         if b.count >= 12, b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 { return ("webp", "image/webp") }
         return ("jpg", "image/jpeg")
+    }
+}
+
+
+/// 多选图片上传结果：已成功 URL（按选择顺序）+ 失败计数。
+struct MultiImageUploadResult {
+    var urls: [String]
+    var failedCount: Int
+    var lastError: String?
+}
+
+/// 公共多选传图助手（1.2）：发帖/完整回复编辑器、帖子底部
+/// 快捷回复、私信对话三处统一。按用户勾选顺序逐张上传，
+/// 实时回调当前张数与总进度（0...1）；单张失败不中断其余
+/// 图片，已成功的不丢。逐张串行避免高并发触发 NodeImage 限流。
+enum MultiImageUploader {
+    static func upload(
+        items: [PhotosPickerItem],
+        onProgress: @escaping @Sendable (Int, Int, Double) -> Void
+    ) async -> MultiImageUploadResult {
+        let total = items.count
+        guard total > 0 else {
+            return MultiImageUploadResult(urls: [], failedCount: 0, lastError: nil)
+        }
+        var urls: [String] = []
+        var failed = 0
+        var lastError: String? = nil
+        for (index, item) in items.enumerated() {
+            let current = index + 1
+            onProgress(current, total, Double(index) / Double(total))
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    failed += 1
+                    lastError = "读取图片失败"
+                    continue
+                }
+                let url = try await ActionRepository().uploadImage(
+                    data: data,
+                    filename: "image_\(current).jpg"
+                ) { singleProgress in
+                    let overall = (Double(index) + singleProgress) / Double(total)
+                    onProgress(current, total, overall)
+                }
+                urls.append(url)
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+        onProgress(total, total, 1.0)
+        return MultiImageUploadResult(urls: urls, failedCount: failed, lastError: lastError)
     }
 }
 

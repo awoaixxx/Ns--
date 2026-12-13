@@ -801,7 +801,7 @@ struct ChatView: View {
     @State private var error: String?
     @State private var toast: String?
     @State private var sending = false
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploadingImage = false
@@ -1003,10 +1003,15 @@ struct ChatView: View {
         .sheet(isPresented: $showNodeImageAuth) {
             NodeImageAuthSheet { showPhotoPicker = true }
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task { await uploadPhoto(item) }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $photoItems,
+            maxSelectionCount: 9,
+            matching: .images
+        )
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task { await uploadPhotos(items) }
         }
     }
 
@@ -1313,24 +1318,29 @@ struct ChatView: View {
         }
     }
 
-    private func uploadPhoto(_ item: PhotosPickerItem) async {
-        guard !uploadingImage else { photoItem = nil; return }
+    private func uploadPhotos(_ items: [PhotosPickerItem]) async {
+        guard !uploadingImage else { photoItems = []; return }
         uploadingImage = true
         error = nil
         defer {
             uploadingImage = false
-            photoItem = nil
+            photoItems = []
         }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
-                error = "读取所选图片失败"
-                return
+        let result = await MultiImageUploader.upload(items: items) { current, total, _ in
+            if total > 1 {
+                Task { @MainActor in showToast("正在上传 \(current)/\(total)…") }
             }
-            let url = try await ActionRepository().uploadImage(data: data, filename: "image.jpg") { _ in }
+        }
+        if !result.urls.isEmpty {
             if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-            text += "![图片](\(url))\n"
-        } catch {
-            self.error = "图片上传失败：\(error.localizedDescription)"
+            text += result.urls.map { "![图片](\($0))" }.joined(separator: "\n") + "\n"
+        }
+        if result.failedCount > 0 {
+            self.error = result.urls.isEmpty
+                ? "图片上传失败：\(result.lastError ?? "")"
+                : "已上传 \(result.urls.count) 张，\(result.failedCount) 张失败"
+        } else if result.urls.count > 1 {
+            showToast("已插入 \(result.urls.count) 张图片")
         }
     }
 }

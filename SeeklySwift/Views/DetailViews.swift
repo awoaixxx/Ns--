@@ -541,7 +541,7 @@ struct PostDetailView: View {
     @State private var pullRefreshing = false
     @State private var exportingPDF = false
     @State private var exportedPDF: ExportedPDFFile?
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploadingImage = false
@@ -673,22 +673,38 @@ struct PostDetailView: View {
         .sheet(isPresented: $showNodeImageAuth) {
             NodeImageAuthSheet { showPhotoPicker = true }
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $photoItems,
+            maxSelectionCount: 9,
+            matching: .images
+        )
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            guard !uploadingImage else { photoItems = []; return }
+            uploadingImage = true
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    uploadingImage = true
-                    do {
-                        let url = try await ActionRepository().uploadImage(
-                            data: data, filename: "image.jpg") { _ in }
-                        if !replyText.isEmpty && !replyText.hasSuffix("\n") { replyText += "\n" }
-                        replyText += "![图片](\(url))\n"
-                        replyFocused = true
-                    } catch { toast = "图片上传失败：\(error.localizedDescription)" }
+                defer {
                     uploadingImage = false
+                    photoItems = []
                 }
-                photoItem = nil
+                let result = await MultiImageUploader.upload(items: items) { current, total, _ in
+                    if total > 1 {
+                        Task { @MainActor in toast = "正在上传图片 \(current)/\(total)…" }
+                    }
+                }
+                if !result.urls.isEmpty {
+                    if !replyText.isEmpty && !replyText.hasSuffix("\n") { replyText += "\n" }
+                    replyText += result.urls.map { "![图片](\($0))" }.joined(separator: "\n") + "\n"
+                    replyFocused = true
+                }
+                if result.failedCount > 0 {
+                    toast = result.urls.isEmpty
+                        ? "图片上传失败：\(result.lastError ?? "")"
+                        : "已上传 \(result.urls.count) 张，\(result.failedCount) 张失败"
+                } else if result.urls.count > 1 {
+                    toast = "已插入 \(result.urls.count) 张图片"
+                }
             }
         }
         .sheet(isPresented: $showEditPost) {
