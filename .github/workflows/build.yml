@@ -3,6 +3,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version to publish (e.g. 1.1.39); empty = build only"
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: write
 jobs:
@@ -43,6 +49,31 @@ jobs:
           zip -qry "dist/SeeklySwift-$VERSION.ipa" Payload
           shasum -a 256 "dist/SeeklySwift-$VERSION.ipa" | tee dist/sha256.txt
           ls -la dist
+      - name: Publish IPA to GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_version != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_VERSION#v}"
+          TAG="v$VERSION"
+          SRC="dist/SeeklySwift-$VERSION.ipa"
+          IPA="dist/NSMJ-$VERSION.ipa"
+          test -f "$SRC"
+          cp "$SRC" "$IPA"
+          shasum -a 256 "$IPA"
+          ls -la "$IPA"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" "$IPA" \
+              --title "NSMJ $VERSION" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
+          gh release view "$TAG"
       - name: Publish to builds branch
         run: |
           git config user.name "ci"
