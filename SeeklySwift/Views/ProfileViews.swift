@@ -894,7 +894,10 @@ struct FavoritesView: View {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
+                    // 收藏接口无作者数据：不显示头像与用户名，
+                    // 只留标题与等级徽标，点行进帖子不变。
                     PostRow(post: post,
+                            showAuthor: false,
                             onOpen: { target = .post(post); local.recordView(post) })
                     Divider().padding(.leading, 16)
                 }

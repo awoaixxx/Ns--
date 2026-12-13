@@ -110,103 +110,215 @@ final class EditorController: ObservableObject {
 
 struct MarkdownToolbar: View {
     @Binding var text: String
+    @Binding var showStickers: Bool
     @ObservedObject var controller: EditorController
+    var showPreviewButton: Bool = true
     var onPreview: () -> Void
     var onPickImage: () -> Void
+    var onDismissKeyboard: () -> Void
     /// 图片上传中禁用选图，防并发上传互相覆盖插入位置。
     var pickImageDisabled: Bool = false
+    @EnvironmentObject var settings: AppSettings
     @State private var expanded: Bool
-    init(text: Binding<String>, controller: EditorController,
-         onPreview: @escaping () -> Void, onPickImage: @escaping () -> Void,
-         startExpanded: Bool = false, pickImageDisabled: Bool = false) {
-        _text = text; self.controller = controller
-        self.onPreview = onPreview; self.onPickImage = onPickImage
+
+    init(text: Binding<String>,
+         showStickers: Binding<Bool>,
+         controller: EditorController,
+         showPreviewButton: Bool = true,
+         onPreview: @escaping () -> Void,
+         onPickImage: @escaping () -> Void,
+         onDismissKeyboard: @escaping () -> Void,
+         startExpanded: Bool = false,
+         pickImageDisabled: Bool = false) {
+        _text = text
+        _showStickers = showStickers
+        self.controller = controller
+        self.showPreviewButton = showPreviewButton
+        self.onPreview = onPreview
+        self.onPickImage = onPickImage
+        self.onDismissKeyboard = onDismissKeyboard
         self.pickImageDisabled = pickImageDisabled
         _expanded = State(initialValue: startExpanded)
     }
+
     var body: some View {
         VStack(spacing: 0) {
             if expanded {
-                // 展开面板：全部 Markdown 格式（论坛实测支持的写法；
-                // 高亮==/上下标/剧透||/脚注未确认，不提供）
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 4) {
-                    tool("eye", "预览") { onPreview() }
-                    tool("bold", "粗体") { controller.wrap("**", "**", placeholder: "粗体文字", binding: $text) }
-                    tool("italic", "斜体") { controller.wrap("*", "*", placeholder: "斜体文字", binding: $text) }
-                    tool("strikethrough", "删除线") { controller.wrap("~~", "~~", placeholder: "删除文字", binding: $text) }
-                    tool("textformat.size", "标题") { controller.linePrefix("## ", placeholder: "标题", binding: $text) }
-                    tool("link", "链接") {
-                        controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
+                // 全宽 4 列 × 3 行网格：仅保留 NodeSeek 实测支持的进阶排版语法
+                // （对应 post-28029 / post-661603 / post-563925 / post-289509）
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                    spacing: 8
+                ) {
+                    gridTool("textformat.size", "标题") {
+                        controller.linePrefix("## ", placeholder: "标题", binding: $text)
                     }
-                    tool("chevron.left.forwardslash.chevron.right", "代码") {
-                        controller.wrap("`", "`", placeholder: "code", binding: $text)
+                    gridTool("text.quote", "引用") {
+                        controller.linePrefix("> ", placeholder: "引用文字", binding: $text)
                     }
-                    tool("curlybraces", "代码块") {
-                        controller.insert("\n```\n代码\n```\n", binding: $text, selectRange: NSRange(location: 5, length: 2))
+                    gridTool("curlybraces", "代码块") {
+                        controller.insert("\n```\n代码\n```\n", binding: $text,
+                                          selectRange: NSRange(location: 5, length: 2))
                     }
-                    tool("text.quote", "引用") { controller.linePrefix("> ", placeholder: "引用文字", binding: $text) }
-                    tool("list.bullet", "无序列表") { controller.linePrefix("- ", placeholder: "列表项", binding: $text) }
-                    tool("list.number", "有序列表") { controller.linePrefix("1. ", placeholder: "列表项", binding: $text) }
-                    tool("minus", "分割线") { controller.insert("\n---\n", binding: $text) }
-                    tool("tablecells", "表格") {
-                        controller.insert("\n| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n", binding: $text)
+                    gridTool("list.bullet", "无序列表") {
+                        controller.linePrefix("- ", placeholder: "列表项", binding: $text)
                     }
-                    tool("checklist", "任务") { controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text) }
-                    tool("rectangle.compress.vertical", "折叠") {
-                        controller.insert("\n::: details 点击展开\n折叠内容\n:::\n", binding: $text,
-                                          selectRange: NSRange(location: 13, length: 4))
+                    gridTool("list.number", "有序列表") {
+                        controller.linePrefix("1. ", placeholder: "列表项", binding: $text)
                     }
-                    tool("rectangle.split.2x1", "Tabs") {
-                        controller.insert("\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n::: tab-item 标签2\n内容2\n:::\n::::\n",
-                                          binding: $text, selectRange: NSRange(location: 24, length: 3))
+                    gridTool("checklist", "任务清单") {
+                        controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text)
                     }
-                    tool("exclamationmark.bubble", "提示") {
-                        controller.insert("\n> [!NOTE]\n> 提示内容\n", binding: $text,
-                                          selectRange: NSRange(location: 13, length: 4))
+                    gridTool("tablecells", "表格") {
+                        controller.insert(
+                            "\n| 列1 | 列2 |\n| :---: | :---: |\n| 内容 | 内容 |\n",
+                            binding: $text
+                        )
                     }
-                    tool("function", "公式") { controller.wrap("$", "$", placeholder: "a^2+b^2=c^2", binding: $text) }
-                    tool("at", "提及") { controller.insert("@", binding: $text) }
+                    gridTool("photo.on.rectangle.angled", "并排图") {
+                        controller.insert(
+                            "\n| 图1 | 图2 |\n| :---: | :---: |\n| ![图1](https://) | ![图2](https://) |\n",
+                            binding: $text,
+                            selectRange: NSRange(location: 39, length: 8)
+                        )
+                    }
+                    gridTool("rectangle.compress.vertical", "折叠") {
+                        controller.insert(
+                            "\n:::details 点击展开\n折叠内容\n:::\n",
+                            binding: $text,
+                            selectRange: NSRange(location: 17, length: 4)
+                        )
+                    }
+                    gridTool("rectangle.split.2x1", "Tabs") {
+                        controller.insert(
+                            "\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n\n::: tab-item 标签2\n内容2\n:::\n::::\n",
+                            binding: $text,
+                            selectRange: NSRange(location: 24, length: 3)
+                        )
+                    }
+                    gridTool("minus", "分割线") {
+                        controller.insert("\n---\n", binding: $text)
+                    }
+                    if showPreviewButton {
+                        gridTool("eye", "预览") { onPreview() }
+                    } else {
+                        gridTool("bold.italic.underline", "粗斜体") {
+                            controller.wrap("***", "***", placeholder: "重点文字", binding: $text)
+                        }
+                    }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+
                 Divider()
             }
-            // 常驻行：图片点按直接选图上传（不弹格式菜单），
-            // 四角框展开按钮切换更多格式面板。
+
+            // 常驻底栏：左侧横向可滚高频行内格式 + 右侧固定（表情 / 更多格式 / 收起键盘）
             HStack(spacing: 4) {
-                tool("photo", "图片", disabled: pickImageDisabled) { onPickImage() }
-                tool("link", "链接") {
-                    controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
-                }
-                tool("bold", "粗体") { controller.wrap("**", "**", placeholder: "粗体文字", binding: $text) }
-                Spacer()
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { expanded.toggle() }
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 16))
-                        Text(expanded ? "收起" : "展开").font(.system(size: 9))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        quickTool("photo", label: "图片", disabled: pickImageDisabled) { onPickImage() }
+                        quickTool("bold", label: "粗体") {
+                            controller.wrap("**", "**", placeholder: "粗体文字", binding: $text)
+                        }
+                        quickTool("italic", label: "斜体") {
+                            controller.wrap("*", "*", placeholder: "斜体文字", binding: $text)
+                        }
+                        quickTool("strikethrough", label: "删除线") {
+                            controller.wrap("~~", "~~", placeholder: "删除文字", binding: $text)
+                        }
+                        quickTool("link", label: "链接") {
+                            controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
+                        }
+                        quickTool("chevron.left.forwardslash.chevron.right", label: "代码") {
+                            controller.wrap("`", "`", placeholder: "code", binding: $text)
+                        }
                     }
-                    .frame(width: 46, height: 40)
-                    .foregroundColor(expanded ? .orange : .primary)
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
                 }
-                .accessibilityLabel(expanded ? "收起更多格式" : "展开更多格式")
+
+                Divider()
+                    .frame(height: 22)
+                    .padding(.horizontal, 2)
+
+                HStack(spacing: 2) {
+                    actionIconButton(
+                        "face.smiling",
+                        active: showStickers,
+                        accessibility: showStickers ? "关闭表情" : "打开表情"
+                    ) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            if !showStickers { expanded = false }
+                            showStickers.toggle()
+                        }
+                    }
+
+                    actionIconButton(
+                        expanded ? "chevron.down.circle.fill" : "plus.circle",
+                        active: expanded,
+                        accessibility: expanded ? "收起更多格式" : "展开更多格式"
+                    ) {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            if !expanded { showStickers = false }
+                            expanded.toggle()
+                        }
+                    }
+
+                    actionIconButton(
+                        "keyboard.chevron.compact.down",
+                        active: false,
+                        accessibility: "收起键盘"
+                    ) {
+                        onDismissKeyboard()
+                    }
+                }
+                .padding(.trailing, 8)
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
+            .frame(height: 48)
         }
         .background(.ultraThinMaterial)
     }
-    private func tool(_ icon: String, _ label: String, disabled: Bool = false,
-                      action: @escaping () -> Void) -> some View {
+
+    private func quickTool(_ icon: String, label: String, disabled: Bool = false,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 16))
-                Text(label).font(.system(size: 9))
-            }
-            .frame(width: 46, height: 40)
-            .foregroundColor(disabled ? .secondary : .primary)
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .frame(width: 38, height: 36)
+                .foregroundColor(disabled ? .secondary : .primary)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+
+    private func gridTool(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .foregroundColor(.primary)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private func actionIconButton(_ icon: String, active: Bool, accessibility: String,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 36, height: 36)
+                .foregroundColor(active ? settings.accent : .primary)
+        }
+        .accessibilityLabel(accessibility)
     }
 }
 
@@ -356,35 +468,28 @@ struct EditorSheet: View {
                 }
                 // 预览 Tab 隐藏编辑工具栏：预览态插语法看不见效果还改文。
                 if !isPreviewing {
-                Divider()
-                HStack(spacing: 0) {
-                    MarkdownToolbar(text: $text, controller: controller,
-                                    onPreview: {
-                                        if isPostMode { showPreviewTab = true } else { showPreview = true }
-                                    },
-                                    onPickImage: {
-                                        guard !uploading else { return }
-                                        if NodeImageKey.isAuthorized { showPhotoPicker = true }
-                                        else { showNodeImageAuth = true }
-                                    },
-                                    startExpanded: expandFormats,
-                                    pickImageDisabled: uploading)
-                    Button { showStickers.toggle() } label: {
-                        Image(systemName: "face.smiling").font(.system(size: 18))
-                            .frame(width: 44, height: 44)
-                    }
-                    .foregroundColor(.primary)
-                    Button {
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil, from: nil, for: nil)
-                    } label: {
-                        Image(systemName: "chevron.down").font(.system(size: 17, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                    }
-                    .foregroundColor(.primary)
-                    .accessibilityLabel("收起键盘")
-                }
+                    Divider()
+                    MarkdownToolbar(
+                        text: $text,
+                        showStickers: $showStickers,
+                        controller: controller,
+                        showPreviewButton: !isPostMode,
+                        onPreview: {
+                            if isPostMode { showPreviewTab = true } else { showPreview = true }
+                        },
+                        onPickImage: {
+                            guard !uploading else { return }
+                            if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                            else { showNodeImageAuth = true }
+                        },
+                        onDismissKeyboard: {
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder),
+                                to: nil, from: nil, for: nil)
+                        },
+                        startExpanded: expandFormats,
+                        pickImageDisabled: uploading
+                    )
                 }
             }
             .navigationBarHidden(isPostMode)

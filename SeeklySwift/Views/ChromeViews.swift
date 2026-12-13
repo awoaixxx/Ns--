@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Scroll chrome (top category bar hide + bottom tab bar shrink)
 //
@@ -41,8 +42,20 @@ final class ScrollChromeController: ObservableObject {
     @Published var pushedDepth: Int = 0
     var keyboardUp = false
 
-    // insets.top (~59) + TOP_NAV_HEIGHT (50); insets.bottom (~34) + BOTTOM_NAV_HEIGHT (64)
-    let topHideDistance: CGFloat = 109
+    /// 动态计算顶栏完全移出屏幕所需的最小上移距离：
+    /// 实时顶部安全区（灵动岛约 59–62pt）+ 当前顶栏高度
+    /// （36–60pt，可调）+ 顶部间距（6pt）+ 阴影与描边余量
+    /// （24pt）。旧版写死 109，顶栏调高后上移后仍露底边。
+    /// 缩回开关关=固定时 topOffset 恒 0，不触发隐藏。
+    var topHideDistance: CGFloat {
+        let topInset = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .safeAreaInsets.top ?? 62
+        return ceil(topInset + AppSettings.shared.topBarH + 6 + 24)
+    }
+    // insets.bottom (~34) + BOTTOM_NAV_HEIGHT (64)
     let bottomHideDistance: CGFloat = 98
     var bottomProgress: CGFloat { min(1, max(0, bottomOffset / bottomHideDistance)) }
     var topVisibility: CGFloat { min(1, max(0, 1 - topOffset / topHideDistance)) }

@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+/// 首页刷新结果提示胶囊（顶栏下方主题色胶囊，1 秒自动收起）。
+struct RefreshBanner: Equatable {
+    let id = UUID()
+    let text: String
+}
+
 @MainActor
 final class HomeViewModel: ObservableObject {
     @Published var posts: [PostSummary] = []
@@ -62,13 +68,37 @@ final class HomeViewModel: ObservableObject {
         if token == loadToken { loadTask = nil }
         return ok
     }
+    @Published var refreshBanner: RefreshBanner?
+    private var bannerTask: Task<Void, Never>?
+
     /// 下拉刷新/刷新按钮共用：回到第一页重新请求当前分类，
     /// 列表与置顶轮播一起更新；防连点，失败保留旧列表。
+    /// 成功后对比刷新前后帖子 id 弹结果胶囊；切分类/排序会
+    /// 取消本次 load（返回 false），不误弹，失败也不弹。
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
-        defer { refreshing = false }
-        await load(reset: true)
+        let oldIDs = Set(posts.map(\.id))
+        let hadPosts = !posts.isEmpty
+        let ok = await load(reset: true)
+        refreshing = false
+
+        guard ok else { return }
+        let newCount = hadPosts
+            ? posts.reduce(0) { $0 + (oldIDs.contains($1.id) ? 0 : 1) }
+            : posts.count
+        showRefreshBanner(newCount > 0 ? "更新了 \(newCount) 条帖子" : "已是最新")
+    }
+
+    private func showRefreshBanner(_ text: String) {
+        bannerTask?.cancel()
+        let banner = RefreshBanner(text: text)
+        refreshBanner = banner
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, let self, self.refreshBanner?.id == banner.id else { return }
+            self.refreshBanner = nil
+        }
     }
     func loadMoreIfNeeded(current: PostSummary) async {
         guard !ended, !loading, let idx = posts.firstIndex(of: current), idx >= posts.count - 5 else { return }
@@ -219,7 +249,24 @@ struct HomeView: View {
                 .padding(.trailing, 16)
                 .padding(.bottom, 104 - 20 * chrome.bottomProgress)
             }
-            .overlay(alignment: .top) { categoryBar }
+            .overlay(alignment: .top) {
+                ZStack(alignment: .top) {
+                    if let banner = vm.refreshBanner {
+                        Text(banner.text)
+                            .font(settings.font(13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            .background(settings.accent, in: Capsule())
+                            .shadow(color: settings.accent.opacity(0.28), radius: 8, y: 3)
+                            .padding(.top, settings.topBarH + 14)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .allowsHitTesting(false)
+                    }
+                    categoryBar
+                }
+                .animation(.spring(response: 0.3, dampingFraction: 0.85), value: vm.refreshBanner)
+            }
             .navigationBarHidden(true)
             .postListDestination($target)
             .sheet(isPresented: $showEditor) {
@@ -273,6 +320,9 @@ struct HomeView: View {
         // context, which flattened this bar to solid white. No touch
         // once hidden. Direct follow, no spring: scroll-driven offset.
         .offset(y: -chrome.topOffset)
+        // 二值透明度兜底：完全移出后置 0 不露边，过渡期间保持 1，
+        // 避免中间透明度破坏液态玻璃折射。
+        .opacity(chrome.topVisibility > 0 ? 1 : 0)
         .allowsHitTesting(chrome.topVisibility > 0)
     }
 

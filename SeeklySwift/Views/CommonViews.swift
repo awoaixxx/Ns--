@@ -349,15 +349,24 @@ struct PostRow: View {
     var titleLines: Int = 3
     /// 主页主题帖等场景：上下留白再收一档（仍随布局大小联动）。
     var dense: Bool = false
+    /// 是否显示左侧头像与用户名（收藏列表等无作者字段的场景设为 false）。
+    var showAuthor: Bool = true
     /// 点行进详情，头像/用户名区域也一样只进帖子（sry 2026-12-12
     /// 更正：不要从帖子外面进入个人主页，主页入口只在帖子内部）。
     var onOpen: (() -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
+    private var hasMetaRow: Bool {
+        (showAuthor && !post.author.isEmpty)
+            || !metaRest.isEmpty
+            || post.countsKnown != false
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 10 * settings.layout) {
-            AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                       size: 44 * settings.layout * (dense ? 0.86 : 1), name: post.author)
+            if showAuthor {
+                AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                           size: 44 * settings.layout * (dense ? 0.86 : 1), name: post.author)
+            }
             VStack(alignment: .leading, spacing: 4 * settings.layout) {
                 HStack(spacing: 6) {
                     if post.locked {
@@ -381,34 +390,41 @@ struct PostRow: View {
                             .background(Color.orange.opacity(0.14)).cornerRadius(5)
                     }
                 }
-                HStack(spacing: 4) {
-                    if !post.author.isEmpty {
-                        Text(post.author).font(settings.font(13 * settings.layoutFontScale))
-                            .foregroundColor(.secondary).lineLimit(1)
-                            .padding(.vertical, 2)
-                    }
-                    Text(metaRest).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if post.countsKnown != false {
-                        Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
-                        Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+                if hasMetaRow {
+                    HStack(spacing: 4) {
+                        if showAuthor, !post.author.isEmpty {
+                            Text(post.author).font(settings.font(13 * settings.layoutFontScale))
+                                .foregroundColor(.secondary).lineLimit(1)
+                                .padding(.vertical, 2)
+                        }
+                        if !metaRest.isEmpty {
+                            Text(metaRest).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if post.countsKnown != false {
+                            Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
+                            Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+                            Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
+                            Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+                        }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, (dense ? 8 : 10) * settings.layout)
         .contentShape(Rectangle())
         .onTapGesture { onOpen?() }
         .onAppear {
+            guard showAuthor else { return }
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
         }
     }
     private var metaRest: String {
         let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
-        return post.author.isEmpty ? rest : "· \(rest)"
+        if rest.isEmpty { return "" }
+        return (showAuthor && !post.author.isEmpty) ? "· \(rest)" : rest
     }
 }
 
