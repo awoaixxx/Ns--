@@ -1347,22 +1347,26 @@ struct PostDetailView: View {
             .accessibilityLabel("插入链接")
 
             Button {
+                // 表情/键盘双向切换：面板打开时图标变键盘，
+                // 点击直接收起面板并唤起系统键盘。
                 let next = !showStickers
-                if next {
-                    replyFocused = false
-                    showInlinePreview = false
-                }
                 withAnimation(.spring(response: 0.28,
                                       dampingFraction: 0.86)) {
                     showStickers = next
+                    if next {
+                        replyFocused = false
+                        showInlinePreview = false
+                    } else {
+                        replyFocused = true
+                    }
                 }
             } label: {
-                Image(systemName: "face.smiling")
+                Image(systemName: showStickers ? "keyboard"
+                                               : "face.smiling")
                     .font(.system(size: 18))
-                    .foregroundColor(showStickers ? settings.accent
-                                                  : Color.secondary)
+                    .foregroundColor(.secondary)
             }
-            .accessibilityLabel(showStickers ? "关闭表情" : "打开表情")
+            .accessibilityLabel(showStickers ? "切换键盘" : "打开表情")
 
             Button {
                 replyText += "**加粗文字**"

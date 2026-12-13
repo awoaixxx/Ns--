@@ -1744,144 +1744,67 @@ enum AutoCheckIn {
     }
 }
 
-// MARK: - 官方表情包（动态拉取 + 本地缓存）
+// MARK: - 官方表情包（内置精确清单）
 
 /// NodeSeek 官方贴纸一项：站内 /static/image/sticker/{group}/{file}。
-struct OfficialStickerItem: Identifiable, Codable, Hashable {
+struct OfficialStickerItem: Identifiable, Hashable {
     var id: String { url }
     let url: String
     let group: String
     let name: String
 }
 
-/// 官方表情清单动态发现：官方贴纸路径可能随站点更新增减，
-/// 不硬编码易 404 的文件名。通过已登录 HTTPClient 读发帖页
-/// HTML 与其引用的站内编辑器脚本，提取 /static/image/sticker/
-/// 路径后按目录分组，本地缓存 7 天；拉取失败保留旧缓存，
-/// 无缓存时给出错误文案由面板展示重试，不崩不造假数据。
-/// 点选后按标准 Markdown ![name](url) 插入，帖内由已有
-/// isSticker 规则固定 65pt 高度渲染。
-@MainActor
-final class OfficialStickerStore: ObservableObject {
-    static let shared = OfficialStickerStore()
-    @Published var items: [OfficialStickerItem] = []
-    @Published var loading = false
-    @Published var error: String?
+/// 官方三组表情包内置精确清单（共 108 张）：此前动态抓取
+/// 发帖页 HTML 因编辑器分块加载抓不到贴纸路径，改为内置
+/// 实测可达的官方静态路径，点开面板秒出图、不报错，
+/// 复用 RemoteImageView 本地图片缓存。点选后按标准
+/// Markdown ![name](url) 插入，帖内由已有 isSticker
+/// 规则固定 65pt 高度渲染，GIF 走现有图片链路。
+enum OfficialStickerPack: String, CaseIterable, Identifiable {
+    case ac = "AC娘"
+    case yct = "洋葱头"
+    case xhj = "小黄鸡"
 
-    private let cacheKey = "official.stickers.cache.v1"
-    private let cacheTimeKey = "official.stickers.cache.ts.v1"
-    private let ttl: TimeInterval = 7 * 24 * 3600
+    var id: String { rawValue }
 
-    init() { loadCache() }
-
-    var groups: [String] {
-        var seen = Set<String>()
-        return items.compactMap { item in
-            seen.insert(item.group).inserted ? item.group : nil
-        }
-    }
-
-    func items(in group: String) -> [OfficialStickerItem] {
-        items.filter { $0.group == group }
-    }
-
-    func ensureLoaded(force: Bool = false) async {
-        if !force, !items.isEmpty,
-           Date().timeIntervalSince1970
-            - UserDefaults.standard.double(forKey: cacheTimeKey) < ttl {
-            return
-        }
-        guard !loading else { return }
-        loading = true; error = nil
-        defer { loading = false }
-
-        do {
-            // 1) 发帖页 HTML 内直接内联的贴纸路径
-            let html = try await HTTPClient.shared.getHTML("/new-discussion")
-            var foundURLs = extractStickerPaths(from: html)
-
-            // 2) 未内联时拉页面引用的站内 JS 脚本继续提取
-            if foundURLs.isEmpty {
-                for path in extractScriptPaths(from: html) {
-                    if let js = try? await HTTPClient.shared.getHTML(path) {
-                        foundURLs.append(
-                            contentsOf: extractStickerPaths(from: js))
-                    }
-                    if !foundURLs.isEmpty { break }
-                }
+    var items: [OfficialStickerItem] {
+        let base = "\(NSConfig.base)/static/image/sticker"
+        switch self {
+        case .ac:
+            return (1...54).map { idx in
+                let code = String(format: "%02d", idx)
+                return OfficialStickerItem(
+                    url: "\(base)/ac/\(code).png",
+                    group: rawValue,
+                    name: "ac\(code)"
+                )
             }
-
-            // 3) 去重并按目录分组
-            var seen = Set<String>()
-            let parsed: [OfficialStickerItem] = foundURLs.compactMap { raw in
-                let full = raw.hasPrefix("http")
-                    ? raw
-                    : "\(NSConfig.base)\(raw.hasPrefix("/") ? "" : "/")\(raw)"
-                guard seen.insert(full).inserted else { return nil }
-                let comps = URL(string: full)?.pathComponents ?? []
-                let file = comps.last ?? "sticker"
-                let group = comps.count >= 2 ? comps[comps.count - 2] : "官方"
-                let name = (file as NSString).deletingPathExtension
-                return OfficialStickerItem(url: full, group: group, name: name)
+        case .yct:
+            return (1...22).map { idx in
+                let code = String(format: "%03d", idx)
+                return OfficialStickerItem(
+                    url: "\(base)/yct/\(code).gif",
+                    group: rawValue,
+                    name: "yct\(code)"
+                )
             }
-
-            if !parsed.isEmpty {
-                items = parsed
-                saveCache(parsed)
-            } else if items.isEmpty {
-                error = "未获取到官方表情列表，请确认已登录 NodeSeek"
+        case .xhj:
+            let files = [
+                "001.png", "002.png", "003.png", "004.gif", "005.png", "006.png",
+                "007.png", "008.gif", "009.gif", "010.gif", "011.png", "012.gif",
+                "013.gif", "014.gif", "015.gif", "016.gif", "017.gif", "018.gif",
+                "019.gif", "020.gif", "021.gif", "022.png", "023.gif", "024.png",
+                "025.png", "026.gif", "027.gif", "028.gif", "029.gif", "030.gif",
+                "031.png", "032.png"
+            ]
+            return files.map { file in
+                let name = "xhj" + (file as NSString).deletingPathExtension
+                return OfficialStickerItem(
+                    url: "\(base)/xhj/\(file)",
+                    group: rawValue,
+                    name: name
+                )
             }
-        } catch {
-            if items.isEmpty {
-                self.error = "加载官方表情失败：\(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func extractStickerPaths(from text: String) -> [String] {
-        guard let re = try? NSRegularExpression(
-            pattern: #"(?:https?://[^\s"'`<>]+)?/static/image/sticker/[^\s"'`<>]+\.(?:png|webp|gif|jpg|jpeg)"#,
-            options: [.caseInsensitive]
-        ) else { return [] }
-        let ns = text as NSString
-        return re.matches(in: text,
-                          range: NSRange(location: 0, length: ns.length))
-            .map { ns.substring(with: $0.range) }
-    }
-
-    private func extractScriptPaths(from html: String) -> [String] {
-        guard let re = try? NSRegularExpression(
-            pattern: #"/static/js/[^"'\s<>]+\.js"#,
-            options: [.caseInsensitive]
-        ) else { return [] }
-        let ns = html as NSString
-        let all = re.matches(in: html,
-                             range: NSRange(location: 0, length: ns.length))
-            .map { ns.substring(with: $0.range) }
-        // 优先含 editor / sticker / index / app 的脚本，减少无效请求
-        return all.sorted { a, b in
-            let score: (String) -> Int = { s in
-                let l = s.lowercased()
-                if l.contains("sticker") || l.contains("editor") { return 0 }
-                if l.contains("index") || l.contains("app") { return 1 }
-                return 2
-            }
-            return score(a) < score(b)
-        }
-    }
-
-    private func loadCache() {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey),
-              let decoded = try? JSONDecoder()
-                .decode([OfficialStickerItem].self, from: data) else { return }
-        items = decoded
-    }
-
-    private func saveCache(_ list: [OfficialStickerItem]) {
-        if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: cacheKey)
-            UserDefaults.standard.set(Date().timeIntervalSince1970,
-                                      forKey: cacheTimeKey)
         }
     }
 }
