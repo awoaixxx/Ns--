@@ -51,6 +51,12 @@ struct RootView: View {
     @State private var checkInToast: String?
     @Environment(\.scenePhase) private var scenePhase
 
+    /// 底栏距物理底边留白：全面屏 21（小白条上方 8），
+    /// 非全面屏 12（1.1 贴底优化）。
+    private var bottomBarBottomInset: CGFloat {
+        AppSettings.bottomBarBottomInset
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             // Lazy keep-alive: visited tabs remain in the hierarchy
@@ -73,7 +79,8 @@ struct RootView: View {
                 tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
                     .padding(.leading, 18 - 2 * chromeProgress)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, bottomBarBottomInset)
+                    .ignoresSafeArea(.container, edges: .bottom)
                     // Slide only, no opacity: alpha on an ancestor of the
                     // glass breaks its backdrop sampling (zhihu glass
                     // mode hides by translation only).
@@ -97,7 +104,7 @@ struct RootView: View {
                 Text(checkInToast).font(.footnote)
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .background(.ultraThinMaterial).cornerRadius(20)
-                    .padding(.bottom, 96)
+                    .padding(.bottom, bottomBarBottomInset + settings.bottomBarH + 25 - AppSettings.deviceSafeBottom)
                     .transition(.opacity)
             }
         }

@@ -345,7 +345,7 @@ struct HomeView: View {
             }
             .foregroundColor(.primary)
             .padding(.trailing, 16)
-            .padding(.bottom, 104 - 20 * chrome.bottomProgress)
+            .padding(.bottom, 104 - AppSettings.bottomBarDownShift - 20 * chrome.bottomProgress)
         }
     }
 
@@ -476,7 +476,7 @@ private struct CategoryFeedPage: View {
                     if st.loading && !st.posts.isEmpty {
                         ProgressView().padding(20)
                     }
-                    Color.clear.frame(height: 130)
+                    Color.clear.frame(height: 130 - AppSettings.bottomBarDownShift)
                 }
                 .animation(.easeInOut(duration: 0.2), value: st.refreshing)
                 .scrollChromeTracker(id: "home-\(category.rawValue)")

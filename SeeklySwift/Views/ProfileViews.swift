@@ -224,7 +224,7 @@ struct ProfileView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
             }
             .background(settings.hasCustomPageBackground
@@ -256,7 +256,7 @@ struct ProfileView: View {
                     Text(toast).font(.footnote)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.ultraThinMaterial).cornerRadius(20)
-                        .padding(.bottom, 120)
+                        .padding(.bottom, AppSettings.bottomBarBottomInset + settings.bottomBarH + 46 - AppSettings.deviceSafeBottom)
                         .transition(.opacity)
                 }
             }
@@ -2450,7 +2450,7 @@ struct LevelProgressView: View {
             }
             .padding(.horizontal, 16)
             // 底栏保留可见，内容底部留出栏高不被遮挡
-            .padding(.bottom, 110)
+            .padding(.bottom, 110 - AppSettings.bottomBarDownShift)
         }
         .appPageBackground()
         .navigationBarTitleDisplayMode(.inline)

@@ -20,7 +20,7 @@ struct HistoryView: View {
                             Divider().padding(.leading, 16)
                         }
                     }
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
                 .scrollChromeTracker(id: "history")
             }
@@ -170,7 +170,7 @@ struct SearchView: View {
                             Divider().padding(.leading, 16)
                         }
                     }
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
                 .scrollChromeTracker(id: "search")
             }
@@ -378,7 +378,7 @@ struct MessagesView: View {
                         }
                     }
 
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
                 .animation(.easeInOut(duration: 0.2), value: refreshing)
                 .scrollChromeTracker(id: "messages")

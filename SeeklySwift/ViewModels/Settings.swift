@@ -200,6 +200,26 @@ final class AppSettings: ObservableObject {
     var topBarH: CGFloat { CGFloat(min(max(topBarHeight, 36), 60)) }
     var bottomBarH: CGFloat { CGFloat(min(max(bottomBarHeight, 52), 80)) }
 
+    /// 设备底部安全区（全面屏 34，非全面屏 0）。
+    static var deviceSafeBottom: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?
+            .safeAreaInsets.bottom ?? 0
+    }
+    /// 底栏距物理底边留白（1.1 贴底优化）：全面屏固定 21
+    ///（小白条顶边 13 + 8 间距），非全面屏 12。
+    static var bottomBarBottomInset: CGFloat {
+        deviceSafeBottom > 0 ? 21 : 12
+    }
+    /// 底栏相对旧位置（安全区内 +10）的下移量：全面屏 23，
+    /// 非全面屏 -2。列表底部留白/悬浮按钮/toast 按此同步，
+    /// 与底栏相对间距保持不变、最后一行不被遮挡。
+    static var bottomBarDownShift: CGFloat {
+        (deviceSafeBottom + 10) - bottomBarBottomInset
+    }
+
     static let chromeColorPresets: [ChromeColorPreset] = [
         ChromeColorPreset(id: "auto",   name: "自动冷灰", hex: "",        previewColor: Color(red: 0.89, green: 0.89, blue: 0.91)),
         ChromeColorPreset(id: "white",  name: "纯白",     hex: "#FFFFFF", previewColor: .white),
