@@ -19,8 +19,8 @@ targets:
       path: SeeklySwift/Info.plist
       properties:
         CFBundleDisplayName: NSMJ
-        CFBundleShortVersionString: "1.1.33"
-        CFBundleVersion: "44"
+        CFBundleShortVersionString: "1.1.34"
+        CFBundleVersion: "45"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -39,8 +39,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.1.33"
-        CURRENT_PROJECT_VERSION: "44"
+        MARKETING_VERSION: "1.1.34"
+        CURRENT_PROJECT_VERSION: "45"
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGNING_ALLOWED: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

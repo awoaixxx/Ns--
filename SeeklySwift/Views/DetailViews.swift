@@ -511,6 +511,10 @@ struct PostDetailView: View {
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
 
+    private var replyTargetDescription: String {
+        let author = vm.detail?.author ?? summary.author
+        return author.isEmpty ? "回复主楼" : "回复主楼 · \(author)"
+    }
     init(summary: PostSummary, initialFloor: Int? = nil) {
         self.summary = summary
         self.initialFloor = initialFloor
@@ -584,6 +588,28 @@ struct PostDetailView: View {
             }
             replyBar
         }
+        // 发起抽奖方案 A：居中液态毛玻璃浮窗（替代原 sheet），
+        // 挂详情根视图顶层，点遮罩/取消收起。
+        .overlay {
+            if showLotterySheet, let d = vm.detail {
+                LotteryCreateModalView(
+                    detail: d,
+                    fallbackRank: summary.requiredLevel ?? 0,
+                    onCancel: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            showLotterySheet = false
+                        }
+                    },
+                    onSaved: {
+                        toast = "开奖链接已添加到帖子底部"
+                        Task { await vm.load() }
+                    }
+                )
+                .zIndex(50)
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.86),
+                   value: showLotterySheet)
         .hidesBottomBar()
         .navigationBarHidden(true)
         // 隐藏导航栏 push 时系统会关左滑返回：本页挂载即重新
@@ -601,8 +627,10 @@ struct PostDetailView: View {
             }
         }
         .sheet(isPresented: $showReply) {
-            EditorSheet(mode: .reply(postID: summary.id, initial: replyText,
-                                     expandFormats: true)) {
+            EditorSheet(mode: .reply(
+                postID: summary.id, initial: replyText,
+                expandFormats: true,
+                replyTarget: replyTargetDescription)) {
                 replyText = ""
                 // 多页帖回复后只刷新最新页，不重置回第 1 页。
                 Task {
@@ -660,22 +688,12 @@ struct PostDetailView: View {
             EditorSheet(mode: .reply(
                 postID: summary.id,
                 initial: "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\((max(c.floor, 1) - 1) / 10 + 1)#\(c.floor)) ",
-                expandFormats: false
+                expandFormats: false,
+                replyTarget: "回复 #\(c.floor) @\(c.author)"
             )) {
                 Task {
                     await vm.refreshLatest(
                         pageMode: settings.commentMode != "scroll")
-                }
-            }
-        }
-        .sheet(isPresented: $showLotterySheet) {
-            if let d = vm.detail {
-                CreateLotterySheet(
-                    detail: d,
-                    fallbackRank: summary.requiredLevel ?? 0
-                ) {
-                    toast = "开奖链接已添加到帖子底部"
-                    Task { await vm.load() }
                 }
             }
         }

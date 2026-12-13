@@ -306,22 +306,49 @@ struct LotteryCard: View {
     }
 }
 
-/// 帖子详情页右上角「抽奖」弹窗：配置奖品数目、起始楼层、开奖时间，
-/// 点击确定后自动将官方开奖链接追加到帖子正文最下方并保存。
-/// 正文已有本帖开奖链接时替换旧链接（多余的同帖链接一并移除），
-/// 不叠出两个开奖链接。
-struct CreateLotterySheet: View {
+/// 方案 A：屏幕居中液态毛玻璃「发起抽奖」浮窗（替代原 sheet+Form）。
+/// 配置项与保存逻辑与原 CreateLotterySheet 一致：奖品数目/起始楼层
+/// （步进 + 直接输入）、开奖时间（快捷胶囊 + DatePicker）、楼层去重、
+/// 开奖链接预览；已有本帖开奖链接时预填其参数并替换旧链接（多余的
+/// 同帖链接一并移除），rawContent 为空拦截防清空，失败在浮窗内显示
+/// 真实错误不假装成功。浮窗内容可滚动 + 按安全区居中，数字键盘弹出
+/// 时上移/可滚，不遮挡输入与「确定并保存」。
+struct LotteryCreateModalView: View {
     let detail: PostDetail
     let fallbackRank: Int
-    let onSaved: () -> Void
+    var onCancel: () -> Void
+    var onSaved: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var prizeCount: Int = 1
-    @State private var startFloor: Int = 1
-    @State private var drawDate: Date = Self.defaultDrawDate()
-    @State private var removeDuplicates: Bool = true
+    @EnvironmentObject var settings: AppSettings
+    @State private var prizeCount: Int
+    @State private var startFloor: Int
+    @State private var drawDate: Date
+    @State private var removeDuplicates: Bool
+    @State private var showURLPreview = false
+    @State private var activePreset: String?
+    @State private var applyingPreset = false
     @State private var submitting = false
     @State private var errorMessage: String?
+
+    init(detail: PostDetail, fallbackRank: Int,
+         onCancel: @escaping () -> Void, onSaved: @escaping () -> Void) {
+        self.detail = detail
+        self.fallbackRank = fallbackRank
+        self.onCancel = onCancel
+        self.onSaved = onSaved
+        // 已有开奖链接预填其参数；无则沿用原默认（1 / 1 / 24 小时后 / 去重）。
+        let existing = LotteryInfo(detail: detail, fallbackTitle: detail.title)
+        _prizeCount = State(initialValue: existing?.count ?? 1)
+        _startFloor = State(initialValue: existing?.startFloor ?? 1)
+        if let d = existing?.drawDate, d > Date() {
+            _drawDate = State(initialValue: d)
+            _activePreset = State(initialValue: nil)
+        } else {
+            _drawDate = State(initialValue: Self.defaultDrawDate())
+            _activePreset = State(initialValue: "24h")
+        }
+        _removeDuplicates = State(initialValue: existing?.removeDuplicates ?? true)
+    }
 
     private static func defaultDrawDate() -> Date {
         let target = Date().addingTimeInterval(24 * 3600)
@@ -355,7 +382,6 @@ struct CreateLotterySheet: View {
         for m in regex.matches(in: content,
                                range: NSRange(location: 0, length: ns.length)) {
             let text = ns.substring(with: m.range)
-            // 取出 URL 部分核对 post 参数
             guard let q = text.range(of: "?") else { continue }
             let query = text[q.upperBound...].trimmingCharacters(
                 in: CharacterSet(charactersIn: ")"))
@@ -373,84 +399,286 @@ struct CreateLotterySheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("抽奖设置") {
-                    HStack {
-                        Text("奖品数目")
-                        Spacer()
-                        TextField("1", value: $prizeCount, format: .number)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 64)
-                        Stepper("", value: $prizeCount, in: 1...999)
-                            .labelsHidden()
-                    }
+        ZStack {
+            // 背景暗色遮罩：点外部收起（保存中不可收起）
+            Color.black.opacity(0.36)
+                .ignoresSafeArea()
+                .onTapGesture { if !submitting { onCancel() } }
 
-                    HStack {
-                        Text("起始楼层")
-                        Spacer()
-                        TextField("1", value: $startFloor, format: .number)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 64)
-                        Stepper("", value: $startFloor, in: 1...99999)
-                            .labelsHidden()
-                    }
-
-                    DatePicker(
-                        "开奖时间",
-                        selection: $drawDate,
-                        in: Date()...,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
-
-                    Toggle("楼层去重（每人仅计一次）", isOn: $removeDuplicates)
+            // 可滚动居中：键盘弹出缩小安全区后浮窗上移，
+            // 内容超出可滚，确定按钮不被键盘遮挡。
+            GeometryReader { geo in
+                ScrollView(.vertical, showsIndicators: false) {
+                    card
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: geo.size.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture { if !submitting { onCancel() } }
                 }
-
-                Section {
-                    Text(luckyURLString)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                } header: {
-                    Text("开奖链接预览")
-                } footer: {
-                    Text(hasExistingLottery
-                         ? "本帖已有开奖链接，点击「确定」后将用新链接替换旧链接，不会重复添加。"
-                         : "点击「确定」后，将自动编辑当前帖子并在正文最下方另起一行保存开奖链接。")
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .navigationTitle("发起抽奖")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(submitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if submitting {
-                        ProgressView()
-                    } else {
-                        Button("确定") {
-                            Task { await submitLottery() }
-                        }
-                        .fontWeight(.semibold)
-                        .disabled(!canSubmit)
-                    }
-                }
-            }
-            .interactiveDismissDisabled(submitting)
         }
+        .transition(.opacity)
+    }
+
+    private var card: some View {
+        VStack(spacing: 14) {
+            // 顶部标题栏
+            HStack(spacing: 10) {
+                Image(systemName: "gift.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        LinearGradient(colors: [.orange, .red],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("发起抽奖").font(settings.font(17, weight: .bold))
+                    Text(hasExistingLottery
+                         ? "将替换本帖现有开奖链接"
+                         : "生成官方开奖链接并写入主楼")
+                        .font(settings.font(11)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button { if !submitting { onCancel() } } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(submitting)
+                .accessibilityLabel("关闭")
+            }
+
+            // 双列数字卡：奖品数目 & 起始楼层（步进 + 直接输入）
+            HStack(spacing: 10) {
+                stepperTile(title: "奖品数目", value: $prizeCount, maxVal: 999)
+                stepperTile(title: "起始楼层", value: $startFloor, maxVal: 99999)
+            }
+
+            // 开奖时间卡：快捷胶囊 + DatePicker
+            VStack(alignment: .leading, spacing: 10) {
+                Label("开奖时间", systemImage: "clock")
+                    .font(settings.font(13, weight: .semibold))
+                    .foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    presetChip(id: "1h", title: "1小时后") {
+                        drawDate = Date().addingTimeInterval(3600)
+                    }
+                    presetChip(id: "tonight", title: "今晚20点") {
+                        drawDate = nextEightPM()
+                    }
+                    presetChip(id: "24h", title: "24小时后") {
+                        drawDate = Self.defaultDrawDate()
+                    }
+                    presetChip(id: "3d", title: "3天后") {
+                        drawDate = Date().addingTimeInterval(86400 * 3)
+                    }
+                }
+                DatePicker("开奖时间", selection: $drawDate, in: Date()...,
+                           displayedComponents: [.date, .hourAndMinute])
+                    .labelsHidden()
+                    .datePickerStyle(.compact)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: drawDate) { _, _ in
+                        // 手动调整时间取消快捷态高亮（快捷胶囊触发的不算）
+                        if applyingPreset { applyingPreset = false }
+                        else { activePreset = nil }
+                    }
+            }
+            .padding(12)
+            .background(Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            // 楼层去重开关卡
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("楼层去重").font(settings.font(14, weight: .semibold))
+                    Text("同一用户多次回复仅计一次")
+                        .font(settings.font(11)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: $removeDuplicates)
+                    .labelsHidden().tint(settings.accent)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            // 可折叠开奖链接预览
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showURLPreview.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link").font(.system(size: 12))
+                        Text("开奖链接预览")
+                            .font(settings.font(12, weight: .medium))
+                        Spacer()
+                        Image(systemName: showURLPreview
+                              ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                if showURLPreview {
+                    Text(luckyURLString)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(cornerRadius: 10,
+                                                         style: .continuous))
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(settings.font(13)).foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            // 底部双按钮
+            HStack(spacing: 10) {
+                Button { onCancel() } label: {
+                    Text("取消")
+                        .font(settings.font(15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .background(Color.primary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 14,
+                                                         style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(submitting)
+
+                Button { Task { await submitLottery() } } label: {
+                    HStack(spacing: 6) {
+                        if submitting {
+                            ProgressView().tint(.white).scaleEffect(0.85)
+                        }
+                        Text(submitting ? "保存中…" : "确定并保存")
+                            .font(settings.font(15, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity).frame(height: 44)
+                    .background(settings.accent,
+                                in: RoundedRectangle(cornerRadius: 14,
+                                                     style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSubmit)
+            }
+            .padding(.top, 2)
+        }
+        .padding(18)
+        .frame(maxWidth: 344)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .stroke(Color.white.opacity(0.28), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.22), radius: 28, y: 12)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        // 点卡片本体不穿透到遮罩收起
+        .onTapGesture {}
+        .transition(.scale(scale: 0.94).combined(with: .opacity))
+    }
+
+    private func stepperTile(title: String, value: Binding<Int>,
+                             maxVal: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(settings.font(12, weight: .medium))
+                .foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                Button {
+                    if value.wrappedValue > 1 { value.wrappedValue -= 1 }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 9,
+                                                         style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(value.wrappedValue <= 1)
+                .accessibilityLabel("\(title)减少")
+
+                TextField("1", value: value, format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.center)
+                    .font(settings.font(18, weight: .bold))
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity)
+                    .onChange(of: value.wrappedValue) { _, v in
+                        if v < 1 { value.wrappedValue = 1 }
+                        if v > maxVal { value.wrappedValue = maxVal }
+                    }
+
+                Button {
+                    if value.wrappedValue < maxVal { value.wrappedValue += 1 }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 9,
+                                                         style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(value.wrappedValue >= maxVal)
+                .accessibilityLabel("\(title)增加")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func presetChip(id: String, title: String,
+                            action: @escaping () -> Void) -> some View {
+        let selected = activePreset == id
+        return Button {
+            activePreset = id
+            applyingPreset = true
+            action()
+        } label: {
+            Text(title)
+                .font(settings.font(11, weight: selected ? .semibold : .medium))
+                .foregroundColor(selected ? .white : .primary)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(selected ? settings.accent
+                                     : Color.primary.opacity(0.07),
+                            in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func nextEightPM() -> Date {
+        let cal = Calendar.current
+        let now = Date()
+        var comps = cal.dateComponents([.year, .month, .day], from: now)
+        comps.hour = 20; comps.minute = 0; comps.second = 0
+        let today8 = cal.date(from: comps) ?? now.addingTimeInterval(3600)
+        return today8 > now
+            ? today8
+            : (cal.date(byAdding: .day, value: 1, to: today8)
+               ?? now.addingTimeInterval(86400))
     }
 
     private func submitLottery() async {
@@ -463,6 +691,7 @@ struct CreateLotterySheet: View {
             errorMessage = "开奖时间不能早于当前时间，请重新选择。"
             return
         }
+        guard !submitting else { return }
 
         submitting = true
         errorMessage = nil
@@ -493,7 +722,7 @@ struct CreateLotterySheet: View {
                 category: Category.fromSlug(detail.categorySlug) ?? .daily,
                 rank: detail.requiredLevel ?? fallbackRank
             )
-            dismiss()
+            onCancel()
             onSaved()
         } catch {
             errorMessage = "保存失败：\(error.localizedDescription)"

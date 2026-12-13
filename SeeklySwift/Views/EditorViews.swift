@@ -182,273 +182,289 @@ final class EditorController: ObservableObject {
     }
 }
 
+/// 方案 A 浮岛分组格式抽屉：基础排版 / 进阶模块两组卡片。
+/// 插入动作与模板沿用 1.1.31/1.1.32 实测修正版（标题/引用点击
+/// 递增、Callout 5 种菜单 + +/-、折叠 ::: details 带空格、Tabs
+/// 分页间空行、表格/并排图居中模板），只换分组与视觉。
+struct FloatingFormatDrawer: View {
+    @Binding var text: String
+    @ObservedObject var controller: EditorController
+    @EnvironmentObject var settings: AppSettings
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8),
+                                count: 3)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            section(title: "基础排版") {
+                formatCell("textformat.size", "标题", .blue) {
+                    controller.cycleLinePrefix(symbol: "#", maxLevel: 6,
+                                               placeholder: "标题", binding: $text)
+                }
+                formatCell("text.quote", "引用", .indigo) {
+                    controller.cycleLinePrefix(symbol: ">", maxLevel: 3,
+                                               placeholder: "引用文字", binding: $text)
+                }
+                formatCell("list.bullet", "无序列表", .teal) {
+                    controller.linePrefix("- ", placeholder: "列表项", binding: $text)
+                }
+                formatCell("list.number", "有序列表", .cyan) {
+                    controller.linePrefix("1. ", placeholder: "列表项", binding: $text)
+                }
+                formatCell("checklist", "任务清单", .green) {
+                    controller.linePrefix("- [ ] ", placeholder: "待办事项",
+                                          binding: $text)
+                }
+                formatCell("minus", "分割线", .gray) {
+                    controller.insert("\n---\n", binding: $text)
+                }
+            }
+            section(title: "进阶模块") {
+                formatCell("curlybraces", "代码块", .orange) {
+                    controller.insert("\n```\n代码\n```\n", binding: $text,
+                                      selectRange: NSRange(location: 5, length: 2))
+                }
+                formatCell("tablecells", "表格", .purple) {
+                    controller.insert(
+                        "\n| 列1 | 列2 |\n| :---: | :---: |\n| 内容 | 内容 |\n",
+                        binding: $text)
+                }
+                formatCell("photo.on.rectangle.angled", "并排图", .pink) {
+                    controller.insert(
+                        "\n| 图1 | 图2 |\n| :---: | :---: |\n| ![图1](https://) | ![图2](https://) |\n",
+                        binding: $text,
+                        selectRange: NSRange(location: 39, length: 8))
+                }
+                formatCell("rectangle.compress.vertical", "折叠", .mint) {
+                    // NodeSeek 必须带空格 ::: details
+                    controller.insert(
+                        "\n::: details 点击展开详细内容\n这里是被隐藏的内容\n:::\n",
+                        binding: $text,
+                        selectRange: NSRange(location: 22, length: 9))
+                }
+                formatCell("rectangle.split.2x1", "Tabs", .brown) {
+                    controller.insert(
+                        "\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n\n::: tab-item 标签2\n内容2\n:::\n::::\n",
+                        binding: $text,
+                        selectRange: NSRange(location: 24, length: 3))
+                }
+                calloutMenuCell
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.08), radius: 14, y: 4)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func section<Content: View>(title: String,
+                                        @ViewBuilder content: () -> Content)
+        -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(settings.font(11, weight: .semibold))
+                .foregroundColor(.secondary)
+                .padding(.leading, 4)
+            LazyVGrid(columns: columns, spacing: 8) { content() }
+        }
+    }
+
+    private func cellLabel(_ icon: String, _ label: String,
+                           _ tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 28, height: 28)
+                .background(tint.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 8,
+                                                 style: .continuous))
+            Text(label)
+                .font(settings.font(12, weight: .medium))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func formatCell(_ icon: String, _ label: String, _ tint: Color,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) { cellLabel(icon, label, tint) }
+            .buttonStyle(.plain)
+    }
+
+    /// Callout 提示框（post-255160 实测 5 种 + +/- 折叠）
+    private var calloutMenuCell: some View {
+        Menu {
+            Button("NOTE（注意 · 蓝）") {
+                controller.insert("\n> [!NOTE]\n> 注意内容\n", binding: $text,
+                                  selectRange: NSRange(location: 13, length: 4))
+            }
+            Button("TIP（提示 · 绿）") {
+                controller.insert("\n> [!TIP]\n> 提示内容\n", binding: $text,
+                                  selectRange: NSRange(location: 12, length: 4))
+            }
+            Button("IMPORTANT（重要 · 紫）") {
+                controller.insert("\n> [!IMPORTANT]\n> 重要内容\n", binding: $text,
+                                  selectRange: NSRange(location: 18, length: 4))
+            }
+            Button("WARNING（警告 · 黄）") {
+                controller.insert("\n> [!WARNING]\n> 警告内容\n", binding: $text,
+                                  selectRange: NSRange(location: 16, length: 4))
+            }
+            Button("CAUTION（警示 · 红）") {
+                controller.insert("\n> [!CAUTION] 自定义标题\n> 警示内容\n",
+                                  binding: $text,
+                                  selectRange: NSRange(location: 22, length: 4))
+            }
+            Divider()
+            Button("默认收起（-）") {
+                controller.insert("\n> [!NOTE]-\n> 默认折叠内容\n", binding: $text,
+                                  selectRange: NSRange(location: 14, length: 6))
+            }
+            Button("默认展开可折叠（+）") {
+                controller.insert("\n> [!WARNING]+\n> 默认展开可折叠内容\n",
+                                  binding: $text,
+                                  selectRange: NSRange(location: 17, length: 9))
+            }
+        } label: {
+            cellLabel("exclamationmark.bubble", "提示框", .yellow)
+        }
+    }
+}
+
+/// 方案 A 底部悬浮常驻条 + 浮岛分组抽屉：左侧横向滚动高频行内
+/// 格式（图片只上传），右侧固定表情 / 展开收起格式 / 收起键盘，
+/// 表情面板与格式抽屉互斥。预览改由顶部「编辑/预览」胶囊控制。
 struct MarkdownToolbar: View {
     @Binding var text: String
     @Binding var showStickers: Bool
+    @Binding var showFormatDrawer: Bool
     @ObservedObject var controller: EditorController
-    var showPreviewButton: Bool = true
-    var onPreview: () -> Void
     var onPickImage: () -> Void
     var onDismissKeyboard: () -> Void
     /// 图片上传中禁用选图，防并发上传互相覆盖插入位置。
     var pickImageDisabled: Bool = false
     @EnvironmentObject var settings: AppSettings
-    @State private var expanded: Bool
-
-    init(text: Binding<String>,
-         showStickers: Binding<Bool>,
-         controller: EditorController,
-         showPreviewButton: Bool = true,
-         onPreview: @escaping () -> Void,
-         onPickImage: @escaping () -> Void,
-         onDismissKeyboard: @escaping () -> Void,
-         startExpanded: Bool = false,
-         pickImageDisabled: Bool = false) {
-        _text = text
-        _showStickers = showStickers
-        self.controller = controller
-        self.showPreviewButton = showPreviewButton
-        self.onPreview = onPreview
-        self.onPickImage = onPickImage
-        self.onDismissKeyboard = onDismissKeyboard
-        self.pickImageDisabled = pickImageDisabled
-        _expanded = State(initialValue: startExpanded)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if expanded {
-                // 全宽 4 列 × 3 行网格：仅保留 NodeSeek 实测支持的进阶排版语法
-                // （对应 post-28029 / post-661603 / post-563925 / post-289509）
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                    spacing: 8
-                ) {
-                    gridTool("textformat.size", "标题") {
-                        controller.cycleLinePrefix(symbol: "#", maxLevel: 6, placeholder: "标题", binding: $text)
-                    }
-                    gridTool("text.quote", "引用") {
-                        controller.cycleLinePrefix(symbol: ">", maxLevel: 3, placeholder: "引用文字", binding: $text)
-                    }
-                    gridTool("curlybraces", "代码块") {
-                        controller.insert("\n```\n代码\n```\n", binding: $text,
-                                          selectRange: NSRange(location: 5, length: 2))
-                    }
-                    gridTool("list.bullet", "无序列表") {
-                        controller.linePrefix("- ", placeholder: "列表项", binding: $text)
-                    }
-                    gridTool("list.number", "有序列表") {
-                        controller.linePrefix("1. ", placeholder: "列表项", binding: $text)
-                    }
-                    gridTool("checklist", "任务清单") {
-                        controller.linePrefix("- [ ] ", placeholder: "待办事项", binding: $text)
-                    }
-                    gridTool("tablecells", "表格") {
-                        controller.insert(
-                            "\n| 列1 | 列2 |\n| :---: | :---: |\n| 内容 | 内容 |\n",
-                            binding: $text
-                        )
-                    }
-                    gridTool("photo.on.rectangle.angled", "并排图") {
-                        controller.insert(
-                            "\n| 图1 | 图2 |\n| :---: | :---: |\n| ![图1](https://) | ![图2](https://) |\n",
-                            binding: $text,
-                            selectRange: NSRange(location: 39, length: 8)
-                        )
-                    }
-                    gridTool("rectangle.compress.vertical", "折叠") {
-                        // NodeSeek 必须带空格 ::: details，去空格服务端
-                        // 不识别成 <details>（本版文档覆盖 1.1.31 模板）。
-                        controller.insert(
-                            "\n::: details 点击展开详细内容\n这里是被隐藏的内容\n:::\n",
-                            binding: $text,
-                            selectRange: NSRange(location: 22, length: 9)
-                        )
-                    }
-                    gridTool("rectangle.split.2x1", "Tabs") {
-                        controller.insert(
-                            "\n:::: tabs\n::: tab-item 标签1\n内容1\n:::\n\n::: tab-item 标签2\n内容2\n:::\n::::\n",
-                            binding: $text,
-                            selectRange: NSRange(location: 24, length: 3)
-                        )
-                    }
-                    // Callout 提示框（post-255160 实测 5 种 + +/- 折叠）：
-                    // 1.1.31 按当时文档移除提示，本版文档补齐菜单与渲染。
-                    Menu {
-                        Button("NOTE（注意 · 蓝）") {
-                            controller.insert("\n> [!NOTE]\n> 注意内容\n", binding: $text,
-                                              selectRange: NSRange(location: 13, length: 4))
-                        }
-                        Button("TIP（提示 · 绿）") {
-                            controller.insert("\n> [!TIP]\n> 提示内容\n", binding: $text,
-                                              selectRange: NSRange(location: 12, length: 4))
-                        }
-                        Button("IMPORTANT（重要 · 紫）") {
-                            controller.insert("\n> [!IMPORTANT]\n> 重要内容\n", binding: $text,
-                                              selectRange: NSRange(location: 18, length: 4))
-                        }
-                        Button("WARNING（警告 · 黄）") {
-                            controller.insert("\n> [!WARNING]\n> 警告内容\n", binding: $text,
-                                              selectRange: NSRange(location: 16, length: 4))
-                        }
-                        Button("CAUTION（警示 · 红）") {
-                            controller.insert("\n> [!CAUTION] 自定义标题\n> 警示内容\n", binding: $text,
-                                              selectRange: NSRange(location: 22, length: 4))
-                        }
-                        Divider()
-                        Button("默认收起（-）") {
-                            controller.insert("\n> [!NOTE]-\n> 默认折叠内容\n", binding: $text,
-                                              selectRange: NSRange(location: 14, length: 6))
-                        }
-                        Button("默认展开可折叠（+）") {
-                            controller.insert("\n> [!WARNING]+\n> 默认展开可折叠内容\n", binding: $text,
-                                              selectRange: NSRange(location: 17, length: 9))
-                        }
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: "exclamationmark.bubble")
-                                .font(.system(size: 16, weight: .medium))
-                            Text("提示框")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .foregroundColor(.primary)
-                        .background(Color.primary.opacity(0.06),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    gridTool("minus", "分割线") {
-                        controller.insert("\n---\n", binding: $text)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-
-                Divider()
+            if showFormatDrawer {
+                FloatingFormatDrawer(text: $text, controller: controller)
             }
-
-            // 常驻底栏：左侧横向可滚高频行内格式 + 右侧固定（表情 / 更多格式 / 收起键盘）
-            HStack(spacing: 4) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        quickTool("photo", label: "图片", disabled: pickImageDisabled) { onPickImage() }
-                        quickTool("bold", label: "粗体") {
-                            controller.wrap("**", "**", placeholder: "粗体文字", binding: $text)
-                        }
-                        quickTool("italic", label: "斜体") {
-                            controller.wrap("*", "*", placeholder: "斜体文字", binding: $text)
-                        }
-                        quickTool("strikethrough", label: "删除线") {
-                            controller.wrap("~~", "~~", placeholder: "删除文字", binding: $text)
-                        }
-                        quickTool("link", label: "链接") {
-                            controller.wrap("[", "](https://)", placeholder: "链接文字", binding: $text)
-                        }
-                        quickTool("chevron.left.forwardslash.chevron.right", label: "代码") {
-                            controller.wrap("`", "`", placeholder: "code", binding: $text)
-                        }
-                        // 预览（回复模式）/粗斜体（发帖模式）移常驻栏末尾，
-                        // 展开网格加提示框后仍整齐 4×3 共 12 项。
-                        if showPreviewButton {
-                            quickTool("eye", label: "预览") { onPreview() }
-                        } else {
-                            quickTool("bold.italic.underline", label: "粗斜体") {
-                                controller.wrap("***", "***", placeholder: "重点文字", binding: $text)
-                            }
-                        }
-                    }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 4)
-                }
-
-                Divider()
-                    .frame(height: 22)
-                    .padding(.horizontal, 2)
-
-                HStack(spacing: 2) {
-                    actionIconButton(
-                        "face.smiling",
-                        active: showStickers,
-                        accessibility: showStickers ? "关闭表情" : "打开表情"
-                    ) {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                            if !showStickers { expanded = false }
-                            showStickers.toggle()
-                        }
-                    }
-
-                    actionIconButton(
-                        expanded ? "chevron.down.circle.fill" : "plus.circle",
-                        active: expanded,
-                        accessibility: expanded ? "收起更多格式" : "展开更多格式"
-                    ) {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                            if !expanded { showStickers = false }
-                            expanded.toggle()
-                        }
-                    }
-
-                    actionIconButton(
-                        "keyboard.chevron.compact.down",
-                        active: false,
-                        accessibility: "收起键盘"
-                    ) {
-                        onDismissKeyboard()
-                    }
-                }
-                .padding(.trailing, 8)
-            }
-            .frame(height: 48)
+            floatingBottomBar
         }
-        .background(.ultraThinMaterial)
     }
 
-    private func quickTool(_ icon: String, label: String, disabled: Bool = false,
+    private var floatingBottomBar: some View {
+        HStack(spacing: 4) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    quickIcon("photo", label: "图片",
+                              disabled: pickImageDisabled) { onPickImage() }
+                    quickIcon("bold", label: "粗体") {
+                        controller.wrap("**", "**", placeholder: "粗体文字",
+                                        binding: $text)
+                    }
+                    quickIcon("italic", label: "斜体") {
+                        controller.wrap("*", "*", placeholder: "斜体文字",
+                                        binding: $text)
+                    }
+                    quickIcon("strikethrough", label: "删除线") {
+                        controller.wrap("~~", "~~", placeholder: "删除文字",
+                                        binding: $text)
+                    }
+                    quickIcon("link", label: "链接") {
+                        controller.wrap("[", "](https://)",
+                                        placeholder: "链接文字", binding: $text)
+                    }
+                    quickIcon("chevron.left.forwardslash.chevron.right",
+                              label: "代码") {
+                        controller.wrap("`", "`", placeholder: "code",
+                                        binding: $text)
+                    }
+                    quickIcon("bold.italic.underline", label: "粗斜体") {
+                        controller.wrap("***", "***", placeholder: "重点文字",
+                                        binding: $text)
+                    }
+                }
+            }
+            Divider().frame(height: 20).padding(.horizontal, 2)
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    showStickers.toggle()
+                    if showStickers { showFormatDrawer = false }
+                }
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 17))
+                    .foregroundColor(showStickers ? settings.accent : .primary)
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showStickers ? "关闭表情" : "打开表情")
+
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    showFormatDrawer.toggle()
+                    if showFormatDrawer { showStickers = false }
+                }
+            } label: {
+                Image(systemName: showFormatDrawer
+                      ? "chevron.down.circle.fill" : "plus.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundColor(showFormatDrawer ? settings.accent : .primary)
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showFormatDrawer ? "收起格式面板" : "展开格式面板")
+
+            Button { onDismissKeyboard() } label: {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 16))
+                    .foregroundColor(.secondary)
+                    .frame(width: 34, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起键盘")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+        .shadow(color: Color.black.opacity(0.07), radius: 10, y: 3)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func quickIcon(_ name: String, label: String,
+                           disabled: Bool = false,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .frame(width: 38, height: 36)
+            Image(systemName: name)
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(disabled ? .secondary : .primary)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .frame(width: 36, height: 36)
         }
+        .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel(label)
-    }
-
-    private func gridTool(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .foregroundColor(.primary)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-    }
-
-    private func actionIconButton(_ icon: String, active: Bool, accessibility: String,
-                                  action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .medium))
-                .frame(width: 36, height: 36)
-                .foregroundColor(active ? settings.accent : .primary)
-        }
-        .accessibilityLabel(accessibility)
     }
 }
 
 struct EditorSheet: View {
     enum Mode {
-        case reply(postID: Int, initial: String, expandFormats: Bool)
+        case reply(postID: Int, initial: String, expandFormats: Bool,
+                   replyTarget: String? = nil)
         case edit(commentID: String, initial: String)
         case newPost
         /// 编辑自己的主题帖：回填标题/正文/分类/可见等级
@@ -465,9 +481,9 @@ struct EditorSheet: View {
     /// 阅读限制 rank：0 公开 / 1–6 / 255 私密
     @State private var rank: Int = 0
     @State private var showPreviewTab = false
+    @State private var showFormatDrawer = false
     @State private var sending = false
     @State private var error: String?
-    @State private var showPreview = false
     @State private var showStickers = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
@@ -487,8 +503,9 @@ struct EditorSheet: View {
     init(mode: Mode, onDone: @escaping () -> Void) {
         self.mode = mode; self.onDone = onDone
         switch mode {
-        case .reply(_, let initial, _):
+        case .reply(_, let initial, let expand, _):
             _text = State(initialValue: initial)
+            _showFormatDrawer = State(initialValue: expand)
             initialText = initial; initialTitle = ""
             initialCategory = .daily; initialRank = 0
         case .edit(_, let initial):
@@ -508,9 +525,9 @@ struct EditorSheet: View {
             initialCategory = .daily; initialRank = 0
         }
     }
-    private var expandFormats: Bool {
-        if case .reply(_, _, let expand) = mode { return expand }
-        return false
+    private var replyTargetLabel: String? {
+        if case .reply(_, _, _, let target) = mode { return target }
+        return nil
     }
     private var isPostMode: Bool {
         switch mode { case .newPost, .editPost: return true; default: return false }
@@ -529,7 +546,8 @@ struct EditorSheet: View {
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (!isPostMode || !title.trimmingCharacters(in: .whitespaces).isEmpty)
     }
-    private var isPreviewing: Bool { isPostMode && showPreviewTab }
+    /// 顶部「编辑 / 预览」胶囊统一控制，回复与发帖原地切换预览。
+    private var isPreviewing: Bool { showPreviewTab }
     private var hasUnsavedChanges: Bool {
         text != initialText || title != initialTitle
             || (isPostMode && (category != initialCategory || rank != initialRank))
@@ -540,23 +558,38 @@ struct EditorSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if isPostMode { postHeader; categoryChips; visibilityChips }
                 if isPostMode {
-                    TextField("标题", text: $title).font(settings.font(17, weight: .semibold))
+                    postHeader; categoryChips; visibilityChips
+                    TextField("标题", text: $title)
+                        .font(settings.font(17, weight: .semibold))
                         .padding(.horizontal, 16).padding(.vertical, 12)
                     Divider()
                     HStack(spacing: 22) {
-                        tabLabel("编辑", active: !showPreviewTab) { showPreviewTab = false }
-                        tabLabel("预览", active: showPreviewTab) { showPreviewTab = true }
+                        tabLabel("编辑", active: !showPreviewTab) {
+                            showPreviewTab = false
+                        }
+                        tabLabel("预览", active: showPreviewTab) {
+                            showPreviewTab = true
+                            showFormatDrawer = false
+                            showStickers = false
+                        }
                         Spacer()
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
                     Divider()
+                } else {
+                    // 回复 / 重新编辑：自定义顶栏（✕ / 编辑·预览胶囊 / 发送）
+                    replyTopBar
+                    if let target = replyTargetLabel, !target.isEmpty {
+                        replyContextCapsule(target)
+                    }
                 }
-                if isPostMode && showPreviewTab {
+                if showPreviewTab {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            if !title.isEmpty { Text(title).font(settings.font(22, weight: .bold)) }
+                            if isPostMode && !title.isEmpty {
+                                Text(title).font(settings.font(22, weight: .bold))
+                            }
                             BlocksView(blocks: MarkdownRender.blocks(text))
                         }
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -566,7 +599,8 @@ struct EditorSheet: View {
                         MarkdownTextView(text: $text, controller: controller)
                             .padding(.horizontal, 10)
                         if text.isEmpty {
-                            Text(isPostMode ? "说点什么，支持 Markdown" : "写下你的回复，支持 Markdown")
+                            Text(isPostMode ? "说点什么，支持 Markdown"
+                                            : "写下你的回复，支持 Markdown")
                                 .foregroundColor(.secondary)
                                 .padding(.horizontal, 16).padding(.top, 10)
                                 .allowsHitTesting(false)
@@ -574,12 +608,24 @@ struct EditorSheet: View {
                     }
                 }
                 if showStickers && !isPreviewing {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()),
+                                             count: 8), spacing: 8) {
                         ForEach(local.stickers, id: \.self) { s in
-                            Button(s) { controller.insert(s, binding: $text) }.font(.system(size: 26))
+                            Button(s) { controller.insert(s, binding: $text) }
+                                .font(.system(size: 26))
                         }
                     }
-                    .padding(10).background(Color.secondary.opacity(0.06))
+                    .padding(12)
+                    .background(.ultraThinMaterial,
+                                in: RoundedRectangle(cornerRadius: 20,
+                                                     style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20,
+                                              style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+                    .shadow(color: Color.black.opacity(0.08), radius: 14, y: 4)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if uploading {
                     HStack(spacing: 10) {
@@ -590,17 +636,13 @@ struct EditorSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.ultraThinMaterial)
                 }
-                // 预览 Tab 隐藏编辑工具栏：预览态插语法看不见效果还改文。
+                // 预览态隐藏编辑工具栏：预览时插语法看不见效果还改文。
                 if !isPreviewing {
-                    Divider()
                     MarkdownToolbar(
                         text: $text,
                         showStickers: $showStickers,
+                        showFormatDrawer: $showFormatDrawer,
                         controller: controller,
-                        showPreviewButton: !isPostMode,
-                        onPreview: {
-                            if isPostMode { showPreviewTab = true } else { showPreview = true }
-                        },
                         onPickImage: {
                             guard !uploading else { return }
                             if NodeImageKey.isAuthorized { showPhotoPicker = true }
@@ -611,39 +653,13 @@ struct EditorSheet: View {
                                 #selector(UIResponder.resignFirstResponder),
                                 to: nil, from: nil, for: nil)
                         },
-                        startExpanded: expandFormats,
                         pickImageDisabled: uploading
                     )
                 }
             }
-            .navigationBarHidden(isPostMode)
-            .navigationTitle(navTitle).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !isPostMode {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(settings.t("取消")) { requestDismiss() }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(sending ? "发送中…" : settings.t("发送")) { Task { await send() } }
-                            .disabled(!canSend)
-                    }
-                }
-            }
-            .sheet(isPresented: $showPreview) {
-                NavigationStack {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if !title.isEmpty { Text(title).font(settings.font(22, weight: .bold)) }
-                            BlocksView(blocks: MarkdownRender.blocks(text))
-                        }
-                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .navigationTitle("预览").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) {
-                        Button("关闭") { showPreview = false } } }
-                }
-                .presentationDetents([.medium, .large])
-            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                       value: showStickers)
+            .navigationBarHidden(true)
             .sheet(isPresented: $showNodeImageAuth) {
                 NodeImageAuthSheet { showPhotoPicker = true }
             }
@@ -690,6 +706,93 @@ struct EditorSheet: View {
                 Text("未发送的内容将丢失")
             }
         }
+    }
+
+    // 回复 / 重新编辑顶栏：✕ 关闭（放弃确认）/ 编辑·预览液态
+    // 分段胶囊 / 发送。弹窗挂载层级不变（详情根 sheet），不破坏
+    // 1.1.32 重新编辑键盘闪退修复。
+    private var replyTopBar: some View {
+        HStack(spacing: 12) {
+            Button { requestDismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.primary)
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
+
+            Spacer()
+
+            HStack(spacing: 2) {
+                segmentPill("编辑", active: !showPreviewTab) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showPreviewTab = false
+                    }
+                }
+                segmentPill("预览", active: showPreviewTab) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showPreviewTab = true
+                        showFormatDrawer = false
+                        showStickers = false
+                    }
+                }
+            }
+            .padding(3)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+
+            Spacer()
+
+            Button { attemptSend() } label: {
+                Text(sending ? "发送中…" : settings.t("发送"))
+                    .font(settings.font(14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(canSend ? settings.accent
+                                        : settings.accent.opacity(0.38),
+                                in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func segmentPill(_ title: String, active: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(settings.font(13, weight: active ? .semibold : .medium))
+                .foregroundColor(active ? .primary : .secondary)
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .background(active ? Color(.systemBackground) : Color.clear,
+                            in: Capsule())
+                .shadow(color: active ? Color.black.opacity(0.08) : .clear,
+                        radius: 4, y: 1)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 回复上下文轻胶囊：展开全屏后仍知道回复的是主楼/哪一楼。
+    private func replyContextCapsule(_ target: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrowshape.turn.up.left.fill")
+                .font(.system(size: 10))
+            Text(target)
+                .font(settings.font(12, weight: .medium))
+                .lineLimit(1)
+            Spacer()
+            Text(verbatim: "\(text.count) 字")
+                .font(settings.font(11))
+        }
+        .foregroundColor(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Color.primary.opacity(0.05), in: Capsule())
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
     }
 
     // 图3顶栏：取消胶囊 / 发新帖 / 发布胶囊
@@ -781,7 +884,7 @@ struct EditorSheet: View {
         sending = true; defer { sending = false }
         do {
             switch mode {
-            case .reply(let pid, _, _): try await ActionRepository().reply(postID: pid, content: text)
+            case .reply(let pid, _, _, _): try await ActionRepository().reply(postID: pid, content: text)
             case .edit(let cid, _): try await ActionRepository().editComment(commentID: cid, content: text)
             case .newPost:
                 _ = try await ActionRepository().newPost(title: title, content: text,

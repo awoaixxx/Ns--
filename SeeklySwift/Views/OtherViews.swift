@@ -894,7 +894,8 @@ private struct ChatBubbleContent: View {
                 case .image(_, let url):
                     // 当前 RemoteImageView 只有 maxHeight 参数（无文档写的 maxWidth），
                     // 用 maxHeight 封顶 + 外框限宽适配。
-                    RemoteImageView(url: url, maxHeight: 220)
+                    RemoteImageView(url: url, maxHeight: 220,
+                                    allowLongImageFold: false)
                         .frame(maxWidth: 220)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }

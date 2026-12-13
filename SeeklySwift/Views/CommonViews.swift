@@ -243,12 +243,20 @@ struct RemoteImageView: View {
     /// HTML 声明宽高（网页行内小图照声明尺寸）。
     var declaredWidth: Double? = nil
     var declaredHeight: Double? = nil
+    /// 长图方形折叠只用于帖子正文/评论；私聊气泡等窄容器关掉，
+    /// 保持原 maxHeight 封顶显示。
+    var allowLongImageFold: Bool = true
     @State private var image: UIImage?
     @State private var failed = false
     @State private var loadedURL = ""
     @State private var retryTick = 0
     @State private var showPreview = false
     @State private var containerWidth: CGFloat = 0
+    /// 长图是否已在帖子内原地展开完整高度（每图独立状态，
+    /// 换 URL 时 load() 重置，不串图/不串帖）。
+    @State private var expandedLongImage = false
+    /// 方形折叠预览最大边长。
+    private let longImageSquareCap: CGFloat = 360
     var body: some View {
         Group {
             if let image, loadedURL == url {
@@ -257,16 +265,89 @@ struct RemoteImageView: View {
                 // 大图整宽、高上限 420 等比缩小。SVG 徽章按原始宽高比
                 // 显示，scaledToFit 不裁边、小高度圆角收敛不裁成胶囊
                 // （sry 2026-12-12 SVG 徽章修复说明）。
+                // 长图（高宽比 >= 1.5 且满宽高明显超方形边长）默认
+                // 方形显示上半部分 + 底部渐变 +「长图」标签，右上角
+                // 「展开/收起」原地展开完整高度，点图片本体仍全屏灯箱
+                // （sry 2026-12-13 长图方形折叠文档）。
                 GeometryReader { geo in
-                    let size = resolvedSize(for: image, maxWidth: geo.size.width)
-                    let corner: CGFloat = sticker ? 6 : (size.height <= 40 ? min(4, size.height / 5) : 10)
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .frame(width: size.width, height: size.height)
-                        .clipShape(RoundedRectangle(cornerRadius: corner))
+                    let maxW = max(geo.size.width, 1)
+                    let longImage = isLongImage(image, maxWidth: maxW)
+                    let collapsedLong = longImage && !expandedLongImage
+                    let size = resolvedSize(for: image, maxWidth: maxW)
+                    let corner: CGFloat = sticker ? 6 : (size.height <= 40 ? min(4, size.height / 5) : 12)
+                    ZStack(alignment: .topTrailing) {
+                        Group {
+                            if collapsedLong {
+                                // 折叠态：顶部对齐填满方形视口，展示上半部分
+                                Image(uiImage: image).resizable().scaledToFill()
+                                    .frame(width: size.width, height: size.height,
+                                           alignment: .top)
+                                    .clipped()
+                            } else {
+                                Image(uiImage: image).resizable().scaledToFit()
+                                    .frame(width: size.width, height: size.height)
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if collapsedLong {
+                                LinearGradient(
+                                    colors: [.clear, Color.black.opacity(0.48)],
+                                    startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 52)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .overlay(alignment: .bottomLeading) {
+                            if collapsedLong {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "photo.on.rectangle")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("长图 · 点击看全图")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                                .padding(10)
+                                .allowsHitTesting(false)
+                            }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture { showPreview = true }
-                        .frame(maxWidth: .infinity,
-                               alignment: sticker || size.width < geo.size.width ? .leading : .center)
+                        // 右上角原地「展开 / 收起」：独立 Button，
+                        // 点击不触发图片本体的全屏预览。
+                        if longImage {
+                            Button {
+                                withAnimation(.spring(response: 0.32,
+                                                      dampingFraction: 0.86)) {
+                                    expandedLongImage.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: expandedLongImage
+                                          ? "arrow.down.right.and.arrow.up.left"
+                                          : "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(expandedLongImage ? "收起" : "展开")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Color.black.opacity(0.62), in: Capsule())
+                                .overlay(Capsule().stroke(
+                                    Color.white.opacity(0.22), lineWidth: 0.6))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(10)
+                            .accessibilityLabel(expandedLongImage
+                                                ? "收起长图" : "展开长图")
+                        }
+                    }
+                    .frame(width: size.width, height: size.height)
+                    .clipShape(RoundedRectangle(cornerRadius: corner,
+                                                style: .continuous))
+                    .frame(maxWidth: .infinity,
+                           alignment: sticker || size.width < maxW ? .leading : .center)
                 }
                 .frame(height: displayHeight)
             } else if failed {
@@ -298,6 +379,32 @@ struct RemoteImageView: View {
     private var absoluteURL: String {
         url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
     }
+    private func naturalWidth(for image: UIImage) -> CGFloat {
+        let imgW = max(image.size.width, 1)
+        let imgH = max(image.size.height, 1)
+        if let dw = declaredWidth, dw > 0 {
+            return CGFloat(dw)
+        } else if let dh = declaredHeight, dh > 0 {
+            // 只声明高度时按声明高等比算宽（徽章常见形态）
+            return CGFloat(dh) * imgW / imgH
+        } else {
+            return imgW
+        }
+    }
+    /// 长图判定：非贴纸、高宽比 >= 1.5、满宽完整高度超过
+    /// 方形边长 1.15 倍。声明小高度的 SVG 徽章/行内小图排除，
+    /// 私聊等关掉折叠的场景排除。
+    private func isLongImage(_ image: UIImage, maxWidth: CGFloat) -> Bool {
+        guard allowLongImageFold, !sticker else { return false }
+        if let dh = declaredHeight, dh > 0, dh <= 60 { return false }
+        let imgW = max(image.size.width, 1)
+        let imgH = max(image.size.height, 1)
+        guard imgH / imgW >= 1.5 else { return false }
+        let w = min(maxWidth, max(naturalWidth(for: image), 1))
+        let fullH = w * imgH / imgW
+        let squareSide = min(w, longImageSquareCap)
+        return fullH > squareSide * 1.15
+    }
     private func resolvedSize(for image: UIImage, maxWidth: CGFloat) -> CGSize {
         let imgW = max(image.size.width, 1)
         let imgH = max(image.size.height, 1)
@@ -307,22 +414,22 @@ struct RemoteImageView: View {
             let w = min(maxWidth, 65 * imgW / imgH)
             return CGSize(width: w, height: w * imgH / imgW)
         }
-        let naturalW: CGFloat
-        if let dw = declaredWidth, dw > 0 {
-            naturalW = CGFloat(dw)
-        } else if let dh = declaredHeight, dh > 0 {
-            // 只声明高度时按声明高等比算宽（徽章常见形态）
-            naturalW = CGFloat(dh) * imgW / imgH
-        } else {
-            naturalW = imgW
-        }
-        var w = min(maxWidth, max(naturalW, 1))
+        let w = min(maxWidth, max(naturalWidth(for: image), 1))
         var h = w * imgH / imgW
+        if isLongImage(image, maxWidth: maxWidth) {
+            if expandedLongImage {
+                // 展开态：铺满可用宽度按原比例完整高度，不做 420 压缩
+                return CGSize(width: w, height: h)
+            }
+            // 折叠态：方形展示上半部分
+            return CGSize(width: w, height: min(w, longImageSquareCap))
+        }
+        var width = w
         if h > maxHeight {
             h = maxHeight
-            w = h * imgW / imgH
+            width = h * imgW / imgH
         }
-        return CGSize(width: w, height: h)
+        return CGSize(width: width, height: h)
     }
     private var displayHeight: CGFloat {
         guard let image, loadedURL == url else { return sticker ? 65 : 120 }
@@ -331,11 +438,12 @@ struct RemoteImageView: View {
         return resolvedSize(for: image, maxWidth: width).height
     }
     private func load() async {
-        // 换 URL 先重置状态，不闪上一张图/旧失败态。
+        // 换 URL 先重置状态，不闪上一张图/旧失败态，长图展开态一并清。
         let requested = url
-        image = nil; failed = false; loadedURL = ""
-        let abs = url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
-        let result = await ImageLoader.shared.image(url: abs, maxPixel: 1200)
+        image = nil; failed = false; loadedURL = ""; expandedLongImage = false
+        // maxPixel 1200→2400：避免超长测评图下采样过狠小字发虚，
+        // 普通小图不会被放大。
+        let result = await ImageLoader.shared.image(url: absoluteURL, maxPixel: 2400)
         guard !Task.isCancelled, requested == url else { return }
         image = result
         loadedURL = requested
