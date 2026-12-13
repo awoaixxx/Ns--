@@ -484,6 +484,7 @@ struct PostDetailView: View {
     /// 通知跳楼层目标（nil = 普通进入，从主楼看起）。
     var initialFloor: Int? = nil
     @Environment(\.dismiss) var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject var settings: AppSettings
     @StateObject private var vm: DetailViewModel
     @State private var showEditPost = false
@@ -675,7 +676,10 @@ struct PostDetailView: View {
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86),
                    value: showLotterySheet)
-        .appPageBackground()
+        // 详情页浅灰底（参考图 2）：顶栏与模块隔离带透出
+        // systemGroupedBackground；用户自定义背景底色时
+        // 优先用自定义色，分层模块仍为白/深灰不打架。
+        .background(detailPageBackground.ignoresSafeArea())
         .hidesBottomBar()
         .navigationBarHidden(true)
         // 隐藏导航栏 push 时系统会关左滑返回：本页挂载即重新
@@ -921,27 +925,48 @@ struct PostDetailView: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    @ViewBuilder private func content(_ d: PostDetail) -> some View {
+    /// 详情页底色：自定义背景优先，否则浅灰分组底
+    /// （深色自动纯黑），顶栏与隔离带透出此色。
+    private var detailPageBackground: Color {
+        if settings.hasCustomPageBackground {
+            return settings.resolvedPageBackground(dark: colorScheme == .dark)
+        }
+        return Color(.systemGroupedBackground)
+    }
+
+    /// 主楼/评论模块底色：浅色纯白；深色用次级分组底
+    /// （#1C1C1E）与纯黑页底拉开层次，不刺眼。
+    private var detailModuleBackground: Color {
+        colorScheme == .dark
+            ? Color(.secondarySystemGroupedBackground)
+            : Color(.systemBackground)
+    }
+
+    /// 主楼独立纯白模块（参考图 2：与浅灰顶栏、下方
+    /// 评论模块分层）。外层普通 VStack 承载、非懒加载，
+    /// 滑到底不卸载重建（1.1.37 跳楼层修复不回归）。
+    @ViewBuilder
+    private func mainPostSection(_ d: PostDetail) -> some View {
         let opUID = d.authorUID ?? summary.authorUID
         let opName = d.author.isEmpty ? summary.author : d.author
         let isSelfOP = opUID != nil && opUID == session.currentUser?.uid
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 8) {
                 Text(d.title.isEmpty ? summary.title : d.title)
-                    .font(settings.font(23, weight: .bold)).lineSpacing(3)
+                    .font(settings.font(20, weight: .bold)).lineSpacing(3)
                 if let r = d.requiredLevel ?? summary.requiredLevel, r > 0 {
                     Text(r == 255 ? "私密" : "Lv.\(r)")
                         .font(.system(size: 12, weight: .medium)).foregroundColor(.orange)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(Color.orange.opacity(0.14)).cornerRadius(5)
-                        .padding(.top, 4)
+                        .padding(.top, 3)
                 }
             }
             HStack(spacing: 10) {
                 UserProfileTap(uid: opUID, name: opName,
                                onTap: { target = .mention(uid: $0, name: $1) }) {
                     AvatarView(uid: opUID, pageURL: d.avatarURL ?? summary.avatarURL,
-                               size: 42, name: opName)
+                               size: 38, name: opName)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -991,9 +1016,25 @@ struct PostDetailView: View {
             }
             actionRow(d)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(detailModuleBackground)
+        .overlay(alignment: .top) { Divider().opacity(0.5) }
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+    }
 
-        Rectangle().fill(Color.secondary.opacity(0.1)).frame(height: 10)
+    @ViewBuilder private func content(_ d: PostDetail) -> some View {
+        // 1) 独立主楼模块
+        mainPostSection(d)
+
+        // 2) 模块间 8pt 隔离带（透出浅灰/自定义页底）
+        Color.clear.frame(height: 8)
+
+        // 3) 独立评论区模块：回复数头与评论列表同落
+        // 模块底色。不用 VStack 包裹 LazyVStack（嵌套
+        // 会让懒加载失效、整表实现），改为头与列表
+        // 各自铺模块底，结构与懒加载行为不变。
         HStack {
             Text(verbatim: "\(d.totalComments) 条回复").font(settings.font(15, weight: .medium)).foregroundColor(.secondary)
             Spacer()
@@ -1001,7 +1042,10 @@ struct PostDetailView: View {
                 .font(settings.font(13)).foregroundColor(.secondary)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        Divider()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(detailModuleBackground)
+        .overlay(alignment: .top) { Divider().opacity(0.5) }
+        Divider().background(detailModuleBackground)
 
         // 仅对评论列表使用 LazyVStack，主楼与底部按钮保持稳定高度
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -1040,6 +1084,9 @@ struct PostDetailView: View {
             Divider().padding(.leading, 16)
         }
         }
+        .background(detailModuleBackground)
+        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+        // 分页/刷新在评论模块下方，落在浅灰页底上。
         if settings.commentMode == "scroll" {
             if vm.loadedPages < d.totalPages {
                 if let e = vm.loadNextError {
