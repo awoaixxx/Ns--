@@ -1957,24 +1957,76 @@ enum MarkdownRender {
                                         text: body.joined(separator: "\n")))
                 continue
             }
-            if t.hasPrefix("::::") || t.hasPrefix(":::tab-item") || t.hasPrefix("::: tab-item") {
-                if t.contains("tab-item") {
-                    let title = t.replacingOccurrences(of: ":::tab-item", with: "")
-                        .replacingOccurrences(of: "::: tab-item", with: "")
-                        .trimmingCharacters(in: .whitespaces)
-                    var body: [String] = []
-                    while i < lines.count {
-                        let lt = lines[i].trimmingCharacters(in: .whitespaces)
-                        if lt == ":::" || lt == "::::" || lt.contains("tab-item") { break }
-                        body.append(lines[i]); i += 1
+            // :::: tabs 预览与详情一致：收集全部 tab-item 成 .tabs
+            // 胶囊标签（此前误包装成 .details 折叠条）。标签内递归
+            // blocks，inCodeFence/nestedDepth 防内嵌 details/代码块
+            // 里的 ::: 提前截断；独立 ::: details 仍走上方折叠分支。
+            if isTabsStart(t) || parseTabItemTitle(t) != nil {
+                var tabs: [ContentTab] = []
+                let wrapped = isTabsStart(t)
+                if !wrapped { i -= 1 }
+                while i < lines.count {
+                    let lt = lines[i].trimmingCharacters(in: .whitespaces)
+                    if wrapped && lt.hasPrefix("::::") {
+                        i += 1
+                        break
                     }
-                    if i < lines.count, lines[i].trimmingCharacters(in: .whitespaces) == ":::" { i += 1 }
-                    out.append(ContentBlock(kind: .details(title.isEmpty ? "标签" : title),
-                                            text: body.joined(separator: "\n")))
+                    if lt.isEmpty {
+                        i += 1
+                        continue
+                    }
+                    guard let rawTitle = parseTabItemTitle(lt) else {
+                        if wrapped {
+                            i += 1
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+                    i += 1
+                    var body: [String] = []
+                    var inCodeFence = false
+                    var nestedDepth = 0
+                    while i < lines.count {
+                        let inner = lines[i].trimmingCharacters(in: .whitespaces)
+                        if inner.hasPrefix("```") {
+                            inCodeFence.toggle()
+                            body.append(lines[i])
+                            i += 1
+                            continue
+                        }
+                        if !inCodeFence {
+                            if inner.hasPrefix("::::") || parseTabItemTitle(inner) != nil {
+                                break
+                            }
+                            if inner == ":::" {
+                                if nestedDepth > 0 {
+                                    nestedDepth -= 1
+                                    body.append(lines[i])
+                                    i += 1
+                                    continue
+                                } else {
+                                    i += 1
+                                    break
+                                }
+                            }
+                            if inner.hasPrefix(":::") {
+                                nestedDepth += 1
+                            }
+                        }
+                        body.append(lines[i])
+                        i += 1
+                    }
+                    let title = rawTitle.isEmpty ? "标签 \(tabs.count + 1)" : rawTitle
+                    let innerBlocks = blocks(body.joined(separator: "\n"))
+                    tabs.append(ContentTab(title: title, blocks: innerBlocks))
+                }
+                if !tabs.isEmpty {
+                    out.append(ContentBlock(kind: .tabs(tabs), text: ""))
                 }
                 continue
             }
-            if t == ":::" { continue }
+            if t == ":::" || t == "::::" { continue }
             if t.hasPrefix("> [!"), let close = t.range(of: "]") {
                 // > [!NOTE] / > [!NOTE]- 默认收起 / > [!NOTE]+ 默认展开
                 // 可折叠 / > [!CAUTION] 自定义标题，编码与解析层一致。
@@ -2073,6 +2125,24 @@ enum MarkdownRender {
         let url = String(t[mid.upperBound..<close.lowerBound])
             .trimmingCharacters(in: .whitespaces)
         return url.isEmpty ? nil : url
+    }
+    private static func isTabsStart(_ t: String) -> Bool {
+        guard t.hasPrefix("::::") else { return false }
+        let rest = t.drop(while: { $0 == ":" })
+            .trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        return rest == "tabs" || rest.hasPrefix("tabs ")
+    }
+    private static func parseTabItemTitle(_ t: String) -> String? {
+        if t.hasPrefix("::: tab-item") {
+            return String(t.dropFirst("::: tab-item".count))
+                .trimmingCharacters(in: .whitespaces)
+        }
+        if t.hasPrefix(":::tab-item") {
+            return String(t.dropFirst(":::tab-item".count))
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return nil
     }
 }
 

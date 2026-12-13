@@ -193,7 +193,7 @@ struct FloatingFormatDrawer: View {
 
     /// 表格/并排图悬浮数量选择气泡状态与上次选择（抽屉存活期间记忆）
     @State private var showTablePopover = false
-    @State private var showSideImagePopover = false
+    @State private var showSideImageComposer = false
     @State private var tableRows = 2
     @State private var tableCols = 3
     @State private var sideImageCount = 2
@@ -248,19 +248,27 @@ struct FloatingFormatDrawer: View {
                     .presentationCompactAdaptation(.popover)
                 }
                 formatCell("photo.on.rectangle.angled", "并排图", .pink) {
-                    showSideImagePopover = true
+                    showSideImageComposer = true
                 }
-                .popover(isPresented: $showSideImagePopover,
-                         attachmentAnchor: .rect(.bounds),
-                         arrowEdge: .bottom) {
-                    SideBySideImagePopover(
-                        count: $sideImageCount,
-                        accent: settings.accent
-                    ) { count in
-                        showSideImagePopover = false
-                        insertSideBySideImages(count: count)
-                    }
-                    .presentationCompactAdaptation(.popover)
+                .sheet(isPresented: $showSideImageComposer) {
+                    SideBySideImageComposerSheet(
+                        initialCount: sideImageCount,
+                        accent: settings.accent,
+                        onInsertMarkdown: { count, markdown in
+                            sideImageCount = count
+                            showSideImageComposer = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                controller.insert(markdown, binding: $text)
+                            }
+                        },
+                        onInsertTemplateOnly: { count in
+                            sideImageCount = count
+                            showSideImageComposer = false
+                            insertSideBySideImages(count: count)
+                        }
+                    )
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
                 }
                 formatCell("rectangle.compress.vertical", "折叠", .mint) {
                     // NodeSeek 必须带空格 ::: details
@@ -512,61 +520,551 @@ private struct TableInsertPopover: View {
     }
 }
 
-/// 并排图数量悬浮选择气泡
-private struct SideBySideImagePopover: View {
-    @Binding var count: Int
+/// 并排图单个槽位状态
+private struct SideBySideImageSlot: Identifiable {
+    enum UploadState: Equatable {
+        case empty
+        case uploading(Double)
+        case uploaded(String)
+        case failed(String)
+    }
+
+    let id = UUID()
+    var title: String = ""
+    var previewImage: UIImage? = nil
+    var localData: Data? = nil
+    var state: UploadState = .empty
+
+    var uploadedURL: String? {
+        if case .uploaded(let url) = state { return url }
+        return nil
+    }
+
+    var isUploading: Bool {
+        if case .uploading = state { return true }
+        return false
+    }
+}
+
+/// 并排图可视化上传与自定义标题弹窗：选数量 → 逐格上传 → 填标题 → 生成 Markdown 表格代码
+private struct SideBySideImageComposerSheet: View {
+    let initialCount: Int
     let accent: Color
-    let onConfirm: (Int) -> Void
+    let onInsertMarkdown: (Int, String) -> Void
+    let onInsertTemplateOnly: (Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var count: Int
+    @State private var slots: [SideBySideImageSlot]
+    @State private var showHeaderTitles = true
+    @State private var showNodeImageAuth = false
+    @State private var isAuthorized = NodeImageKey.isAuthorized
 
     private let presets = [2, 3, 4]
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    init(
+        initialCount: Int,
+        accent: Color,
+        onInsertMarkdown: @escaping (Int, String) -> Void,
+        onInsertTemplateOnly: @escaping (Int) -> Void
+    ) {
+        let clamped = max(2, min(initialCount, 6))
+        self.initialCount = clamped
+        self.accent = accent
+        self.onInsertMarkdown = onInsertMarkdown
+        self.onInsertTemplateOnly = onInsertTemplateOnly
+        _count = State(initialValue: clamped)
+        _slots = State(initialValue: (0..<clamped).map { _ in SideBySideImageSlot() })
+    }
+
+    private var uploadedCount: Int {
+        slots.filter { $0.uploadedURL != nil }.count
+    }
+
+    private var anyUploading: Bool {
+        slots.contains { $0.isUploading }
+    }
+
+    private var allUploaded: Bool {
+        !slots.isEmpty && uploadedCount == slots.count
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("插入并排图", systemImage: "photo.on.rectangle.angled")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.pink)
-                Spacer()
-                Text("\(count) 张并排")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundColor(.secondary)
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        countSelectorCard
+
+                        if !isAuthorized {
+                            authPromptBanner
+                        }
+
+                        LazyVGrid(columns: gridColumns, spacing: 12) {
+                            ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+                                SideBySideSlotCard(
+                                    index: index,
+                                    slot: $slots[index],
+                                    accent: accent,
+                                    isAuthorized: isAuthorized,
+                                    onRequireAuth: { showNodeImageAuth = true },
+                                    onPickedData: { data in
+                                        startUpload(slotID: slot.id, index: index, data: data)
+                                    },
+                                    onRetry: {
+                                        if let data = slots[index].localData {
+                                            startUpload(slotID: slot.id, index: index, data: data)
+                                        }
+                                    },
+                                    onClear: {
+                                        clearSlot(at: index)
+                                    }
+                                )
+                            }
+                        }
+
+                        if uploadedCount > 0 {
+                            markdownPreviewCard
+                        }
+                    }
+                    .padding(16)
+                }
+
+                bottomActionBar
             }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("插入并排图")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("仅插模板") {
+                        onInsertTemplateOnly(count)
+                    }
+                    .font(.system(size: 14))
+                }
+            }
+            .onChange(of: count) { _, newValue in
+                syncSlotCount(to: newValue)
+            }
+            .sheet(isPresented: $showNodeImageAuth) {
+                NodeImageAuthSheet {
+                    isAuthorized = NodeImageKey.isAuthorized
+                }
+            }
+        }
+    }
 
-            PopoverStepperRow(title: "数量", subtitle: "横向并排图片数",
-                              value: $count, range: 2...6)
+    /// 顶部数量选择与表头开关卡片
+    private var countSelectorCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PopoverStepperRow(
+                title: "并排数量",
+                subtitle: "横向并排展示的图片数（2~6 张）",
+                value: $count,
+                range: 2...6
+            )
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 ForEach(presets, id: \.self) { n in
                     let active = count == n
                     Button {
-                        count = n
+                        withAnimation(.easeInOut(duration: 0.18)) { count = n }
                     } label: {
                         Text("\(n) 张")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundColor(active ? Color.white : Color.primary)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(active ? accent : Color(.tertiarySystemFill),
-                                        in: Capsule())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(active ? accent : Color(.tertiarySystemFill), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
+                Toggle("显示标题", isOn: $showHeaderTitles)
+                    .labelsHidden()
+                    .tint(accent)
+                Text("显示标题")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
             }
-
-            Button {
-                onConfirm(count)
-            } label: {
-                Text("插入并排图")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            .buttonStyle(.plain)
         }
         .padding(14)
-        .frame(width: 224)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// 未授权 NodeImage 提示条
+    private var authPromptBanner: some View {
+        Button {
+            showNodeImageAuth = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("尚未授权 NodeImage 图床")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.primary)
+                    Text("点击完成授权后即可在下方直接选图上传")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Text("去授权")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.orange, in: Capsule())
+            }
+            .padding(12)
+            .background(Color.orange.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 生成代码实时预览
+    private var markdownPreviewCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("将插入的 Markdown 代码")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(buildMarkdown().trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    /// 底部确认栏
+    private var bottomActionBar: some View {
+        VStack(spacing: 8) {
+            Divider()
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已上传 \(uploadedCount)/\(slots.count) 张")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.primary)
+                    Text(anyUploading ? "正在上传图片到 NodeImage…"
+                         : (allUploaded ? "点击确定直接写入代码" : "请先上传完所有图片位置"))
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button {
+                    onInsertMarkdown(count, buildMarkdown())
+                } label: {
+                    Text("确定插入")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Color.white)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .background(
+                            (allUploaded && !anyUploading) ? accent : Color.gray.opacity(0.35),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!allUploaded || anyUploading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+        }
+        .background(Color(.systemBackground))
+    }
+
+    /// 数量变更时保留已有槽位数据，只追加或截断末尾
+    private func syncSlotCount(to target: Int) {
+        let clamped = max(2, min(target, 6))
+        if slots.count < clamped {
+            slots.append(contentsOf: (0..<(clamped - slots.count)).map { _ in SideBySideImageSlot() })
+        } else if slots.count > clamped {
+            slots.removeLast(slots.count - clamped)
+        }
+    }
+
+    private func clearSlot(at index: Int) {
+        guard slots.indices.contains(index) else { return }
+        slots[index].previewImage = nil
+        slots[index].localData = nil
+        slots[index].state = .empty
+    }
+
+    /// 单格上传到 NodeImage，按 UUID 定位回写，防止切换数量或替换图片后错位
+    private func startUpload(slotID: UUID, index: Int, data: Data) {
+        guard let idx = slots.firstIndex(where: { $0.id == slotID }) else { return }
+        slots[idx].localData = data
+        slots[idx].previewImage = UIImage(data: data)
+        slots[idx].state = .uploading(0)
+
+        Task {
+            do {
+                let url = try await ActionRepository().uploadImage(
+                    data: data,
+                    filename: "side_\(index + 1).jpg"
+                ) { progress in
+                    Task { @MainActor in
+                        guard let currentIdx = slots.firstIndex(where: { $0.id == slotID }),
+                              slots[currentIdx].isUploading else { return }
+                        slots[currentIdx].state = .uploading(progress)
+                    }
+                }
+                await MainActor.run {
+                    guard let currentIdx = slots.firstIndex(where: { $0.id == slotID }) else { return }
+                    slots[currentIdx].state = .uploaded(url)
+                }
+            } catch {
+                await MainActor.run {
+                    guard let currentIdx = slots.firstIndex(where: { $0.id == slotID }) else { return }
+                    slots[currentIdx].state = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// 生成 NodeSeek 居中并排图 Markdown 表格代码
+    private func buildMarkdown() -> String {
+        let headers = slots.enumerated().map { index, slot -> String in
+            let custom = sanitizeCell(slot.title)
+            if showHeaderTitles {
+                return custom.isEmpty ? "图\(index + 1)" : custom
+            } else {
+                return " "
+            }
+        }
+        let dividers = Array(repeating: ":---:", count: slots.count)
+        let images = slots.enumerated().map { index, slot -> String in
+            let custom = sanitizeCell(slot.title)
+            let alt = custom.isEmpty ? "图\(index + 1)" : custom
+            let url = slot.uploadedURL ?? "https://"
+            return "![\(alt)](\(url))"
+        }
+        let headerRow = "| " + headers.joined(separator: " | ") + " |"
+        let dividerRow = "| " + dividers.joined(separator: " | ") + " |"
+        let imageRow = "| " + images.joined(separator: " | ") + " |"
+        return "\n\(headerRow)\n\(dividerRow)\n\(imageRow)\n"
+    }
+
+    /// 转义 Markdown 表格敏感字符，防止用户输入 `|` 或换行符破坏表格结构
+    private func sanitizeCell(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "|", with: "｜")
+            .replacingOccurrences(of: "[", with: "")
+            .replacingOccurrences(of: "]", with: "")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+/// 单个并排图上传槽位卡片：图片上传/缩略图/进度/重试 + 自定义标题输入框
+private struct SideBySideSlotCard: View {
+    let index: Int
+    @Binding var slot: SideBySideImageSlot
+    let accent: Color
+    let isAuthorized: Bool
+    let onRequireAuth: () -> Void
+    let onPickedData: (Data) -> Void
+    let onRetry: () -> Void
+    let onClear: () -> Void
+
+    @State private var pickerItem: PhotosPickerItem? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                uploadArea
+            }
+            .frame(height: 132)
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        borderColor,
+                        style: StrokeStyle(
+                            lineWidth: 1.2,
+                            dash: slot.state == .empty ? [5, 4] : []
+                        )
+                    )
+            )
+
+            TextField("标题（选填，默认 图\(index + 1)）", text: $slot.title)
+                .font(.system(size: 13))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(.tertiarySystemFill),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .submitLabel(.done)
+        }
+        .padding(10)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onChange(of: pickerItem) { _, newItem in
+            guard let item = newItem else { return }
+            pickerItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    await MainActor.run {
+                        onPickedData(data)
+                    }
+                }
+            }
+        }
+    }
+
+    private var borderColor: Color {
+        switch slot.state {
+        case .empty: return Color.secondary.opacity(0.35)
+        case .uploading: return accent.opacity(0.6)
+        case .uploaded: return Color.green.opacity(0.45)
+        case .failed: return Color.red.opacity(0.6)
+        }
+    }
+
+    @ViewBuilder
+    private var uploadArea: some View {
+        switch slot.state {
+        case .empty:
+            if isAuthorized {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    emptyPlaceholder
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(action: onRequireAuth) {
+                    emptyPlaceholder
+                }
+                .buttonStyle(.plain)
+            }
+
+        case .uploading(let progress):
+            ZStack {
+                if let img = slot.previewImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                }
+                Color.black.opacity(0.48)
+                VStack(spacing: 6) {
+                    ProgressView()
+                        .tint(.white)
+                    Text("上传中 \(Int(progress * 100))%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundColor(Color.white)
+                }
+            }
+
+        case .uploaded:
+            ZStack {
+                if let img = slot.previewImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                } else {
+                    Color(.tertiarySystemFill)
+                }
+
+                VStack {
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(.green)
+                            .background(Color.white, in: Circle())
+                        Spacer()
+                        HStack(spacing: 6) {
+                            PhotosPicker(selection: $pickerItem, matching: .images) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(Color.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.black.opacity(0.58), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(action: onClear) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(Color.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.black.opacity(0.58), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                    Spacer()
+                }
+            }
+
+        case .failed(let message):
+            ZStack {
+                if let img = slot.previewImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                }
+                Color.black.opacity(0.62)
+                VStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.yellow)
+                        .font(.system(size: 18))
+                    Text(message)
+                        .font(.system(size: 10))
+                        .foregroundColor(Color.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                    HStack(spacing: 8) {
+                        Button("重试", action: onRetry)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(Color.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(accent, in: Capsule())
+                        Button("清除", action: onClear)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Color.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.22), in: Capsule())
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyPlaceholder: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "photo.badge.plus")
+                .font(.system(size: 24))
+                .foregroundColor(accent)
+            Text("选择图片 \(index + 1)")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.tertiarySystemFill).opacity(0.45))
     }
 }
 
