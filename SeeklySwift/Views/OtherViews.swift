@@ -778,16 +778,20 @@ struct ChatView: View {
     var thread: MessageThread
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
+    @Environment(\.dismiss) private var dismiss
     @State private var messages: [ChatMessage] = []
     @State private var text = ""
     @State private var loading = false
     @State private var error: String?
+    @State private var toast: String?
     @State private var sending = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploadingImage = false
     @State private var openPeerProfile = false
+    @State private var showBlockConfirm = false
+    @State private var blocking = false
 
     private var peerName: String {
         sanitizedDisplayName(thread.name, uid: thread.uid)
@@ -801,7 +805,7 @@ struct ChatView: View {
     /// 第 idx 条消息前是否显示居中时间分隔胶囊（首条 / 相隔 ≥5 分钟 /
     /// 相对时间文案变化），取消每条气泡下方的重复时间。
     private func shouldShowTimeHeader(at idx: Int) -> Bool {
-        guard idx > 0 else { return !messages[idx].timeText.isEmpty }
+        guard idx > 0 else { return !chatTimeLabel(for: messages[idx]).isEmpty }
         let curr = messages[idx]
         let prev = messages[idx - 1]
         if let d1 = prev.createdAt, let d2 = curr.createdAt {
@@ -817,70 +821,97 @@ struct ChatView: View {
         return messages[idx].mine != messages[idx - 1].mine
     }
 
+    /// 时间分隔胶囊中文文案（刚刚/今天/昨天/月日/年月日），
+    /// 解析不到 Date 时回退原始 timeText（just now 译为刚刚）。
+    private func chatTimeLabel(for message: ChatMessage) -> String {
+        guard let date = message.createdAt else {
+            return message.timeText == "just now" ? "刚刚" : message.timeText
+        }
+        let now = Date()
+        if abs(now.timeIntervalSince(date)) < 60 {
+            return "刚刚"
+        }
+        let cal = Calendar.current
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        if cal.isDateInToday(date) {
+            df.dateFormat = "HH:mm"
+            return "今天 \(df.string(from: date))"
+        }
+        if cal.isDateInYesterday(date) {
+            df.dateFormat = "HH:mm"
+            return "昨天 \(df.string(from: date))"
+        }
+        if cal.component(.year, from: date) == cal.component(.year, from: now) {
+            df.dateFormat = "M月d日 HH:mm"
+        } else {
+            df.dateFormat = "yyyy年M月d日 HH:mm"
+        }
+        return df.string(from: date)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if loading && messages.isEmpty {
-                            ProgressView().padding(28)
-                        }
-                        if !loading && messages.isEmpty && error == nil {
-                            emptyPlaceholder
-                        }
-                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, m in
-                            messageCell(idx: idx, message: m)
-                        }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if loading && messages.isEmpty {
+                        ProgressView().padding(28)
                     }
+                    if !loading && messages.isEmpty && error == nil {
+                        emptyPlaceholder
+                    }
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { idx, m in
+                        messageCell(idx: idx, message: m)
+                    }
+                    Color.clear.frame(height: 12)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await load() }
+            .onChange(of: messages.count) { _, _ in
+                if let last = messages.last {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                chatTopBar
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                chatBottomArea
+            }
+        }
+        .overlay(alignment: .top) {
+            if let toast {
+                Text(toast)
+                    .font(.footnote.weight(.medium))
+                    .foregroundColor(.primary)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                }
-                .background(Color(uiColor: .systemGroupedBackground))
-                .scrollDismissesKeyboard(.interactively)
-                .refreshable { await load() }
-                .onChange(of: messages.count) { _, _ in
-                    if let last = messages.last {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(last.id, anchor: .bottom)
-                        }
-                    }
-                }
-            }
-
-            if let error {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundColor(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                    .background(Color(uiColor: .systemGroupedBackground))
-            }
-
-            chatInputBar
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button {
-                    openPeerProfile = true
-                } label: {
-                    HStack(spacing: 8) {
-                        AvatarView(uid: thread.uid, pageURL: thread.avatarURL,
-                                   size: 26, name: peerName)
-                        Text(peerName)
-                            .font(settings.font(16, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(.plain)
+                    .padding(.vertical, 8)
+                    .glassCapsule(radius: 18)
+                    .padding(.top, 64)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: toast)
+        .navigationBarHidden(true)
+        .background(SwipeBackEnabler())
+        .hidesBottomBar()
         .navigationDestination(isPresented: $openPeerProfile) {
             UserProfileView(uid: thread.uid, name: peerName)
         }
-        .hidesBottomBar()
+        .alert("屏蔽 \(peerName)", isPresented: $showBlockConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认屏蔽", role: .destructive) {
+                Task { await blockPeer() }
+            }
+        } message: {
+            Text("屏蔽后将不再看到对方的内容，可随时在「我的 → 屏蔽」解除。")
+        }
         .task { await load() }
         .sheet(isPresented: $showNodeImageAuth) {
             NodeImageAuthSheet { showPhotoPicker = true }
@@ -889,6 +920,130 @@ struct ChatView: View {
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task { await uploadPhoto(item) }
+        }
+    }
+
+    // MARK: - 方案 A 悬浮液态玻璃三段顶栏
+    private var chatTopBar: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .glassCapsule(radius: 20)
+            .accessibilityLabel("返回")
+
+            Spacer(minLength: 4)
+
+            Button { openPeerProfile = true } label: {
+                HStack(spacing: 8) {
+                    AvatarView(uid: thread.uid, pageURL: thread.avatarURL,
+                               size: 28, name: peerName)
+                    Text(peerName)
+                        .font(settings.font(15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 14)
+                .frame(height: 40)
+            }
+            .buttonStyle(.plain)
+            .glassCapsule(radius: 20)
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button {
+                    openPeerProfile = true
+                } label: {
+                    Label("查看对方主页", systemImage: "person.crop.circle")
+                }
+                Button {
+                    Task { await load() }
+                } label: {
+                    Label("刷新私信记录", systemImage: "arrow.clockwise")
+                }
+                Divider()
+                Button(role: .destructive) {
+                    showBlockConfirm = true
+                } label: {
+                    Label("屏蔽对方", systemImage: "hand.raised")
+                }
+                .disabled(blocking)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(.primary)
+                    .frame(width: 40, height: 40)
+            }
+            .glassCapsule(radius: 20)
+            .accessibilityLabel("更多操作")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(uiColor: .systemGroupedBackground),
+                    Color(uiColor: .systemGroupedBackground).opacity(0.88),
+                    Color(uiColor: .systemGroupedBackground).opacity(0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+        )
+    }
+
+    // MARK: - 方案 A 悬浮液态玻璃胶囊底栏
+    private var chatBottomArea: some View {
+        VStack(spacing: 6) {
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+            }
+            chatInputBar
+        }
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(uiColor: .systemGroupedBackground).opacity(0),
+                    Color(uiColor: .systemGroupedBackground).opacity(0.92),
+                    Color(uiColor: .systemGroupedBackground)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
+    }
+
+    private func showToast(_ message: String) {
+        toast = message
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if toast == message { toast = nil }
+        }
+    }
+
+    private func blockPeer() async {
+        guard !blocking else { return }
+        blocking = true
+        defer { blocking = false }
+        do {
+            try await PostRepository().blockMember(name: peerName)
+            error = nil
+            showToast("已屏蔽 \(peerName)")
+        } catch {
+            self.error = "屏蔽失败：\(error.localizedDescription)"
         }
     }
 
@@ -911,13 +1066,13 @@ struct ChatView: View {
         let groupStart = isGroupStart(at: idx)
         VStack(spacing: 0) {
             if showTime {
-                Text(m.timeText)
+                Text(chatTimeLabel(for: m))
                     .font(.caption2.weight(.medium))
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                    .padding(.top, idx == 0 ? 4 : 16)
+                    .padding(.top, idx == 0 ? 6 : 16)
                     .padding(.bottom, 10)
             }
             ChatMessageRow(
@@ -937,29 +1092,21 @@ struct ChatView: View {
     }
 
     private var chatInputBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(alignment: .bottom, spacing: 10) {
-                photoButton
-                TextField("发送私信…", text: $text, axis: .vertical)
-                    .font(settings.font(15))
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
-                    )
-                sendButton
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial)
+        HStack(alignment: .bottom, spacing: 8) {
+            photoButton
+            TextField("发送私信…", text: $text, axis: .vertical)
+                .font(settings.font(15))
+                .lineLimit(1...5)
+                .padding(.vertical, 7)
+                .padding(.horizontal, 4)
+            sendButton
         }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .glassCapsule(radius: 24)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private var photoButton: some View {
@@ -977,7 +1124,7 @@ struct ChatView: View {
                 }
             }
             .frame(width: 34, height: 34)
-            .background(Circle().fill(Color.secondary.opacity(0.1)))
+            .background(Circle().fill(Color.secondary.opacity(0.12)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("上传图片")
@@ -1043,7 +1190,7 @@ struct ChatView: View {
                     id: UUID().uuidString,
                     mine: true,
                     text: trimmed,
-                    timeText: "just now",
+                    timeText: "刚刚",
                     createdAt: Date()
                 )
             )

@@ -1094,3 +1094,33 @@ SOFTWARE.
 - 沙箱被 Cloudflare 挡，markViewed 接口真实响应、
   红点/角标联动、跳楼层与私信 UI 真机效果验证不了，
   未真机测过，以真机为准。
+
+## 1.1.39 记录（2026-12-13）
+
+- 私信对话页方案 A（sry 文档）：隐藏系统导航栏
+  （.navigationBarHidden + SwipeBackEnabler 保留左滑
+  返回，与 PostDetailView 一致），液态玻璃三段悬浮
+  顶栏（safeAreaInset .top + 顶部渐变遮罩：左 40×40
+  圆形返回、中头像 28pt+昵称胶囊点进 UserProfileView、
+  右 40×40 ··· 菜单：查看对方主页/刷新私信记录/
+  屏蔽对方二次确认，屏蔽走现有 PostRepository
+  .blockMember(name:) 真实接口，失败在底栏上方显示
+  真实错误、成功 toast「已屏蔽」）；底部悬浮液态玻璃
+  胶囊输入栏（safeAreaInset .bottom，单一
+  glassCapsule radius 24 容器：圆形图片上传键+
+  1~5 行多行输入+圆形主题色上箭头发送，键盘贴合、
+  左右留白 12 底部 8）；时间分隔胶囊中文化
+  （chatTimeLabel 基于 ChatMessage.createdAt：
+  刚刚/今天 HH:mm/昨天 HH:mm/M月d日 HH:mm/
+  yyyy年M月d日 HH:mm，无 Date 回退 timeText 且
+  just now 译刚刚；新发送消息 timeText 改「刚刚」）。
+- 适配：保留 1.1.38 的进对话 markMessagesViewed
+  已读标记与 nsUnreadDidChange 广播（文档 load()
+  未含此逻辑，未照抄覆盖）；复用现有
+  messageCell/ChatMessageRow/ChatBubbleContent/
+  photoButton/sendButton/emptyPlaceholder 拆小视图，
+  背景色显式 Color，防类型推断超时。底栏显隐保持
+  现状（hidesBottomBar 不变）。
+- 沙箱被 Cloudflare 挡，屏蔽接口真实响应、顶栏/
+  输入栏键盘贴合与左滑返回真机效果验证不了，
+  未真机测过，以真机为准。
