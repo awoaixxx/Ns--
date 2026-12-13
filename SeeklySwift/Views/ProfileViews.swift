@@ -1822,9 +1822,52 @@ struct EditProfileView: View {
 }
 
 // MARK: - 顶栏与底栏外观 & 缩回/固定设置
+/// 设置页顶部悬浮吸顶实时预览容器（1.7）：预览卡固定在导航栏
+/// 正下方，滑到最底部调参数也能实时看到；可收起/展开腾空间。
+struct StickyPreviewContainer<Content: View>: View {
+    var title: String
+    @Binding var expanded: Bool
+    @EnvironmentObject var settings: AppSettings
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    Label(expanded ? "收起" : "展开",
+                          systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(settings.accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 4)
+
+            if expanded {
+                content()
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
 struct ChromeBarSettingsView: View {
     @EnvironmentObject var settings: AppSettings
     @Environment(\.colorScheme) private var scheme
+    @State private var previewExpanded = true
 
     /// 绑定系统 ColorPicker（读取/写回 chromeTintHex）
     private var customColorBinding: Binding<Color> {
@@ -1842,14 +1885,6 @@ struct ChromeBarSettingsView: View {
 
     var body: some View {
         List {
-            // 1. 实时效果预览
-            Section {
-                previewCard
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            } header: {
-                Text("实时预览")
-            }
-
             // 2. 顶部 / 底部栏缩回与固定
             Section {
                 Toggle(isOn: $settings.topBarAutoHide) {
@@ -1879,41 +1914,23 @@ struct ChromeBarSettingsView: View {
                 Text("滚动缩回与固定")
             }
 
-            // 3. 顶栏与底栏材质样式（分开设置，1.5）
+            // 3. 顶栏与底栏材质样式（分开设置，1.5 拆分 / 1.7 八款卡片网格）
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("顶栏样式")
                         .font(.subheadline.weight(.medium))
-                    Picker("顶栏样式", selection: Binding(
-                        get: { settings.topChromeGlassStyle.rawValue },
-                        set: { settings.topChromeGlassStyleRaw = $0 }
-                    )) {
-                        ForEach(ChromeGlassStyle.allCases) { style in
-                            Text(style.title).tag(style.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(settings.topChromeGlassStyle.subtitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    styleGrid(selection: Binding(
+                        get: { settings.topChromeGlassStyle },
+                        set: { settings.topChromeGlassStyle = $0 }))
                 }
                 .padding(.vertical, 4)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("底栏样式")
                         .font(.subheadline.weight(.medium))
-                    Picker("底栏样式", selection: Binding(
-                        get: { settings.bottomChromeGlassStyle.rawValue },
-                        set: { settings.bottomChromeGlassStyleRaw = $0 }
-                    )) {
-                        ForEach(ChromeGlassStyle.allCases) { style in
-                            Text(style.title).tag(style.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(settings.bottomChromeGlassStyle.subtitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    styleGrid(selection: Binding(
+                        get: { settings.bottomChromeGlassStyle },
+                        set: { settings.bottomChromeGlassStyle = $0 }))
                 }
                 .padding(.vertical, 4)
             } header: {
@@ -2031,10 +2048,72 @@ struct ChromeBarSettingsView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            StickyPreviewContainer(title: "实时预览",
+                                   expanded: $previewExpanded) {
+                previewCard
+            }
+        }
         .navigationTitle("顶栏与底栏外观")
         .navigationBarTitleDisplayMode(.inline)
         .hidesBottomBar()
         .glassBackButton()
+    }
+
+    /// 2 列液态样式卡片网格（8 款完整显示标题与质感差异，1.7）
+    private func styleGrid(selection: Binding<ChromeGlassStyle>) -> some View {
+        let cols = [GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8)]
+        return LazyVGrid(columns: cols, spacing: 8) {
+            ForEach(ChromeGlassStyle.allCases) { style in
+                styleCard(style, active: selection.wrappedValue == style) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        selection.wrappedValue = style
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func styleCard(_ style: ChromeGlassStyle, active: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: style.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(active ? Color.white : settings.accent)
+                    .frame(width: 26, height: 26)
+                    .background(active ? settings.accent
+                                    : settings.accent.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 7,
+                                                     style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(style.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(style.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .background(
+                active ? settings.accent.opacity(0.12)
+                       : Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(active ? settings.accent
+                                   : Color.secondary.opacity(0.18),
+                            lineWidth: active ? 1.4 : 0.6)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     /// 模拟真实页面底图（含彩色内容块）叠加真实 ChromeGlassCapsule，所见即所得
@@ -2452,6 +2531,7 @@ struct LevelProgressView: View {
 struct PageBackgroundSettingsView: View {
     @EnvironmentObject var settings: AppSettings
     @Environment(\.colorScheme) private var scheme
+    @State private var previewExpanded = true
 
     private var customBgBinding: Binding<Color> {
         Binding(
@@ -2465,13 +2545,7 @@ struct PageBackgroundSettingsView: View {
     var body: some View {
         List {
             Section {
-                previewBlock
-            } header: {
-                Text("效果预览")
-            }
-
-            Section {
-                presetRow
+                presetGrid
                 ColorPicker("自由选择背景底色", selection: customBgBinding, supportsOpacity: false)
             } header: {
                 Text("背景底色选择")
@@ -2490,6 +2564,12 @@ struct PageBackgroundSettingsView: View {
                     }
                 }
                 .disabled(settings.pageBackgroundHex.isEmpty)
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            StickyPreviewContainer(title: "效果预览",
+                                   expanded: $previewExpanded) {
+                previewBlock
             }
         }
         .navigationTitle("背景底色")
@@ -2517,15 +2597,15 @@ struct PageBackgroundSettingsView: View {
         )
     }
 
-    private var presetRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(AppSettings.pageBgPresets) { preset in
-                    presetButton(preset)
-                }
+    /// 4 列 16 色色板网格（1.7：浅色护眼 + 深色暗夜一目了然）
+    private var presetGrid: some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        return LazyVGrid(columns: cols, spacing: 14) {
+            ForEach(AppSettings.pageBgPresets) { preset in
+                presetButton(preset)
             }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 4)
     }
 
     private func presetButton(_ preset: ChromeColorPreset) -> some View {
@@ -2548,7 +2628,8 @@ struct PageBackgroundSettingsView: View {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(
-                                    (preset.id == "night" || preset.id == "oled")
+                                    ["night", "oled", "charcoal", "midnight"]
+                                        .contains(preset.id)
                                         ? Color.white : settings.accent)
                         }
                     }

@@ -5,28 +5,64 @@ import BackgroundTasks
 
 /// 顶栏与底栏玻璃材质样式
 enum ChromeGlassStyle: String, CaseIterable, Identifiable {
-    case liquidRegular = "liquid_regular"   // iOS 26 液态玻璃（常规）
-    case liquidClear   = "liquid_clear"     // iOS 26 液态玻璃（通透）
-    case frostedBlur   = "frosted_blur"     // 经典毛玻璃（全系统统一）
-    case solidTint     = "solid_tint"       // 纯色半透明（无模糊）
+    case liquidRegular   = "liquid_regular"   // iOS 26 液态玻璃（常规）
+    case liquidClear     = "liquid_clear"     // iOS 26 液态玻璃（通透）
+    case liquidCrystal   = "liquid_crystal"   // 液态晶透高光（亮白镜面边 + 轻投影）
+    case liquidFrosted   = "liquid_frosted"   // 液态柔雾（高可读性柔光雾层）
+    case liquidPrismatic = "liquid_prismatic" // 液态炫彩边（青蓝/淡紫棱镜高光边）
+    case liquidDarkSmoke = "liquid_smoke"     // 液态烟熏（深灰半透悬浮感）
+    case frostedBlur     = "frosted_blur"     // 经典毛玻璃（全系统统一）
+    case solidTint       = "solid_tint"       // 纯色半透明（无模糊）
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .liquidRegular: return "液态常规"
-        case .liquidClear:   return "液态通透"
-        case .frostedBlur:   return "经典毛玻璃"
-        case .solidTint:     return "纯色半透明"
+        case .liquidRegular:   return "液态常规"
+        case .liquidClear:     return "液态通透"
+        case .liquidCrystal:   return "液态晶透"
+        case .liquidFrosted:   return "液态柔雾"
+        case .liquidPrismatic: return "液态炫彩边"
+        case .liquidDarkSmoke: return "液态烟熏"
+        case .frostedBlur:     return "经典毛玻璃"
+        case .solidTint:       return "纯色半透明"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .liquidRegular: return "iOS 26 常规液态玻璃（低版本自动降级毛玻璃）"
-        case .liquidClear:   return "更清透的液态折射（低版本降级超薄毛玻璃）"
-        case .frostedBlur:   return "传统系统高斯模糊材质，层次稳定"
-        case .solidTint:     return "关闭背景模糊，仅显示自定义半透明底色"
+        case .liquidRegular:   return "系统标准液态玻璃"
+        case .liquidClear:     return "清透折射，低遮挡"
+        case .liquidCrystal:   return "亮白镜面高光 + 轻投影"
+        case .liquidFrosted:   return "柔光雾感，文字更清晰"
+        case .liquidPrismatic: return "青蓝淡紫棱镜边缘折射"
+        case .liquidDarkSmoke: return "深邃烟熏玻璃质感"
+        case .frostedBlur:     return "经典高斯模糊材质"
+        case .solidTint:       return "关闭模糊，纯半透明底"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .liquidRegular:   return "drop.fill"
+        case .liquidClear:     return "sparkles"
+        case .liquidCrystal:   return "diamond.fill"
+        case .liquidFrosted:   return "cloud.fill"
+        case .liquidPrismatic: return "rainbow"
+        case .liquidDarkSmoke: return "moon.haze.fill"
+        case .frostedBlur:     return "aqi.medium"
+        case .solidTint:       return "circle.lefthalf.filled"
+        }
+    }
+
+    /// 是否液态玻璃家族（iOS 26 UIGlassEffect；iOS 17–18 降级毛玻璃）
+    var isLiquid: Bool {
+        switch self {
+        case .liquidRegular, .liquidClear, .liquidCrystal,
+             .liquidFrosted, .liquidPrismatic, .liquidDarkSmoke:
+            return true
+        case .frostedBlur, .solidTint:
+            return false
         }
     }
 }
@@ -201,14 +237,24 @@ final class AppSettings: ObservableObject {
 
     // MARK: 页面背景底色自定义
     static let pageBgPresets: [ChromeColorPreset] = [
-        ChromeColorPreset(id: "system", name: "随系统",   hex: "",        previewColor: Color(.systemBackground)),
-        ChromeColorPreset(id: "white",  name: "纯白",     hex: "#FFFFFF", previewColor: .white),
-        ChromeColorPreset(id: "paper",  name: "护眼米纸", hex: "#F6F1E7", previewColor: Color(red: 0.965, green: 0.945, blue: 0.906)),
-        ChromeColorPreset(id: "mist",   name: "浅雾灰",   hex: "#F2F3F5", previewColor: Color(red: 0.949, green: 0.953, blue: 0.961)),
-        ChromeColorPreset(id: "ice",    name: "浅冰蓝",   hex: "#EEF4FA", previewColor: Color(red: 0.933, green: 0.957, blue: 0.980)),
-        ChromeColorPreset(id: "sage",   name: "淡豆沙绿", hex: "#EDF4EE", previewColor: Color(red: 0.929, green: 0.957, blue: 0.933)),
-        ChromeColorPreset(id: "night",  name: "暗夜深灰", hex: "#16171A", previewColor: Color(red: 0.086, green: 0.090, blue: 0.102)),
-        ChromeColorPreset(id: "oled",   name: "纯黑",     hex: "#000000", previewColor: .black),
+        // 浅色与护眼系
+        ChromeColorPreset(id: "system",   name: "随系统",   hex: "",        previewColor: Color(.systemBackground)),
+        ChromeColorPreset(id: "white",    name: "纯白",     hex: "#FFFFFF", previewColor: .white),
+        ChromeColorPreset(id: "mist",     name: "浅雾灰",   hex: "#F2F3F5", previewColor: Color(red: 0.949, green: 0.953, blue: 0.961)),
+        ChromeColorPreset(id: "iosgray",  name: "苹果浅灰", hex: "#F2F2F7", previewColor: Color(red: 0.949, green: 0.949, blue: 0.969)),
+        ChromeColorPreset(id: "paper",    name: "护眼米纸", hex: "#F6F1E7", previewColor: Color(red: 0.965, green: 0.945, blue: 0.906)),
+        ChromeColorPreset(id: "parchment",name: "羊皮暖黄", hex: "#F4ECD8", previewColor: Color(red: 0.957, green: 0.925, blue: 0.847)),
+        ChromeColorPreset(id: "ice",      name: "浅冰蓝",   hex: "#EEF4FA", previewColor: Color(red: 0.933, green: 0.957, blue: 0.980)),
+        ChromeColorPreset(id: "sky",      name: "晴空淡蓝", hex: "#E8F1FB", previewColor: Color(red: 0.910, green: 0.945, blue: 0.984)),
+        ChromeColorPreset(id: "sage",     name: "淡豆沙绿", hex: "#EDF4EE", previewColor: Color(red: 0.929, green: 0.957, blue: 0.933)),
+        ChromeColorPreset(id: "mint",     name: "薄荷轻绿", hex: "#E6F4EE", previewColor: Color(red: 0.902, green: 0.957, blue: 0.933)),
+        ChromeColorPreset(id: "sakura",   name: "樱花淡粉", hex: "#FBF0F3", previewColor: Color(red: 0.984, green: 0.941, blue: 0.953)),
+        ChromeColorPreset(id: "lavender", name: "熏衣草紫", hex: "#F2EFF9", previewColor: Color(red: 0.949, green: 0.937, blue: 0.976)),
+        // 深色与暗夜系
+        ChromeColorPreset(id: "night",    name: "暗夜深灰", hex: "#16171A", previewColor: Color(red: 0.086, green: 0.090, blue: 0.102)),
+        ChromeColorPreset(id: "charcoal", name: "炭黑墨灰", hex: "#1C1C1E", previewColor: Color(red: 0.110, green: 0.110, blue: 0.118)),
+        ChromeColorPreset(id: "midnight", name: "午夜深蓝", hex: "#111827", previewColor: Color(red: 0.067, green: 0.094, blue: 0.153)),
+        ChromeColorPreset(id: "oled",     name: "纯黑",     hex: "#000000", previewColor: .black),
     ]
 
     /// 是否设置了自定义页面背景（空 = 随系统，各页保留原有默认底）

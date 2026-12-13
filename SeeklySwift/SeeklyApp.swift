@@ -42,6 +42,12 @@ struct RootView: View {
     @StateObject private var chrome = ScrollChromeController.shared
     @State private var unread = 0
     @Namespace private var bottomTabNS
+    /// 专用于底栏胶囊平滑滑移的独立状态，与 tab 切换解耦，
+    /// 彻底避免 withAnimation 穿透进 NavigationStack 导致整屏下移。
+    @State private var indicatorTab: Tab = .home
+    /// 按住底栏或横向拖动扫选时的液态透镜状态
+    @State private var pressingTabBar = false
+    @State private var hoveredTab: Tab? = nil
     @State private var checkInToast: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -161,6 +167,22 @@ struct RootView: View {
             .allowsHitTesting(tab == t)
             .accessibilityHidden(tab != t)
             .zIndex(tab == t ? 1 : 0)
+            // 隔断动画穿透：切 Tab 时页面本体不继承任何弹簧事务，
+            // 导航栏与安全区不再被往下弹簧拉一下（1.7）。
+            .transaction { $0.animation = nil }
+    }
+
+    /// 无动画切 Tab（页面秒切）+ 仅底栏胶囊平滑滑移。
+    private func selectTab(_ t: Tab) {
+        visited.insert(t)
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            tab = t
+        }
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+            indicatorTab = t
+        }
     }
 
     /// 立即刷新底栏未读红点；未登录清零，请求失败保留旧值。
@@ -225,49 +247,104 @@ struct RootView: View {
     }
 
     private func tabRow(p: CGFloat, height: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Tab.allCases, id: \.rawValue) { t in
-                tabButton(t, p: p, height: height)
+        let tabs = Tab.allCases
+        return GeometryReader { geo in
+            let slotW = max(geo.size.width / CGFloat(tabs.count), 1)
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.rawValue) { t in
+                    tabButton(t, p: p, height: height)
+                }
             }
+            .contentShape(Rectangle())
+            // 按住弹出液态放大透镜 + 横向拖动扫选、松手提交（1.7）。
+            // simultaneous 与 tabButton 的 onTapGesture 并行：轻点走
+            // onTap 的 selectTab，按住拖动走这里，松手提交同一目标，
+            // selectTab 幂等不重复切换。缩回态（p>0.5）不响应扫选，
+            // 仍由 tabBar 的整圆按钮点按展开。
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard p <= 0.5 else { return }
+                        let idx = min(max(Int(value.location.x / slotW), 0),
+                                      tabs.count - 1)
+                        let target = tabs[idx]
+                        if !pressingTabBar {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+                                pressingTabBar = true
+                                hoveredTab = target
+                                indicatorTab = target
+                            }
+                        } else if hoveredTab != target {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.80)) {
+                                hoveredTab = target
+                                indicatorTab = target
+                            }
+                        }
+                    }
+                    .onEnded { value in
+                        guard p <= 0.5 else { return }
+                        let idx = min(max(Int(value.location.x / slotW), 0),
+                                      tabs.count - 1)
+                        let finalTab = hoveredTab ?? tabs[idx]
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                            pressingTabBar = false
+                            hoveredTab = nil
+                        }
+                        selectTab(finalTab)
+                    }
+            )
         }
+        .frame(height: height)
         .padding(.horizontal, 8 * (1 - p))
     }
 
     private func tabButton(_ t: Tab, p: CGFloat, height: CGFloat) -> some View {
         let labelOpacity: Double = max(0, 1 - Double(p) * 2.2)
-        let selected: Bool = tab == t
-        return Button {
+        let activeTab = hoveredTab ?? indicatorTab
+        let isIndicatorHere = activeTab == t
+        let isPressedLens = pressingTabBar && isIndicatorHere
+        return VStack(spacing: 2) {
+            tabIcon(t, selected: isIndicatorHere)
+            Text(label(t))
+                .font(.system(size: 11, weight: isIndicatorHere ? .semibold : .regular))
+                .opacity(labelOpacity)
+                .frame(height: 14 * (1 - p))
+                .clipped()
+        }
+        .scaleEffect(isPressedLens ? 1.08 : 1.0)
+        .frame(maxWidth: .infinity)
+        .frame(height: height - 8)
+        // 选中胶囊 matchedGeometry 平滑滑动；按住时换高透液态
+        // 放大透镜并溢出底栏边缘（tabBar 容器不 clipped）；
+        // 缩回时胶囊透明度随 p 淡出，小胶囊态不受影响。
+        .background {
+            if isIndicatorHere {
+                ZStack {
+                    if isPressedLens {
+                        TabPressedGlassLens(radius: (height - 4) / 2)
+                            .scaleEffect(x: 1.14, y: 1.24)
+                    } else {
+                        Capsule()
+                            .fill(settings.accent.opacity(0.24 * Double(1 - p)))
+                    }
+                }
+                .matchedGeometryEffect(id: "bottomTabPill", in: bottomTabNS)
+            }
+        }
+        .overlay(alignment: .topTrailing) { unreadBadge(for: t, opacity: labelOpacity) }
+        .foregroundColor(isIndicatorHere ? settings.accent : .primary)
+        .opacity(isIndicatorHere ? 1 : max(0, 1 - Double(p) * 1.6))
+        .contentShape(Rectangle())
+        .onTapGesture {
             if p > 0.5 {
                 // Tapping the shrunk bar is the manual expand.
                 chrome.expandBottomBar()
             } else {
-                visited.insert(t)
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) { tab = t }
+                selectTab(t)
             }
-        } label: {
-            VStack(spacing: 2) {
-                tabIcon(t, selected: selected)
-                Text(label(t))
-                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                    .opacity(labelOpacity)
-                    .frame(height: 14 * (1 - p))
-                    .clipped()
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: height - 8)
-            // 选中胶囊 matchedGeometry 平滑滑动（1.6）；缩回时
-            // 透明度随 p 淡出，缩回小胶囊态不受影响。
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(settings.accent.opacity(0.26 * Double(1 - p)))
-                        .matchedGeometryEffect(id: "bottomTabPill", in: bottomTabNS)
-                }
-            }
-            .overlay(alignment: .topTrailing) { unreadBadge(for: t, opacity: labelOpacity) }
         }
-        .foregroundColor(selected ? settings.accent : .primary)
-        .opacity(selected ? 1 : max(0, 1 - Double(p) * 1.6))
     }
 
     @ViewBuilder private func unreadBadge(for t: Tab, opacity: Double) -> some View {

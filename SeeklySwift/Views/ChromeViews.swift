@@ -429,6 +429,8 @@ struct ChromeGlassBackground: UIViewRepresentable {
     var style: ChromeGlassStyle
     var tintBaseColor: UIColor
     var tintAlpha: CGFloat
+    /// 按压透镜用交互式液态玻璃（iOS 26 isInteractive）
+    var interactive: Bool = false
 
     final class Coordinator {
         var structureKey = ""
@@ -461,7 +463,24 @@ struct ChromeGlassBackground: UIViewRepresentable {
         container.clipsToBounds = true
 
         let clampedAlpha = min(max(tintAlpha, 0), 0.95)
-        let useLiquid = (style == .liquidRegular || style == .liquidClear) && liquidGlassAvailable
+        let useLiquid = style.isLiquid && liquidGlassAvailable
+        // 1.7 新增液态变体的着色（液态与降级毛玻璃共用同一套）：
+        // 烟熏固定深灰半透、柔雾雾面底、晶透/炫彩边低着色突出镜面边。
+        let effectiveTint: UIColor?
+        switch style {
+        case .liquidDarkSmoke:
+            effectiveTint = UIColor(red: 0.10, green: 0.11, blue: 0.13,
+                                    alpha: max(clampedAlpha, 0.42))
+        case .liquidFrosted:
+            let fogBase = dark ? UIColor(white: 0.18, alpha: 1) : UIColor.white
+            effectiveTint = fogBase.withAlphaComponent(max(clampedAlpha, 0.48))
+        case .liquidCrystal, .liquidPrismatic:
+            effectiveTint = clampedAlpha <= 0.01
+                ? nil : tintBaseColor.withAlphaComponent(clampedAlpha * 0.45)
+        default:
+            effectiveTint = clampedAlpha <= 0.01
+                ? nil : tintBaseColor.withAlphaComponent(clampedAlpha)
+        }
         let structureKey = "\(style.rawValue)|\(useLiquid)|\(dark)|\(fallbackIntensity)|\(reduceTransparency)"
 
         // 1. 纯色半透明模式（无模糊）
@@ -499,19 +518,18 @@ struct ChromeGlassBackground: UIViewRepresentable {
             let effect = glassClass.init()
             if effect.responds(to: Selector(("setStyle:"))) {
                 // 0 = UIGlassEffectStyleRegular, 1 = UIGlassEffectStyleClear
-                let styleCode = (style == .liquidClear) ? 1 : 0
-                effect.setValue(styleCode, forKey: "style")
+                // 晶透/炫彩边走 clear 突出镜面高光与折射边
+                let useClearCode = (style == .liquidClear
+                    || style == .liquidCrystal || style == .liquidPrismatic)
+                effect.setValue(useClearCode ? 1 : 0, forKey: "style")
             }
             if effect.responds(to: Selector(("setTintColor:"))) {
-                let tint: UIColor? = clampedAlpha <= 0.01
-                    ? nil
-                    : tintBaseColor.withAlphaComponent(clampedAlpha)
-                effect.setValue(tint, forKey: "tintColor")
+                effect.setValue(effectiveTint, forKey: "tintColor")
             }
             if effect.responds(to: Selector(("setIsInteractive:"))) {
-                effect.setValue(false, forKey: "isInteractive")
+                effect.setValue(interactive, forKey: "isInteractive")
             } else if effect.responds(to: Selector(("setInteractive:"))) {
-                effect.setValue(false, forKey: "interactive")
+                effect.setValue(interactive, forKey: "interactive")
             }
 
             if let existing = context.coordinator.effectView,
@@ -539,9 +557,12 @@ struct ChromeGlassBackground: UIViewRepresentable {
         } else {
             // 经典毛玻璃 / iOS 17–18 降级路径
             let blurStyle: UIBlurEffect.Style
-            if style == .liquidClear {
+            switch style {
+            case .liquidClear, .liquidCrystal, .liquidPrismatic:
                 blurStyle = .systemUltraThinMaterial
-            } else {
+            case .liquidFrosted, .liquidDarkSmoke:
+                blurStyle = .systemMaterial
+            default:
                 blurStyle = fallbackIntensity >= 130 ? .systemMaterial : .systemThinMaterial
             }
 
@@ -563,8 +584,7 @@ struct ChromeGlassBackground: UIViewRepresentable {
                 context.coordinator.effectView = ev
             }
             context.coordinator.effectView?.overrideUserInterfaceStyle = dark ? .dark : .light
-            context.coordinator.effectView?.contentView.backgroundColor =
-                tintBaseColor.withAlphaComponent(clampedAlpha)
+            context.coordinator.effectView?.contentView.backgroundColor = effectiveTint
         }
     }
 }
@@ -580,23 +600,63 @@ struct ChromeGlassCapsuleModifier: ViewModifier {
     func body(content: Content) -> some View {
         let dark = scheme == .dark
         let borderOpacity = min(max(settings.chromeBorderAlpha, 0), 0.28)
+        let activeStyle = settings.glassStyle(for: slot)
         content
             .background(ChromeGlassBackground(
                 cornerRadius: radius,
                 fallbackIntensity: fallbackIntensity,
                 dark: dark,
                 reduceTransparency: reduceTransparency,
-                style: settings.glassStyle(for: slot),
+                style: activeStyle,
                 tintBaseColor: settings.resolvedChromeTintBaseColor(dark: dark),
                 tintAlpha: CGFloat(settings.chromeTintAlpha)))
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        dark
-                            ? Color.white.opacity(borderOpacity * 1.4)
-                            : Color.black.opacity(borderOpacity),
-                        lineWidth: borderOpacity > 0.005 ? 0.5 : 0)
-                    .allowsHitTesting(false))
+            .overlay { styleBorder(style: activeStyle, dark: dark,
+                                   borderOpacity: borderOpacity) }
+            // 晶透轻投影（阴影加在内容层而非玻璃采样层，不破坏折射）
+            .shadow(color: activeStyle == .liquidCrystal
+                        ? Color.black.opacity(dark ? 0.28 : 0.10) : Color.clear,
+                    radius: activeStyle == .liquidCrystal ? 8 : 0,
+                    y: activeStyle == .liquidCrystal ? 2 : 0)
+    }
+
+    /// 晶透亮白镜面边 / 炫彩边棱镜渐变边 / 其余样式沿用描边强度设置
+    @ViewBuilder
+    private func styleBorder(style: ChromeGlassStyle, dark: Bool,
+                             borderOpacity: Double) -> some View {
+        if style == .liquidCrystal {
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(dark ? 0.50 : 0.92),
+                            Color.white.opacity(dark ? 0.14 : 0.35),
+                            Color.black.opacity(dark ? 0.25 : 0.08)
+                        ],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1.0)
+                .allowsHitTesting(false)
+        } else if style == .liquidPrismatic {
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(dark ? 0.55 : 0.95),
+                            Color.cyan.opacity(0.32),
+                            Color.purple.opacity(0.28),
+                            Color.white.opacity(dark ? 0.35 : 0.80)
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1.1)
+                .allowsHitTesting(false)
+        } else {
+            Capsule()
+                .strokeBorder(
+                    dark
+                        ? Color.white.opacity(borderOpacity * 1.4)
+                        : Color.black.opacity(borderOpacity),
+                    lineWidth: borderOpacity > 0.005 ? 0.5 : 0)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -680,5 +740,48 @@ extension View {
     /// 应用用户自定义的页面背景底色（未设置时自动回退为系统 systemBackground）。
     func appPageBackground() -> some View {
         modifier(AppPageBackgroundModifier())
+    }
+}
+
+// MARK: - 底栏按压液态放大透镜（1.7）
+
+/// 底栏按住/拖动扫选时的 iOS 26 风格高透液态玻璃透镜：
+/// clear 交互式液态玻璃 + 亮白镜面边 + 淡青紫棱镜边 + 轻阴影。
+/// iOS 17–18 自动降级超薄毛玻璃（ChromeGlassBackground 内处理）。
+struct TabPressedGlassLens: View {
+    var radius: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let dark = scheme == .dark
+        ChromeGlassBackground(
+            cornerRadius: radius,
+            fallbackIntensity: 100,
+            dark: dark,
+            reduceTransparency: reduceTransparency,
+            style: .liquidClear,
+            tintBaseColor: dark ? UIColor(white: 0.22, alpha: 1) : .white,
+            tintAlpha: dark ? 0.16 : 0.12,
+            interactive: true
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(dark ? 0.65 : 0.98),
+                            Color.cyan.opacity(0.28),
+                            Color.purple.opacity(0.24),
+                            Color.white.opacity(dark ? 0.45 : 0.88)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.25
+                )
+        )
+        .shadow(color: Color.black.opacity(dark ? 0.32 : 0.12), radius: 10, y: 3)
+        .allowsHitTesting(false)
     }
 }

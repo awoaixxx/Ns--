@@ -1377,3 +1377,43 @@ SOFTWARE.
 - 版本 1.6（build 7），本版只构建不发 Release。
 - 沙箱验证不了真机手势与动画，未真机测过，
   以真机为准。
+
+## 1.7 记录（2026-12-13）
+
+- 底栏切换防整屏下移（sry 文档）：tab 无动画
+  切换（withTransaction disablesAnimations）+
+  tabPage .transaction 隔断动画穿透，独立
+  indicatorTab 驱动底栏选中胶囊 matchedGeometry
+  平滑滑移，页面本体秒切、导航栏与安全区不再
+  被弹簧往下拉。
+- 底栏按压液态放大透镜 + 横向扫选：tabRow
+  DragGesture(minimumDistance: 0) 按住时选中
+  胶囊放大外溢（图标 1.08×、透镜 1.14/1.24×），
+  TabPressedGlassLens 高透交互液态玻璃
+  （iOS 26 clear + isInteractive，iOS 17–18
+  降级超薄毛玻璃）+ 亮白镜面边 + 淡青紫棱镜
+  边 + 轻震动；横向拖动在 5 Tab 间实时扫选，
+  松手回落并提交切换。缩回小胶囊态不响应扫选，
+  仍点按手动展开。
+- 液态样式 4→8 款：新增液态晶透（clear +
+  亮白镜面渐变边 + 轻投影）、液态柔雾（雾面
+  着色保底）、液态炫彩边（clear + 青蓝淡紫
+  棱镜渐变边）、液态烟熏（深灰半透着色保底）；
+  ChromeGlassBackground 统一 6 种液态变体着色，
+  降级毛玻璃按样式分档。设置页顶/底栏样式由
+  分段器改 2 列样式卡片网格（图标+标题+质感
+  说明），顶/底独立设置与旧统一键迁移不变。
+- 背景底色预设 8→16 色：新增苹果浅灰、羊皮
+  暖黄、晴空淡蓝、薄荷轻绿、樱花淡粉、熏衣草
+  紫、炭黑墨灰、午夜深蓝，设置页改 4 列色板
+  网格，深色预设选中勾改白色保对比。
+- 实时预览顶部悬浮吸顶：顶栏与底栏外观、背景
+  底色两页预览卡移出 List，safeAreaInset 固定
+  导航栏正下方（ultraThinMaterial 底 + 分隔线），
+  附收起/展开按钮，滑到底部调参实时可见。
+  适配：两页共用 StickyPreviewContainer 小视图
+  防类型推断超时；透镜交互标志透传
+  ChromeGlassBackground interactive 参数。
+- 版本 1.7（build 8），本版只构建不发 Release。
+- 沙箱验证不了真机手势与玻璃效果，未真机
+  测过，以真机为准。
