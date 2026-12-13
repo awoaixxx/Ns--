@@ -585,6 +585,9 @@ struct MarkdownToolbar: View {
     var onDismissKeyboard: () -> Void
     /// 图片上传中禁用选图，防并发上传互相覆盖插入位置。
     var pickImageDisabled: Bool = false
+    /// 悬浮回复页内嵌模式：外层已包液态玻璃胶囊，底栏不再
+    /// 自带背景/外边距，避免双层毛玻璃（1.1）。
+    var embedded: Bool = false
     @EnvironmentObject var settings: AppSettings
 
     var body: some View {
@@ -600,7 +603,7 @@ struct MarkdownToolbar: View {
         }
     }
 
-    private var floatingBottomBar: some View {
+    private var barRow: some View {
         HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
@@ -676,14 +679,24 @@ struct MarkdownToolbar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("收起键盘")
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
-        .shadow(color: Color.black.opacity(0.07), radius: 10, y: 3)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var floatingBottomBar: some View {
+        if embedded {
+            barRow
+                .padding(.horizontal, 10).padding(.vertical, 6)
+        } else {
+            barRow
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+                .shadow(color: Color.black.opacity(0.07), radius: 10, y: 3)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+        }
     }
 
     private func quickIcon(_ name: String, label: String,
@@ -704,7 +717,7 @@ struct MarkdownToolbar: View {
 struct EditorSheet: View {
     enum Mode {
         case reply(postID: Int, initial: String, expandFormats: Bool,
-                   replyTarget: String? = nil)
+                   replyTarget: String? = nil, hiddenPrefix: String = "")
         case edit(commentID: String, initial: String)
         case newPost
         /// 编辑自己的主题帖：回填标题/正文/分类/可见等级
@@ -751,7 +764,7 @@ struct EditorSheet: View {
     init(mode: Mode, onDone: @escaping () -> Void) {
         self.mode = mode; self.onDone = onDone
         switch mode {
-        case .reply(_, let initial, let expand, _):
+        case .reply(_, let initial, let expand, _, _):
             _text = State(initialValue: initial)
             _showFormatDrawer = State(initialValue: expand)
             initialText = initial; initialTitle = ""
@@ -774,8 +787,19 @@ struct EditorSheet: View {
         }
     }
     private var replyTargetLabel: String? {
-        if case .reply(_, _, _, let target) = mode { return target }
+        if case .reply(_, _, _, let target, _) = mode { return target }
         return nil
+    }
+    /// 回复某楼的楼层引用前缀：输入框不显示，预览/发送时拼接，
+    /// 楼中楼关联不丢（1.1）。
+    private var hiddenPrefix: String {
+        if case .reply(_, _, _, _, let prefix) = mode { return prefix }
+        return ""
+    }
+    /// 实际预览与提交的完整 Markdown。
+    private var effectiveContent: String {
+        guard !hiddenPrefix.isEmpty else { return text }
+        return hiddenPrefix + text
     }
     private var isPostMode: Bool {
         switch mode { case .newPost, .editPost: return true; default: return false }
@@ -844,6 +868,83 @@ struct EditorSheet: View {
             to: nil, from: nil, for: nil)
     }
     var body: some View {
+        Group {
+            if isPostMode { postBody } else { floatingReplyBody }
+        }
+            // 键盘与抽屉/表情严格互斥：点标题/正文唤起键盘
+            // 时自动关闭抽屉与表情，绝不叠加抢高度。
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    keyboardVisible = true
+                    showFormatDrawer = false
+                    showStickers = false
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    keyboardVisible = false
+                    expandPostMetaWhenTyping = false
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                       value: showStickers)
+            .sheet(isPresented: $showNodeImageAuth) {
+                NodeImageAuthSheet { showPhotoPicker = true }
+            }
+            // 发起投票方案 A：居中液态毛玻璃浮窗（替代 Form
+            // sheet，1.1.37），创建逻辑不变。
+            .overlay {
+                if showVoteCreator {
+                    VoteCreateModalView(
+                        onCancel: {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showVoteCreator = false
+                            }
+                        },
+                        onInsert: { voteID in
+                            controller.insert(
+                                "\nnsapp://vote?id=\(voteID)\n",
+                                binding: $text)
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showVoteCreator = false
+                            }
+                        }
+                    )
+                    .zIndex(60)
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.86),
+                       value: showVoteCreator)
+            .photosPicker(
+                isPresented: $showPhotoPicker,
+                selection: $photoItems,
+                maxSelectionCount: 9,
+                matching: .images
+            )
+            .onChange(of: photoItems) { _, items in
+                handlePickedPhotos(items)
+            }
+            .alert("提示", isPresented: .constant(error != nil)) {
+                Button("好") { error = nil }
+            } message: { Text(error ?? "") }
+            .alert("确认", isPresented: .constant(confirmFee != nil)) {
+                Button("取消", role: .cancel) { confirmFee = nil }
+                Button("继续") { confirmFee = nil; Task { await send() } }
+            } message: { Text(confirmFee ?? "") }
+            // 有未发送改动时禁止下滑误关，取消走放弃确认。
+            .interactiveDismissDisabled(hasUnsavedChanges || uploading || sending)
+            .confirmationDialog("放弃编辑？", isPresented: $showDiscardConfirm,
+                                titleVisibility: .visible) {
+                Button("放弃", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            } message: {
+                Text("未发送的内容将丢失")
+            }
+    }
+
+    private var postBody: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if isPostMode {
@@ -1025,80 +1126,182 @@ struct EditorSheet: View {
                     .background(Color(.systemBackground))
                 }
             }
-            // 键盘与抽屉/表情严格互斥：点标题/正文唤起键盘
-            // 时自动关闭抽屉与表情，绝不叠加抢高度。
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillShowNotification)) { _ in
-                withAnimation(.easeOut(duration: 0.2)) {
-                    keyboardVisible = true
-                    showFormatDrawer = false
-                    showStickers = false
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillHideNotification)) { _ in
-                withAnimation(.easeOut(duration: 0.2)) {
-                    keyboardVisible = false
-                    expandPostMetaWhenTyping = false
-                }
-            }
-            .animation(.spring(response: 0.3, dampingFraction: 0.85),
-                       value: showStickers)
             .navigationBarHidden(true)
-            .sheet(isPresented: $showNodeImageAuth) {
-                NodeImageAuthSheet { showPhotoPicker = true }
-            }
-            // 发起投票方案 A：居中液态毛玻璃浮窗（替代 Form
-            // sheet，1.1.37），创建逻辑不变。
-            .overlay {
-                if showVoteCreator {
-                    VoteCreateModalView(
-                        onCancel: {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                showVoteCreator = false
-                            }
-                        },
-                        onInsert: { voteID in
-                            controller.insert(
-                                "\nnsapp://vote?id=\(voteID)\n",
-                                binding: $text)
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                showVoteCreator = false
-                            }
-                        }
-                    )
-                    .zIndex(60)
-                }
-            }
-            .animation(.spring(response: 0.3, dampingFraction: 0.86),
-                       value: showVoteCreator)
-            .photosPicker(
-                isPresented: $showPhotoPicker,
-                selection: $photoItems,
-                maxSelectionCount: 9,
-                matching: .images
-            )
-            .onChange(of: photoItems) { _, items in
-                handlePickedPhotos(items)
-            }
-            .alert("提示", isPresented: .constant(error != nil)) {
-                Button("好") { error = nil }
-            } message: { Text(error ?? "") }
-            .alert("确认", isPresented: .constant(confirmFee != nil)) {
-                Button("取消", role: .cancel) { confirmFee = nil }
-                Button("继续") { confirmFee = nil; Task { await send() } }
-            } message: { Text(confirmFee ?? "") }
-            // 有未发送改动时禁止下滑误关，取消走放弃确认。
-            .interactiveDismissDisabled(hasUnsavedChanges || uploading || sending)
-            .confirmationDialog("放弃编辑？", isPresented: $showDiscardConfirm,
-                                titleVisibility: .visible) {
-                Button("放弃", role: .destructive) { dismiss() }
-                Button("继续编辑", role: .cancel) {}
-            } message: {
-                Text("未发送的内容将丢失")
-            }
         }
     }
+
+    /// 悬浮精致回复 / 编辑评论容器（1.1）：底层帖子半透明透出，
+    /// 上层悬浮毛玻璃卡片 + 下层独立悬浮液态玻璃工具栏。
+    /// 发帖/编辑主题帖保持全屏 postBody 不变。
+    private var floatingReplyBody: some View {
+        ZStack {
+            Color.black.opacity(0.22)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissKeyboard()
+                    requestDismiss()
+                }
+
+            VStack(spacing: 10) {
+                VStack(spacing: 0) {
+                    replyTopBar
+
+                    if let target = replyTargetLabel, !target.isEmpty {
+                        replyContextCapsule(target)
+                    }
+
+                    if showPreviewTab {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                BlocksView(blocks: MarkdownRender.blocks(effectiveContent))
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            Color(.systemBackground).opacity(0.92),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            MarkdownTextView(text: $text, controller: controller)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                            if text.isEmpty {
+                                Text(verbatim: placeholderText)
+                                    .font(settings.font(15))
+                                    .foregroundColor(Color.secondary.opacity(0.75))
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, 12)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .frame(minHeight: 140, maxHeight: .infinity)
+                        .background(
+                            Color(.systemBackground).opacity(0.95),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 260, maxHeight: floatingCardMaxHeight)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.75),
+                                         Color.white.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.14), radius: 24, y: 10)
+                .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .padding(.horizontal, 14)
+
+                if !isPreviewing {
+                    floatingBottomToolbarArea
+                }
+            }
+            .padding(.top, keyboardVisible ? 12 : 44)
+            .padding(.bottom, keyboardVisible ? 8 : 20)
+            .frame(maxHeight: .infinity,
+                   alignment: keyboardVisible ? .bottom : .center)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86),
+                       value: keyboardVisible)
+        }
+    }
+
+    /// 键盘态卡片收矮给键盘让位；抽屉/表情展开时同样收矮，
+    /// 防卡片+面板总高溢出屏幕上下裁切。
+    private var floatingCardMaxHeight: CGFloat {
+        if keyboardVisible { return 320 }
+        if showFormatDrawer || showStickers { return 300 }
+        return 390
+    }
+
+    private var placeholderText: String {
+        if case .edit = mode { return "编辑评论..." }
+        return settings.t("写下你的回复") + "..."
+    }
+
+    private var floatingBottomToolbarArea: some View {
+        VStack(spacing: 8) {
+            if uploading {
+                HStack(spacing: 10) {
+                    ProgressView(value: uploadProgress)
+                    Text(verbatim: uploadStatusText.isEmpty
+                         ? "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%"
+                         : "\(uploadStatusText) · \(Int(uploadProgress * 100))%")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .glassCapsule(radius: 18)
+                .padding(.horizontal, 14)
+            }
+
+            if showStickers && !keyboardVisible {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8),
+                              spacing: 8) {
+                        ForEach(local.stickers, id: \.self) { s in
+                            Button(s) { controller.insert(s, binding: $text) }
+                                .font(.system(size: 26))
+                        }
+                    }
+                    .padding(12)
+                }
+                .frame(maxHeight: 170)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.45), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.1), radius: 14, y: 4)
+                .padding(.horizontal, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            MarkdownToolbar(
+                text: $text,
+                showStickers: $showStickers,
+                showFormatDrawer: $showFormatDrawer,
+                keyboardVisible: keyboardVisible,
+                controller: controller,
+                onPickImage: {
+                    guard !uploading else { return }
+                    if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                    else { showNodeImageAuth = true }
+                },
+                onDismissKeyboard: { dismissKeyboard() },
+                pickImageDisabled: uploading,
+                embedded: true
+            )
+            .glassCapsule(radius: 26)
+            .shadow(color: Color.black.opacity(0.1), radius: 16, y: 6)
+            .padding(.horizontal, 14)
+        }
+    }
+
 
     // 回复 / 重新编辑顶栏：✕ 关闭（放弃确认）/ 编辑·预览液态
     // 分段胶囊 / 发送。弹窗挂载层级不变（详情根 sheet），不破坏
@@ -1110,9 +1313,9 @@ struct EditorSheet: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(.primary)
                     .frame(width: 34, height: 34)
-                    .background(Color.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
+            .glassCapsule(radius: 17)
             .accessibilityLabel("关闭")
 
             Spacer()
@@ -1151,7 +1354,7 @@ struct EditorSheet: View {
             .disabled(!canSend)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
     }
 
     private func segmentPill(_ title: String, active: Bool,
@@ -1183,9 +1386,9 @@ struct EditorSheet: View {
         }
         .foregroundColor(.secondary)
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Color.primary.opacity(0.05), in: Capsule())
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
     }
 
     // 图3顶栏：取消胶囊 / 发新帖 / 发布胶囊
@@ -1277,7 +1480,7 @@ struct EditorSheet: View {
         sending = true; defer { sending = false }
         do {
             switch mode {
-            case .reply(let pid, _, _, _): try await ActionRepository().reply(postID: pid, content: text)
+            case .reply(let pid, _, _, _, _): try await ActionRepository().reply(postID: pid, content: effectiveContent)
             case .edit(let cid, _): try await ActionRepository().editComment(commentID: cid, content: text)
             case .newPost:
                 _ = try await ActionRepository().newPost(title: title, content: text,

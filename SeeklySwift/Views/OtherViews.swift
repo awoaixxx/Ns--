@@ -704,14 +704,25 @@ struct NoticeListView: View {
                     Button {
                         Task { await markAllRead() }
                     } label: {
-                        if markingAll {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("全部已读")
-                                .font(settings.font(14, weight: .medium))
+                        HStack(spacing: 5) {
+                            if markingAll {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(settings.t("全部已读"))
+                                .font(settings.font(13, weight: .semibold))
                         }
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
                     }
+                    .buttonStyle(.plain)
+                    .glassCapsule(radius: 18)
                     .disabled(markingAll)
+                    .accessibilityLabel("全部已读")
                 }
             }
         }

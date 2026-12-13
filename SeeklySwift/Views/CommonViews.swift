@@ -1472,14 +1472,107 @@ enum RichLink {
 }
 
 enum RichTextStyle {
+    private enum InlineTagStyle { case underline, mark }
+
+    /// 提取 <u>...</u> 与 <mark>...</mark> 纯文本并剥离标签，
+    /// 记录片段在清洗后文本中的出现序号供回填定位同名片段；
+    /// 反引号行内代码内的同名标签跳过不剥（代码示例不误解析）。
+    private static func extractInlineHTMLTags(
+        _ raw: String
+    ) -> (String, [(InlineTagStyle, String, Int)]) {
+        var cleaned = raw
+        var spans: [(InlineTagStyle, String, Int)] = []
+        let specs: [(InlineTagStyle, String)] = [
+            (.underline, #"<u>([^<\n]+?)</u>"#),
+            (.mark, #"<mark>([^<\n]+?)</mark>"#)
+        ]
+        for (style, pattern) in specs {
+            guard let re = try? NSRegularExpression(
+                pattern: pattern, options: [.caseInsensitive]) else { continue }
+            var loop = 0
+            while loop < 50 {
+                loop += 1
+                let ns = cleaned as NSString
+                // 行内代码区间（单/双反引号），其中标签不提取
+                var codeRanges: [NSRange] = []
+                if let codeRe = try? NSRegularExpression(
+                    pattern: #"``[^`]*``|`[^`\n]*`"#) {
+                    codeRanges = codeRe.matches(
+                        in: cleaned,
+                        range: NSRange(location: 0, length: ns.length)
+                    ).map { $0.range }
+                }
+                let matches = re.matches(
+                    in: cleaned,
+                    range: NSRange(location: 0, length: ns.length))
+                guard let m = matches.first(where: { match in
+                    !codeRanges.contains {
+                        NSIntersectionRange($0, match.range).length > 0
+                    }
+                }), m.range(at: 1).location != NSNotFound else { break }
+                let inner = ns.substring(with: m.range(at: 1))
+                // 片段在清洗后文本中是第几次出现（回填同名定位）；
+                // 计数前剔除行内代码区间，代码里的同名片段不占序号，
+                // 与回填端跳过代码的计数口径一致。
+                var beforeNS = ns.substring(to: m.range.location) as NSString
+                for range in codeRanges.reversed()
+                where range.location < m.range.location {
+                    let clamped = NSIntersectionRange(
+                        range,
+                        NSRange(location: 0, length: m.range.location))
+                    if clamped.length > 0 {
+                        beforeNS = beforeNS.replacingCharacters(
+                            in: clamped, with: "") as NSString
+                    }
+                }
+                let before = beforeNS as String
+                var occurrence = 0
+                var search = before.startIndex
+                while let r = before.range(of: inner, range: search..<before.endIndex) {
+                    occurrence += 1
+                    search = r.upperBound
+                }
+                spans.append((style, inner, occurrence))
+                cleaned = ns.replacingCharacters(in: m.range, with: inner)
+            }
+        }
+        return (cleaned, spans)
+    }
+
     /// Markdown 渲染 + @标橙挂主页链接 + 已有站内链接改写为 seekly://
     /// + 裸 URL 自动成链。邮箱/行内代码/外链里的 @ 不误伤。
     static func attributed(_ text: String, mentions: [Mention] = []) -> AttributedString {
+        let (normalizedText, htmlTagSpans) = extractInlineHTMLTags(text)
         let opts = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        var attr = (try? AttributedString(markdown: text, options: opts))
-            ?? AttributedString(text)
+        var attr = (try? AttributedString(markdown: normalizedText, options: opts))
+            ?? AttributedString(normalizedText)
+        // 回填 <u> 下划线与 <mark> 浅黄高亮（避开行内代码，
+        // 按出现序号定位，避免同名片段标错位置）
+        for (style, snippet, occurrence) in htmlTagSpans where !snippet.isEmpty {
+            var seen = 0
+            var searchStart = attr.startIndex
+            while searchStart < attr.endIndex,
+                  let found = attr[searchStart...].range(of: snippet) {
+                let isCode = attr[found].inlinePresentationIntent?
+                    .contains(.code) == true
+                if !isCode {
+                    if seen == occurrence {
+                        switch style {
+                        case .underline:
+                            attr[found].underlineStyle = .single
+                        case .mark:
+                            attr[found].backgroundColor =
+                                Color.yellow.opacity(0.28)
+                        }
+                        break
+                    }
+                    seen += 1
+                }
+                searchStart = found.upperBound
+            }
+        }
         // 1) 已有链接：站内用户/帖子链接改写 seekly:// 并标橙；
         // 外链只标橙。形态全覆盖：/space/{uid}、/space/{name}、
         // space/{name}（无前导 /）、绝对 https://www.nodeseek.com/
@@ -1789,6 +1882,9 @@ struct RichTextUIView: UIViewRepresentable {
             }
             if run.underlineStyle != nil {
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let bg = run.backgroundColor {
+                attrs[.backgroundColor] = UIColor(bg)
             }
             if let link = run.link { attrs[.link] = link }
             out.append(NSAttributedString(string: text, attributes: attrs))

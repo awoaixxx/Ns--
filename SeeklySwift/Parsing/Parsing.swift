@@ -116,10 +116,76 @@ enum HTMLParse {
     private static func text(_ el: Element?) -> String {
         ((try? el?.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    /// 内联文本保留链接：<a href> 转 Markdown [文字](href)，其余取纯文本。
-    /// 旧实现只取 text()，正文/签名里的链接 href 全被丢掉，渲染层无从点开
-    /// （签名链接点不开的根因）。@链接同样保留为 [/space/{uid}] 形态，
-    /// 渲染层统一拦截站内链接进主页/帖子。
+    /// 内联文本保留链接与行内格式（1.1 全量补齐）：<a> 转 Markdown
+    /// 链接，删除线/加粗/斜体转回 Markdown 标记，下划线/高亮保留
+    /// <u>/<mark> 交渲染层还原，<kbd> 按行内代码，上下标转 Unicode。
+    /// @链接保留为 [/space/{uid}] 形态，渲染层统一拦截站内链接。
+    /// 将内联文本安全包裹在 Markdown 标记内（如 ~~、**、*）：
+    /// 1) 首尾空白移到标记外侧，避免 CommonMark 紧贴空格渲染失效；
+    /// 2) 含换行时按行逐段包裹非空行，避免跨行失效。
+    private static func wrapInlineMarkdown(_ text: String, marker: String) -> String {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return text
+        }
+        return text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { lineSub -> String in
+                let line = String(lineSub)
+                let core = line.trimmingCharacters(in: .whitespaces)
+                guard !core.isEmpty else { return line }
+                let leadingCount = line.prefix(while: { $0 == " " || $0 == "\t" }).count
+                let trailingCount = line.reversed().prefix(while: { $0 == " " || $0 == "\t" }).count
+                let leading = String(line.prefix(leadingCount))
+                let trailing = trailingCount > 0 ? String(line.suffix(trailingCount)) : ""
+                return "\(leading)\(marker)\(core)\(marker)\(trailing)"
+            }
+            .joined(separator: "\n")
+    }
+
+    private static func wrapInlineHTMLTag(_ text: String, tag: String) -> String {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return text
+        }
+        return text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { lineSub -> String in
+                let line = String(lineSub)
+                let core = line.trimmingCharacters(in: .whitespaces)
+                guard !core.isEmpty else { return line }
+                let leadingCount = line.prefix(while: { $0 == " " || $0 == "\t" }).count
+                let trailingCount = line.reversed().prefix(while: { $0 == " " || $0 == "\t" }).count
+                let leading = String(line.prefix(leadingCount))
+                let trailing = trailingCount > 0 ? String(line.suffix(trailingCount)) : ""
+                return "\(leading)<\(tag)>\(core)</\(tag)>\(trailing)"
+            }
+            .joined(separator: "\n")
+    }
+
+    private static func mapSuperSub(_ text: String, superscript: Bool) -> String {
+        let supMap: [Character: Character] = [
+            "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+            "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+            "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ"
+        ]
+        let subMap: [Character: Character] = [
+            "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+            "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+            "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎"
+        ]
+        let table = superscript ? supMap : subMap
+        return String(text.map { table[$0] ?? $0 })
+    }
+
+    private static func wrapInlineCode(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return "" }
+        if t.contains("`") {
+            let pad = (t.hasPrefix("`") || t.hasSuffix("`")) ? " " : ""
+            return "``\(pad)\(t)\(pad)``"
+        }
+        return "`\(t)`"
+    }
+
     static func inlineText(_ el: Element?) -> String {
         guard let el else { return "" }
         func walk(_ node: Node) -> String {
@@ -127,30 +193,69 @@ enum HTMLParse {
                 // HTML 源码折行不是语义换行，折为空格；真正换行只由 <br> 产生，
                 // 避免服务端输出 <br>\n 时被拼成双空行 \n\n。
                 return t.getWholeText()
-                    .replacingOccurrences(of: #"[\r\n]+"#, with: " ", options: .regularExpression)
+                    .replacingOccurrences(of: #"[\r\n]+"#, with: " ",
+                                          options: .regularExpression)
             }
             guard let e = node as? Element else { return "" }
             let tag = e.tagName().lowercased()
             if tag == "br" { return "\n" }
-            if tag == "img" || tag == "script" || tag == "style" { return "" }
-            let inner = e.getChildNodes().map(walk).joined()
-            if tag == "a" {
+            if tag == "img" || tag == "script" || tag == "style" || tag == "input" { return "" }
+
+            // <code> / <kbd> 内部按纯代码文本提取，避免内部字符被误当 Markdown
+            if tag == "code" || tag == "kbd" {
+                let codeRaw = (try? e.text()) ?? ""
+                return wrapInlineCode(codeRaw)
+            }
+
+            var out = e.getChildNodes().map(walk).joined()
+
+            switch tag {
+            case "a":
                 let href = ((try? e.attr("href")) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = out.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !href.isEmpty, !label.isEmpty,
                    !href.hasPrefix("javascript:"), href != "#" {
                     let safe = href.replacingOccurrences(of: " ", with: "%20")
                         .replacingOccurrences(of: ")", with: "%29")
                     return "[\(label)](\(safe))"
                 }
-                return inner
+                return out
+            case "del", "s", "strike":
+                out = wrapInlineMarkdown(out, marker: "~~")
+            case "strong", "b":
+                out = wrapInlineMarkdown(out, marker: "**")
+            case "em", "i":
+                out = wrapInlineMarkdown(out, marker: "*")
+            case "u", "ins":
+                out = wrapInlineHTMLTag(out, tag: "u")
+            case "mark":
+                out = wrapInlineHTMLTag(out, tag: "mark")
+            case "sup":
+                out = mapSuperSub(out, superscript: true)
+            case "sub":
+                out = mapSuperSub(out, superscript: false)
+            default:
+                // 兼容富文本粘贴产生的 inline style
+                //（如 <span style="text-decoration: line-through">）
+                let style = ((try? e.attr("style")) ?? "").lowercased()
+                if !style.isEmpty {
+                    if style.contains("line-through") {
+                        out = wrapInlineMarkdown(out, marker: "~~")
+                    }
+                    if style.contains("underline") {
+                        out = wrapInlineHTMLTag(out, tag: "u")
+                    }
+                    if style.contains("font-weight") &&
+                        (style.contains("bold") || style.contains("600") || style.contains("700")) {
+                        out = wrapInlineMarkdown(out, marker: "**")
+                    }
+                    if style.contains("font-style") && style.contains("italic") {
+                        out = wrapInlineMarkdown(out, marker: "*")
+                    }
+                }
             }
-            if tag == "code" {
-                let t = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-                return t.isEmpty ? "" : "`\(t)`"
-            }
-            return inner
+            return out
         }
         let raw = el.getChildNodes().map(walk).joined()
         return raw
@@ -578,19 +683,38 @@ enum HTMLParse {
                 case "img":
                     addImage(child)
                 case "ul", "ol":
-                    for li in child.children() {
-                        add(.listItem, "• " + inlineText(li), from: li)
+                    // 有序列表显示序号（尊重 start 属性）、任务列表
+                    // 显示 ☑/☐，其余无序圆点（1.1 补齐）。
+                    let isOrdered = (tag == "ol")
+                    let startNum = Int(((try? child.attr("start")) ?? "")
+                        .trimmingCharacters(in: .whitespaces)) ?? 1
+                    for (idx, li) in child.children().enumerated() {
+                        let checkbox: Element? =
+                            (try? li.select("> input[type=checkbox], > p > input[type=checkbox]"))?.first()
+                        let prefix: String
+                        if let cb = checkbox {
+                            prefix = cb.hasAttr("checked") ? "☑ " : "☐ "
+                        } else if isOrdered {
+                            prefix = "\(startNum + idx). "
+                        } else {
+                            prefix = "• "
+                        }
+                        add(.listItem, prefix + inlineText(li), from: li)
                         for img in sel(li, "img") { addImage(img) }
                     }
                 case "table":
                     // 单元格保留文字与图片：img 编码回 ![图片](url)
-                    // 放回对应单元格，保住 2/3 列并排结构与表头
-                    // （1.2 表格并排图修复）。
+                    // 放回对应单元格，保住 2/3 列并排结构与表头；
+                    // 文字改 inlineText 保留删除线/加粗/链接，竖线
+                    // 转全角防破坏分列（1.1 补齐）。
                     let rows: [String] = sel(child, "tr").map { tr in
                         let cells: [String] = tr.children().map { cell in
                             let imgs = sel(cell, "img").compactMap { imgSrc($0) }
                                 .filter { !$0.contains("/avatar/") }
-                            let plain = text(cell).trimmingCharacters(in: .whitespacesAndNewlines)
+                            let plain = inlineText(cell)
+                                .replacingOccurrences(of: "|", with: "｜")
+                                .replacingOccurrences(of: "\n", with: " ")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
                             if imgs.isEmpty { return plain }
                             let imgMD = imgs.map { "![图片](\($0))" }.joined(separator: " ")
                             return plain.isEmpty ? imgMD : "\(plain) \(imgMD)"

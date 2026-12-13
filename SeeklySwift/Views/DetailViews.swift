@@ -702,6 +702,7 @@ struct PostDetailView: View {
                 }
             }
             .presentationDetents([.large])
+            .presentationBackground(.clear)
         }
         .sheet(isPresented: $showNodeImageAuth) {
             NodeImageAuthSheet { showPhotoPicker = true }
@@ -735,21 +736,27 @@ struct PostDetailView: View {
                         pageMode: settings.commentMode != "scroll")
                 }
             }
+            .presentationDetents([.large])
+            .presentationBackground(.clear)
         }
         .sheet(item: $replyingComment) { c in
-            // 回复某楼预填 @作者 [#楼层](链接) 前缀（站点/NS Connect
-            // 的回复格式），发出去才形成楼中楼关系。
+            // 回复某楼的 @作者 [#楼层](链接) 前缀走 hiddenPrefix
+            // 隐藏传递（1.1）：输入框空白，预览/发送时拼接，
+            // 楼中楼关系不丢。
             EditorSheet(mode: .reply(
                 postID: summary.id,
-                initial: "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\((max(c.floor, 1) - 1) / 10 + 1)#\(c.floor)) ",
+                initial: "",
                 expandFormats: false,
-                replyTarget: "回复 #\(c.floor) @\(c.author)"
+                replyTarget: "回复 #\(c.floor) @\(c.author)",
+                hiddenPrefix: "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\((max(c.floor, 1) - 1) / 10 + 1)#\(c.floor)) "
             )) {
                 Task {
                     await vm.refreshLatest(
                         pageMode: settings.commentMode != "scroll")
                 }
             }
+            .presentationDetents([.large])
+            .presentationBackground(.clear)
         }
         // toast 改非模态浮层 banner（见下方 overlay）：不再与
         // ReactionBar 确认 alert / 收藏确认 alert 抢呈现丢提示。

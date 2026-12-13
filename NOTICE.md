@@ -1463,3 +1463,35 @@ SOFTWARE.
   安装/构建/许可证/免责如实说明。
 - 沙箱验证不了真机渲染与搜索真实数据，
   未真机测过，以真机为准。
+
+## 1.1 记录（2026-12-13，版本重置后）
+
+- HTML 解析全量补齐（sry 文档）：inlineText 新增
+  删除线/加粗/斜体转回 Markdown 标记、下划线
+  <u> 与高亮 <mark> 保留标签由 RichTextStyle
+  还原下划线/浅黄底色、<kbd> 按行内代码、
+  上下标转 Unicode、行内 style 映射、行内代码
+  含反引号升级双反引号；有序列表序号（尊重
+  start）、任务列表 ☑/☐；表格单元格改
+  inlineText 保留行内格式、竖线转全角。
+  适配：<u>/<mark> 提取跳过行内代码内同名
+  标签并按出现序号回填，防代码示例误解析与
+  同名片段标错；SelectableRichText 补
+  backgroundColor 映射。
+- 悬浮精致回复页（sry 文档）：回复某楼引用
+  前缀改 hiddenPrefix 隐藏传递，输入框空白、
+  预览/发送拼 effectiveContent，canSend 与
+  放弃确认只看用户输入；回复/编辑评论改悬浮
+  毛玻璃卡片 + 独立悬浮液态玻璃工具栏，
+  presentationBackground(.clear) 透出底层，
+  点空白关闭；发帖/编辑主题帖保持全屏。
+  适配：主楼回复 expandFormats 保持原 true；
+  工具栏 embedded 模式免双层背景；抽屉/表情
+  展开时卡片收矮防溢出；编辑评论占位文案
+  区分。
+- 消息「全部已读」液态玻璃化（sry 文档）：
+  NoticeListView 右上角改 glassCapsule 胶囊
+  按钮，与左侧玻璃返回按钮统一。
+- 版本 1.1（build 2），本版只构建不发
+  Release，v1.0 发行版不动。沙箱验证不了
+  真机渲染与手势，未真机测过，以真机为准。
