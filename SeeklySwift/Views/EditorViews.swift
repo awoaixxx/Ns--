@@ -191,6 +191,13 @@ struct FloatingFormatDrawer: View {
     @ObservedObject var controller: EditorController
     @EnvironmentObject var settings: AppSettings
 
+    /// 表格/并排图悬浮数量选择气泡状态与上次选择（抽屉存活期间记忆）
+    @State private var showTablePopover = false
+    @State private var showSideImagePopover = false
+    @State private var tableRows = 2
+    @State private var tableCols = 3
+    @State private var sideImageCount = 2
+
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 8),
                                 count: 3)
 
@@ -225,15 +232,35 @@ struct FloatingFormatDrawer: View {
                                       selectRange: NSRange(location: 5, length: 2))
                 }
                 formatCell("tablecells", "表格", .purple) {
-                    controller.insert(
-                        "\n| 列1 | 列2 |\n| :---: | :---: |\n| 内容 | 内容 |\n",
-                        binding: $text)
+                    showTablePopover = true
+                }
+                .popover(isPresented: $showTablePopover,
+                         attachmentAnchor: .rect(.bounds),
+                         arrowEdge: .bottom) {
+                    TableInsertPopover(
+                        rows: $tableRows,
+                        cols: $tableCols,
+                        accent: settings.accent
+                    ) { rows, cols in
+                        showTablePopover = false
+                        insertTable(rows: rows, cols: cols)
+                    }
+                    .presentationCompactAdaptation(.popover)
                 }
                 formatCell("photo.on.rectangle.angled", "并排图", .pink) {
-                    controller.insert(
-                        "\n| 图1 | 图2 |\n| :---: | :---: |\n| ![图1](https://) | ![图2](https://) |\n",
-                        binding: $text,
-                        selectRange: NSRange(location: 39, length: 8))
+                    showSideImagePopover = true
+                }
+                .popover(isPresented: $showSideImagePopover,
+                         attachmentAnchor: .rect(.bounds),
+                         arrowEdge: .bottom) {
+                    SideBySideImagePopover(
+                        count: $sideImageCount,
+                        accent: settings.accent
+                    ) { count in
+                        showSideImagePopover = false
+                        insertSideBySideImages(count: count)
+                    }
+                    .presentationCompactAdaptation(.popover)
                 }
                 formatCell("rectangle.compress.vertical", "折叠", .mint) {
                     // NodeSeek 必须带空格 ::: details
@@ -338,6 +365,208 @@ struct FloatingFormatDrawer: View {
         } label: {
             cellLabel("exclamationmark.bubble", "提示框", .yellow)
         }
+    }
+
+    /// 按气泡选定的行列生成居中对齐表格，插入后选中第一个表头。
+    /// 延迟 0.12 秒等 Popover 退场，避免 dismiss 吞掉 becomeFirstResponder；
+    /// 选区用 NSString.range 动态计算，不硬编码偏移。
+    private func insertTable(rows: Int, cols: Int) {
+        let r = max(1, min(rows, 10))
+        let c = max(1, min(cols, 6))
+        let header = "| " + (1...c).map { "列\($0)" }.joined(separator: " | ") + " |"
+        let divider = "| " + Array(repeating: ":---:", count: c).joined(separator: " | ") + " |"
+        let rowLine = "| " + Array(repeating: "内容", count: c).joined(separator: " | ") + " |"
+        let bodyRows = Array(repeating: rowLine, count: r)
+        let markdown = "\n" + ([header, divider] + bodyRows).joined(separator: "\n") + "\n"
+        let range = (markdown as NSString).range(of: "列1")
+        let selectRange = range.location != NSNotFound ? range : nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            controller.insert(markdown, binding: $text, selectRange: selectRange)
+        }
+    }
+
+    /// 按气泡选定的数量生成并排图（居中对齐表格），插入后选中首图占位链接。
+    private func insertSideBySideImages(count: Int) {
+        let n = max(2, min(count, 6))
+        let header = "| " + (1...n).map { "图\($0)" }.joined(separator: " | ") + " |"
+        let divider = "| " + Array(repeating: ":---:", count: n).joined(separator: " | ") + " |"
+        let images = "| " + (1...n).map { "![图\($0)](https://)" }.joined(separator: " | ") + " |"
+        let markdown = "\n\(header)\n\(divider)\n\(images)\n"
+        let range = (markdown as NSString).range(of: "https://")
+        let selectRange = range.location != NSNotFound ? range : nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            controller.insert(markdown, binding: $text, selectRange: selectRange)
+        }
+    }
+}
+
+/// 悬浮气泡通用步进器行：标签 + 减号 / 等宽数字 / 加号
+private struct PopoverStepperRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.primary)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                stepButton("minus", disabled: value <= range.lowerBound) {
+                    value = max(range.lowerBound, value - 1)
+                }
+                Text("\(value)")
+                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 24)
+                    .multilineTextAlignment(.center)
+                stepButton("plus", disabled: value >= range.upperBound) {
+                    value = min(range.upperBound, value + 1)
+                }
+            }
+        }
+    }
+
+    private func stepButton(_ icon: String, disabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(disabled ? Color.secondary.opacity(0.4) : Color.primary)
+                .frame(width: 28, height: 28)
+                .background(Color(.tertiarySystemFill), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+}
+
+/// 表格行列悬浮选择气泡
+private struct TableInsertPopover: View {
+    @Binding var rows: Int
+    @Binding var cols: Int
+    let accent: Color
+    let onConfirm: (Int, Int) -> Void
+
+    private let presets: [(rows: Int, cols: Int)] = [(2, 2), (3, 3), (4, 3)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("插入表格", systemImage: "tablecells")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.purple)
+                Spacer()
+                Text("\(rows) 行 × \(cols) 列")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            VStack(spacing: 10) {
+                PopoverStepperRow(title: "行", subtitle: "数据行（不含表头）",
+                                  value: $rows, range: 1...10)
+                PopoverStepperRow(title: "列", value: $cols, range: 1...6)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(presets, id: \.rows) { preset in
+                    let active = rows == preset.rows && cols == preset.cols
+                    Button {
+                        rows = preset.rows
+                        cols = preset.cols
+                    } label: {
+                        Text("\(preset.rows)×\(preset.cols)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(active ? Color.white : Color.primary)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(active ? accent : Color(.tertiarySystemFill),
+                                        in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Button {
+                onConfirm(rows, cols)
+            } label: {
+                Text("插入表格")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(width: 236)
+    }
+}
+
+/// 并排图数量悬浮选择气泡
+private struct SideBySideImagePopover: View {
+    @Binding var count: Int
+    let accent: Color
+    let onConfirm: (Int) -> Void
+
+    private let presets = [2, 3, 4]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("插入并排图", systemImage: "photo.on.rectangle.angled")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.pink)
+                Spacer()
+                Text("\(count) 张并排")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+
+            PopoverStepperRow(title: "数量", subtitle: "横向并排图片数",
+                              value: $count, range: 2...6)
+
+            HStack(spacing: 6) {
+                ForEach(presets, id: \.self) { n in
+                    let active = count == n
+                    Button {
+                        count = n
+                    } label: {
+                        Text("\(n) 张")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(active ? Color.white : Color.primary)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(active ? accent : Color(.tertiarySystemFill),
+                                        in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Button {
+                onConfirm(count)
+            } label: {
+                Text("插入并排图")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .frame(width: 224)
     }
 }
 

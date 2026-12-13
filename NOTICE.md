@@ -1248,3 +1248,25 @@ SOFTWARE.
   一致防滚动跳动。适配：方形遮罩保留同版三段渐变
   精修样式（文档示例渐变参数较旧），缩略遮罩拆
   thumbOverlay 小视图防类型推断超时。
+
+## 1.3 记录（2026-12-13）
+
+- 编辑器格式抽屉「表格」「并排图」改悬浮数量选择
+  Popover（sry 文档）：点格子不再硬编码插入
+  2×2/2 张，按钮上方弹原生气泡（.popover +
+  presentationCompactAdaptation(.popover)，独立浮层
+  不被抽屉 ScrollView 210pt 高度裁切，点空白自动
+  收起）。表格行 1–10（默认 2，数据行不含表头）列
+  1–6（默认 3）步进器 + 预设 2×2/3×3/4×3；并排图
+  数量 2–6（默认 2）+ 预设 2/3/4 张；上次选择在抽屉
+  存活期间记忆。插入模板与现有居中对齐表格/并排图
+  一致（:---: 分隔行），选区改 NSString.range 动态
+  计算：表格选中第一个表头「列1」、并排图选中首图
+  https:// 占位链接；插入延迟 0.12 秒等 Popover
+  退场，避免 dismiss 吞掉 becomeFirstResponder。
+  气泡拆 PopoverStepperRow/TableInsertPopover/
+  SideBySideImagePopover 独立小视图，accent 参数传入，
+  背景/前景色显式 Color 防类型推断歧义（防踩坑规范）。
+- 版本 1.3（build 4），本版只构建不发 Release。
+- 沙箱验证不了真机 Popover 展示与键盘拉起，未真机
+  测过，以真机为准。
