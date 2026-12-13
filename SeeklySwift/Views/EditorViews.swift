@@ -1672,6 +1672,35 @@ struct VoteCreateModalView: View {
                             .padding(.horizontal, 4)
 
                             ForEach(options.indices, id: \.self) { idx in
+                                optionRow(idx)
+                            }
+
+                            if options.count < 10 {
+                                addOptionButton
+                            }
+                        }
+                        .padding(10)
+                        .background { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill) }
+
+    }
+
+    private var rulesRow: some View {
+                        // 3. 双列规则开关卡
+                        HStack(spacing: 8) {
+                            ruleToggleCard(
+                                title: "允许多选",
+                                subtitle: multiple ? "可投多项" : "仅限单选",
+                                isOn: $multiple
+                            )
+                            ruleToggleCard(
+                                title: "公开投票人",
+                                subtitle: isPublic ? "可见名单" : "匿名投票",
+                                isOn: $isPublic
+                            )
+                        }
+
+    }
+    private func optionRow(_ idx: Int) -> some View {
                                 HStack(spacing: 8) {
                                     Text(verbatim: "\(idx + 1)")
                                         .font(.system(size: 11, weight: .bold))
@@ -1701,9 +1730,9 @@ struct VoteCreateModalView: View {
                                         .accessibilityLabel("删除选项 \(idx + 1)")
                                     }
                                 }
-                            }
+    }
 
-                            if options.count < 10 {
+    private var addOptionButton: some View {
                                 Button {
                                     withAnimation(.easeInOut(duration: 0.18)) {
                                         options.append("")
@@ -1726,28 +1755,6 @@ struct VoteCreateModalView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .padding(.top, 2)
-                            }
-                        }
-                        .padding(10)
-                        .background { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill) }
-
-    }
-
-    private var rulesRow: some View {
-                        // 3. 双列规则开关卡
-                        HStack(spacing: 8) {
-                            ruleToggleCard(
-                                title: "允许多选",
-                                subtitle: multiple ? "可投多项" : "仅限单选",
-                                isOn: $multiple
-                            )
-                            ruleToggleCard(
-                                title: "公开投票人",
-                                subtitle: isPublic ? "可见名单" : "匿名投票",
-                                isOn: $isPublic
-                            )
-                        }
-
     }
     private func ruleToggleCard(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 6) {
