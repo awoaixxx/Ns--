@@ -2312,9 +2312,9 @@ struct LayoutSizeSettingsView: View {
 
             Section {
                 VStack(spacing: 0) {
-                    sampleRow(title: "iOS 客户端布局大小实时预览示例", meta: "云峰 · 4m ago · 技术")
+                    sampleRow(title: "iOS 客户端布局大小实时预览示例", meta: "云峰 · 4分钟前 · 技术")
                     Divider()
-                    sampleRow(title: "【测评】美西三网优化线路晚高峰延迟与丢包测试", meta: "sryios · 1h ago · 测评")
+                    sampleRow(title: "【测评】美西三网优化线路晚高峰延迟与丢包测试", meta: "sryios · 1小时前 · 测评")
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             } header: {

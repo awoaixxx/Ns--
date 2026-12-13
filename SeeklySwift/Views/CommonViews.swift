@@ -621,13 +621,13 @@ struct PostRow: View {
             || post.countsKnown != false
     }
     var body: some View {
-        HStack(alignment: .top, spacing: 10 * settings.layout) {
+        HStack(alignment: .top, spacing: 12 * settings.layout) {
             if showAuthor {
                 AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
-                           size: 44 * settings.layout * (dense ? 0.86 : 1), name: post.author)
+                           size: 38 * settings.layout * (dense ? 0.88 : 1), name: post.author)
             }
-            VStack(alignment: .leading, spacing: 4 * settings.layout) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6 * settings.layout) {
+                HStack(alignment: .top, spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
                             .font(.system(size: 11)).foregroundColor(.secondary)
@@ -635,11 +635,15 @@ struct PostRow: View {
                             .background(Color.secondary.opacity(0.14)).cornerRadius(5)
                     }
                     Text(post.title)
-                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
+                        .font(settings.font(16 * settings.layoutFontScale, weight: .regular))
+                        .lineSpacing(2.5)
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
                         .lineLimit(titleLines)
                     if post.pinned {
-                        Image(systemName: "bookmark.fill").foregroundColor(.orange).font(.system(size: 14))
+                        Image(systemName: "bookmark.fill")
+                            .foregroundColor(.orange)
+                            .font(.system(size: 13.5))
+                            .padding(.top, 2)
                     }
                     // 阅读等级徽标（发帖人设置）：Lv.1–Lv.6 / 私密，公开不显示
                     if let r = post.requiredLevel, r > 0 {
@@ -647,24 +651,38 @@ struct PostRow: View {
                             .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                            .padding(.top, 1)
                     }
                 }
                 if hasMetaRow {
                     HStack(spacing: 4) {
                         if showAuthor, !post.author.isEmpty {
-                            Text(post.author).font(settings.font(13 * settings.layoutFontScale))
-                                .foregroundColor(.secondary).lineLimit(1)
-                                .padding(.vertical, 2)
+                            Text(post.author)
+                                .font(settings.font(12.5 * settings.layoutFontScale))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
                         }
                         if !metaRest.isEmpty {
-                            Text(metaRest).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary).lineLimit(1)
+                            Text(metaRest)
+                                .font(settings.font(12.5 * settings.layoutFontScale))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
                         }
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 6)
                         if post.countsKnown != false {
-                            Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                            Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
-                            Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                            Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+                            Image(systemName: "eye")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary.opacity(0.85))
+                            Text(formatCount(post.views))
+                                .font(settings.font(12.5 * settings.layoutFontScale))
+                                .foregroundColor(.secondary)
+                            Image(systemName: "bubble.right")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(.secondary.opacity(0.85))
+                                .padding(.leading, 4)
+                            Text(verbatim: String(post.comments))
+                                .font(settings.font(12.5 * settings.layoutFontScale))
+                                .foregroundColor(.secondary)
                         }
                     }
                 }
@@ -672,7 +690,7 @@ struct PostRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, (dense ? 8 : 10) * settings.layout)
+        .padding(.vertical, (dense ? 9 : 12) * settings.layout)
         .contentShape(Rectangle())
         .onTapGesture { onOpen?() }
         .onAppear {
@@ -704,7 +722,8 @@ struct PostRow: View {
         }
     }
     private var metaRest: String {
-        let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+        // 历史/收藏缓存里可能存着旧版英文时间，展示时再统一转中文。
+        let rest = [englishRelative(post.timeText), post.category].filter { !$0.isEmpty }.joined(separator: " · ")
         if rest.isEmpty { return "" }
         return (showAuthor && !post.author.isEmpty) ? "· \(rest)" : rest
     }

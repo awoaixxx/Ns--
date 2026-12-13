@@ -426,20 +426,49 @@ func formatCount(_ n: Int) -> String {
     return "\(n)"
 }
 
-/// English relative time like screenshot: 31min ago / 2h ago / 3d ago. Input may be Chinese text or date string.
+/// 统一中文相对时间：刚刚 / 31分钟前 / 2小时前 / 3天前（保留原函数名兼容所有调用处）。
 func englishRelative(_ raw: String) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if s.contains("ago") || s.isEmpty { return s }
-    if s.contains("刚刚") { return "just now" }
+    if s.isEmpty { return s }
+    let lower = s.lowercased()
+    if s.contains("刚刚") || lower == "just now" { return "刚刚" }
+
     func relative(_ d: Date) -> String {
         let diff = Int(Date().timeIntervalSince(d))
-        if diff < 60 { return "just now" }
-        if diff < 3600 { return "\(diff/60)min ago" }
-        if diff < 86400 { return "\(diff/3600)h ago" }
-        return "\(diff/86400)d ago"
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(diff / 60)分钟前" }
+        if diff < 86400 { return "\(diff / 3600)小时前" }
+        if diff < 86400 * 30 { return "\(diff / 86400)天前" }
+        if diff < 86400 * 365 { return "\(diff / (86400 * 30))个月前" }
+        return "\(diff / (86400 * 365))年前"
     }
-    // 中文绝对日期「2026年04月27日（可带时分秒）」必须先按日期解析，
-    // 不能落到下方「年/月」相对分支被拼成 20260427mo ago。
+
+    // 1) 英文相对时间直接转中文（如 15s ago / 2min ago / 3h ago / 2days ago）
+    if lower.contains("ago") {
+        let num = Int(String(lower.drop(while: { !$0.isNumber })
+                                  .prefix(while: { $0.isNumber }))) ?? 0
+        if lower.contains("sec") || lower.range(of: #"\d+\s*s\b"#, options: .regularExpression) != nil {
+            return num < 60 ? "刚刚" : "\(num / 60)分钟前"
+        }
+        if lower.contains("min") || lower.range(of: #"\d+\s*m\b"#, options: .regularExpression) != nil {
+            return "\(max(num, 1))分钟前"
+        }
+        if lower.contains("hour") || lower.range(of: #"\d+\s*h\b"#, options: .regularExpression) != nil {
+            return "\(max(num, 1))小时前"
+        }
+        if lower.contains("day") || lower.range(of: #"\d+\s*d\b"#, options: .regularExpression) != nil {
+            return "\(max(num, 1))天前"
+        }
+        if lower.contains("mo") || lower.contains("month") {
+            return "\(max(num, 1))个月前"
+        }
+        if lower.contains("year") || lower.range(of: #"\d+\s*y\b"#, options: .regularExpression) != nil {
+            return "\(max(num, 1))年前"
+        }
+        return s
+    }
+
+    // 2) 中文绝对日期「2026年04月27日（可带时分秒）」
     if s.contains("年"), s.contains("月"), s.contains("日") {
         for f in ["yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"] {
             let df = DateFormatter(); df.dateFormat = f
@@ -449,25 +478,32 @@ func englishRelative(_ raw: String) -> String {
         }
         return s
     }
-    // 中文相对时间：取第一个整数（「1小时30分钟前」按小时计），
-    // 不把全串数字拼接。
+
+    // 3) 中文相对时间
     let num = Int(String(s.drop(while: { !$0.isNumber })
                           .prefix(while: { $0.isNumber }))) ?? 0
-    if s.contains("秒") { return "\(max(num,1))s ago" }
-    if s.contains("分钟") { return "\(num)min ago" }
-    if s.contains("小时") { return "\(num)h ago" }
-    if s.contains("天") { return "\(num)d ago" }
-    if s.contains("月") { return "\(num)mo ago" }
-    if s.contains("年") { return "\(num)y ago" }
-    // ISO8601（通知/私信接口的 created_at）
+    if s.contains("秒") { return num < 60 ? "刚刚" : "\(num / 60)分钟前" }
+    if s.contains("分钟") { return "\(max(num, 1))分钟前" }
+    if s.contains("小时") { return "\(max(num, 1))小时前" }
+    if s.contains("天") { return "\(max(num, 1))天前" }
+    if s.contains("月") { return "\(max(num, 1))个月前" }
+    if s.contains("年") { return "\(max(num, 1))年前" }
+
+    // 4) ISO8601（通知/私信/热榜接口的 created_at）
     let iso = ISO8601DateFormatter()
     iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let isoDate = iso.date(from: s) ?? { iso.formatOptions = [.withInternetDateTime]; return iso.date(from: s) }()
+    let isoDate = iso.date(from: s) ?? {
+        iso.formatOptions = [.withInternetDateTime]
+        return iso.date(from: s)
+    }()
     if let d = isoDate { return relative(d) }
-    // yyyy-MM-dd HH:mm
+
+    // 5) 常规 yyyy-MM-dd HH:mm（取前 19 位，兼容尾随附加文本）
     let fmts = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm"]
     for f in fmts {
-        let df = DateFormatter(); df.dateFormat = f; df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        let df = DateFormatter()
+        df.dateFormat = f
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai")
         if let d = df.date(from: String(s.prefix(19))) { return relative(d) }
     }
     return s
