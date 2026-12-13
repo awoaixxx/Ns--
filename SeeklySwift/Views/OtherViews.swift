@@ -789,7 +789,19 @@ struct ChatView: View {
     @State private var showPhotoPicker = false
     @State private var showNodeImageAuth = false
     @State private var uploadingImage = false
-    @State private var openPeerProfile = false
+    /// 气泡链接与顶栏头像统一原生路由：帖子(+楼层)/用户主页。
+    private enum ChatNavTarget: Identifiable, Hashable {
+        case post(pid: Int, floor: Int?)
+        case user(uid: Int, name: String)
+        var id: String {
+            switch self {
+            case .post(let pid, let floor): return "p-\(pid)-\(floor ?? 0)"
+            case .user(let uid, let name): return "u-\(uid)-\(name)"
+            }
+        }
+    }
+    @State private var navTarget: ChatNavTarget?
+    @State private var webSheet: WebSheetURL?
     @State private var showBlockConfirm = false
     @State private var blocking = false
 
@@ -800,6 +812,29 @@ struct ChatView: View {
     private var canSend: Bool {
         !sending && !uploadingImage
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 气泡链接原生路由：站内帖子带 #楼层定位、用户进主页、
+    /// 其余站内页登录态内嵌网页，真外链按链接打开方式设置。
+    private func handleChatLink(_ url: URL) {
+        if RichLink.handle(
+            url,
+            onMention: { uid, name in
+                navTarget = .user(uid: uid, name: name)
+            },
+            onPost: { pid in
+                navTarget = .post(pid: pid, floor: nil)
+            },
+            onPostFloor: { pid, floor in
+                navTarget = .post(pid: pid, floor: floor)
+            },
+            onInternalWeb: { webURL in
+                webSheet = WebSheetURL(url: webURL)
+            }
+        ) != nil {
+            return
+        }
+        ExternalLinkOpener.open(url)
     }
 
     /// 第 idx 条消息前是否显示居中时间分隔胶囊（首条 / 相隔 ≥5 分钟 /
@@ -901,8 +936,30 @@ struct ChatView: View {
         .navigationBarHidden(true)
         .background(SwipeBackEnabler())
         .hidesBottomBar()
-        .navigationDestination(isPresented: $openPeerProfile) {
-            UserProfileView(uid: thread.uid, name: peerName)
+        .navigationDestination(item: $navTarget) { target in
+            switch target {
+            case .post(let pid, let floor):
+                PostDetailView(
+                    summary: PostSummary(
+                        id: pid, title: "", author: "", authorUID: nil,
+                        avatarURL: nil, level: nil, timeText: "", category: "",
+                        views: 0, comments: 0, countsKnown: false),
+                    initialFloor: floor)
+            case .user(let uid, let name):
+                UserProfileView(uid: uid, name: name)
+            }
+        }
+        .sheet(item: $webSheet) { item in
+            NavigationStack {
+                SiteWebView(url: item.url)
+                    .navigationTitle("网页")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("关闭") { webSheet = nil }
+                        }
+                    }
+            }
         }
         .alert("屏蔽 \(peerName)", isPresented: $showBlockConfirm) {
             Button("取消", role: .cancel) {}
@@ -938,7 +995,7 @@ struct ChatView: View {
 
             Spacer(minLength: 4)
 
-            Button { openPeerProfile = true } label: {
+            Button { navTarget = .user(uid: thread.uid, name: peerName) } label: {
                 HStack(spacing: 8) {
                     AvatarView(uid: thread.uid, pageURL: thread.avatarURL,
                                size: 28, name: peerName)
@@ -958,7 +1015,7 @@ struct ChatView: View {
 
             Menu {
                 Button {
-                    openPeerProfile = true
+                    navTarget = .user(uid: thread.uid, name: peerName)
                 } label: {
                     Label("查看对方主页", systemImage: "person.crop.circle")
                 }
@@ -1084,7 +1141,8 @@ struct ChatView: View {
                 myUID: session.currentUser?.uid ?? 0,
                 myName: session.currentUser?.displayName ?? "",
                 myAvatarURL: session.currentUser?.avatarURL,
-                onTapPeerAvatar: { openPeerProfile = true }
+                onTapPeerAvatar: { navTarget = .user(uid: thread.uid, name: peerName) },
+                onLink: { handleChatLink($0) }
             )
             .padding(.top, showTime ? 0 : (groupStart ? 14 : 4))
         }
@@ -1233,12 +1291,14 @@ private struct ChatMessageRow: View {
     let myName: String
     let myAvatarURL: String?
     let onTapPeerAvatar: () -> Void
+    let onLink: (URL) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             if message.mine {
                 Spacer(minLength: 44)
-                ChatBubbleContent(text: message.text, mine: true, isGroupStart: isGroupStart)
+                ChatBubbleContent(text: message.text, mine: true,
+                                  isGroupStart: isGroupStart, onLink: onLink)
                 if isGroupStart && myUID > 0 {
                     AvatarView(uid: myUID, pageURL: myAvatarURL, size: 34, name: myName)
                 } else {
@@ -1253,18 +1313,22 @@ private struct ChatMessageRow: View {
                 } else {
                     Color.clear.frame(width: 34, height: 1)
                 }
-                ChatBubbleContent(text: message.text, mine: false, isGroupStart: isGroupStart)
+                ChatBubbleContent(text: message.text, mine: false,
+                                  isGroupStart: isGroupStart, onLink: onLink)
                 Spacer(minLength: 44)
             }
         }
     }
 }
 
-/// 私信气泡渲染：拆分文本与 Markdown 图片，非对称圆角，长按复制
+/// 私信气泡渲染：拆分文本与 Markdown 图片，非对称圆角，长按复制。
+/// 文本里的 [文本](url) 与裸链接渲染为可点击富文本（系统通知
+/// 不再暴露原始 Markdown），点击走 onLink 原生路由。
 private struct ChatBubbleContent: View {
     let text: String
     let mine: Bool
     let isGroupStart: Bool
+    let onLink: (URL) -> Void
     @EnvironmentObject var settings: AppSettings
 
     private enum Segment: Identifiable {
@@ -1332,6 +1396,69 @@ private struct ChatBubbleContent: View {
         }
     }
 
+    /// 解析消息中的 Markdown 链接 [文本](url) 与裸链接，生成
+    /// 可点击富文本；对方气泡橙色、自己气泡白色带下划线保对比度。
+    /// 长按复制仍用原始文本 str，不受渲染影响。
+    private func chatAttributedText(_ raw: String, mine: Bool) -> AttributedString {
+        let linkTint: Color = mine ? Color.white : Color.orange
+        let pattern = #"\[([^\]]+)\]\((https?://[^)\s]+|/[^)\s]+)\)|(https?://[^\s<>()]+)"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else {
+            return AttributedString(raw)
+        }
+        let ns = raw as NSString
+        let matches = re.matches(in: raw,
+                                 range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return AttributedString(raw) }
+        var result = AttributedString()
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                let plain = ns.substring(
+                    with: NSRange(location: cursor,
+                                  length: m.range.location - cursor))
+                result.append(AttributedString(plain))
+            }
+            if m.range(at: 1).location != NSNotFound,
+               m.range(at: 2).location != NSNotFound {
+                let label = ns.substring(with: m.range(at: 1))
+                let urlStr = ns.substring(with: m.range(at: 2))
+                var seg = AttributedString(label)
+                if let url = RichLink.resolved(urlStr) {
+                    seg.link = url
+                }
+                seg.foregroundColor = linkTint
+                if mine { seg.underlineStyle = .single }
+                result.append(seg)
+            } else if m.range(at: 3).location != NSNotFound {
+                var urlStr = ns.substring(with: m.range(at: 3))
+                // 裸链接尾随的中英文标点不进链接，留作普通文本。
+                var trailing = ""
+                let punct = CharacterSet(
+                    charactersIn: ".,;:!?，。；：！？、）】」』")
+                while let last = urlStr.unicodeScalars.last,
+                      punct.contains(last) {
+                    trailing = String(last) + trailing
+                    urlStr.removeLast()
+                }
+                var seg = AttributedString(urlStr)
+                if let url = URL(string: urlStr) {
+                    seg.link = url
+                }
+                seg.foregroundColor = linkTint
+                if mine { seg.underlineStyle = .single }
+                result.append(seg)
+                if !trailing.isEmpty {
+                    result.append(AttributedString(trailing))
+                }
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            result.append(AttributedString(ns.substring(from: cursor)))
+        }
+        return result
+    }
+
     @ViewBuilder
     private func textBubble(_ str: String) -> some View {
         let accentGradient = LinearGradient(
@@ -1339,10 +1466,16 @@ private struct ChatBubbleContent: View {
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
-        Text(str)
-            .font(settings.font(15))
-            .lineSpacing(3)
-            .foregroundColor(mine ? Color.white : Color.primary)
+        RichTextUIView(
+            attr: chatAttributedText(str, mine: mine),
+            size: 15,
+            color: mine ? Color.white : Color.primary,
+            linkColor: mine ? Color.white : Color.orange,
+            linkUnderline: mine,
+            lineSpacing: 3,
+            shrinkToFit: true,
+            onLink: onLink
+        )
             .padding(.horizontal, 13)
             .padding(.vertical, 9)
             .background {

@@ -1291,6 +1291,7 @@ enum RichLink {
     static func handle(_ url: URL,
                        onMention: ((Int, String) -> Void)?,
                        onPost: ((Int) -> Void)?,
+                       onPostFloor: ((Int, Int?) -> Void)? = nil,
                        onInternalWeb: ((URL) -> Void)? = nil) -> OpenURLAction.Result? {
         if url.scheme == "seekly" {
             let seg = url.pathComponents.dropFirst().first
@@ -1357,12 +1358,20 @@ enum RichLink {
             }
             return .handled
         }
-        // /post-{id}(-{页})? 站内帖子进内部详情（NS Connect
-        // NodeSeekPostRouteResolver 的 ^/post-(\d+)(-(\d+))?/?$）。
+        // /post-{id}(-{页})?(#楼层)? 站内帖子与评论进内部详情
+        // （NS Connect NodeSeekPostRouteResolver 的
+        // ^/post-(\d+)(-(\d+))?/?$；系统通知评论链接带 #楼层，
+        // 有 onPostFloor 时解析 fragment 传入详情定位高亮）。
         if comps.count == 1, comps[0].hasPrefix("post-") {
             let parts = comps[0].dropFirst(5).split(separator: "-")
             if let first = parts.first, let pid = Int(first), pid > 0,
                parts.count <= 2 {
+                let floor = resolved.fragment.flatMap { Int($0) }
+                    .flatMap { $0 > 0 ? $0 : nil }
+                if let onPostFloor {
+                    onPostFloor(pid, floor)
+                    return .handled
+                }
                 guard let onPost else { return nil }
                 onPost(pid)
                 return .handled
@@ -1552,7 +1561,14 @@ struct RichTextUIView: UIViewRepresentable {
     var size: CGFloat
     var weight: UIFont.Weight = .regular
     var color: Color = .primary
+    /// 链接色（默认橙色与既有调用一致；私信自己气泡传白色保对比度）。
+    var linkColor: Color = .orange
+    /// 链接下划线（默认无，与既有调用一致；自己气泡白字链接开启）。
+    var linkUnderline: Bool = false
     var lineSpacing: CGFloat = 0
+    /// 按内容收缩宽度（私信短消息气泡不拉满整行）；默认撑满，
+    /// 正文/签名等旧调用零侵入。
+    var shrinkToFit: Bool = false
     var onLink: (URL) -> Void
     @EnvironmentObject var settings: AppSettings
 
@@ -1567,14 +1583,18 @@ struct RichTextUIView: UIViewRepresentable {
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
         tv.dataDetectorTypes = []
-        tv.linkTextAttributes = [.foregroundColor: UIColor.orange,
-                                 .underlineStyle: 0]
+        tv.linkTextAttributes = [.foregroundColor: UIColor(linkColor),
+                                 .underlineStyle: linkUnderline
+                                     ? NSUnderlineStyle.single.rawValue : 0]
         tv.delegate = context.coordinator
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return tv
     }
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.onLink = onLink
+        tv.linkTextAttributes = [.foregroundColor: UIColor(linkColor),
+                                 .underlineStyle: linkUnderline
+                                     ? NSUnderlineStyle.single.rawValue : 0]
         let ns = Self.nsAttributed(attr, size: size * settings.baseFontSize / 16.0,
                                    weight: weight, design: settings.fontName,
                                    color: UIColor(color), lineSpacing: lineSpacing)
@@ -1582,10 +1602,21 @@ struct RichTextUIView: UIViewRepresentable {
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView,
                       context: Context) -> CGSize? {
-        let w = proposal.width ?? UIScreen.main.bounds.width
-        guard w > 0, w.isFinite else { return nil }
-        let fit = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-        return CGSize(width: w, height: ceil(fit.height))
+        let maxW = proposal.width ?? UIScreen.main.bounds.width
+        guard maxW > 0, maxW.isFinite else { return nil }
+        let fit = tv.sizeThatFits(CGSize(width: maxW,
+                                         height: .greatestFiniteMagnitude))
+        if shrinkToFit {
+            // UITextView.sizeThatFits 短文本也可能回满宽，用
+            // attributedText 的 boundingRect 量真实行宽收缩。
+            let textW = tv.attributedText?.boundingRect(
+                with: CGSize(width: maxW, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil).width ?? fit.width
+            let finalW = min(ceil(textW), maxW)
+            return CGSize(width: max(finalW, 1), height: ceil(fit.height))
+        }
+        return CGSize(width: maxW, height: ceil(fit.height))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -1665,6 +1696,9 @@ struct RichTextUIView: UIViewRepresentable {
             ]
             if intent.contains(.strikethrough) {
                 attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if run.underlineStyle != nil {
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
             if let link = run.link { attrs[.link] = link }
             out.append(NSAttributedString(string: text, attributes: attrs))

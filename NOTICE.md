@@ -1124,3 +1124,34 @@ SOFTWARE.
 - 沙箱被 Cloudflare 挡，屏蔽接口真实响应、顶栏/
   输入栏键盘贴合与左滑返回真机效果验证不了，
   未真机测过，以真机为准。
+
+## 1.1.40 记录（2026-12-13）
+
+- 系统通知与私信气泡 Markdown 链接渲染（sry 文档）：
+  [评论](url)/[用户名](url)/[新的帖子](url) 不再暴露
+  原始文本，chatAttributedText 纯文本解析 [文本](url)
+  与裸链接为可点击富文本，复用 RichTextUIView
+  （UITextView + primaryActionFor 委托拦截，真机不掉
+  系统 Safari）；对方气泡橙色、自己气泡白色带下划线
+  保对比度，长按复制保留原始文本。ChatView 统一
+  navTarget 路由：RichLink.handle 新增 onPostFloor
+  回调解析 post-{id}#楼层 fragment，点击原生跳
+  PostDetailView(initialFloor:) 定位高亮，/space 与
+  /member 进 UserProfileView，其余站内页登录态
+  SiteWebView sheet，真外链按链接打开方式设置
+  （ExternalLinkOpener 内置 Safari/系统）。
+  RichTextUIView 新增 linkColor/linkUnderline/
+  shrinkToFit 带默认值参数，旧调用零侵入；短消息
+  气泡按内容收缩宽度不拉满整行。
+- 适配：文档的 InAppWebView 现版不存在，站内网页
+  sheet 用现有 SiteWebView（同 RichTextView）；
+  shrinkToFit 宽度用 attributedText boundingRect
+  量真实行宽（UITextView.sizeThatFits 短文本可能
+  回满宽）；nsAttributed 补 underlineStyle 透传，
+  linkTextAttributes 下划线由 linkUnderline 控制；
+  裸链接尾随中英文标点不进链接。私信发图/已读
+  标记/三段顶栏/悬浮底栏/气泡分组不变，workflow
+  release_version 手动发版机制不动，本版只构建
+  不发 Release。
+- 沙箱验证不了真机点击与气泡宽度效果，未真机
+  测过，以真机为准。
