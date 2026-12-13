@@ -972,23 +972,37 @@ struct FavoritesView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
-                if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts, id: \.listID) { post in
+                if let error, posts.isEmpty {
+                    HStack(spacing: 10) {
+                        Text(error).font(.footnote).foregroundColor(.secondary)
+                        Button("重试") { Task { await loadMore() } }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(16)
+                }
+                ForEach(Array(posts.enumerated()), id: \.element.listID) { index, post in
                     // 收藏接口无作者数据：本地缓存/历史命中或后台
                     // 回填后显示头像、用户名与时间；未回填前不显示
                     // 占位头像假数据，只留标题与等级徽标。
-                    PostRow(post: post,
-                            showAuthor: !post.author.isEmpty,
-                            onOpen: { target = .post(post); local.recordView(post) })
-                    Divider().padding(.leading, 16)
+                    VStack(spacing: 0) {
+                        PostRow(post: post,
+                                showAuthor: !post.author.isEmpty,
+                                onOpen: { target = .post(post); local.recordView(post) })
+                        Divider().padding(.leading, 16)
+                    }
+                    .onAppear {
+                        // 滑到倒数第 3 条时提前无感预加载下一页；
+                        // 分页出错时暂停自动触发，只留底部重试。
+                        if hasMore, !loading, error == nil,
+                           index >= max(0, posts.count - 3) {
+                            Task { await loadMore() }
+                        }
+                    }
                 }
                 if posts.isEmpty && !loading && error == nil {
                     Text("暂无收藏").foregroundColor(.secondary).padding(30)
                 }
-                if !posts.isEmpty && hasMore {
-                    Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
-                        .font(.footnote).padding(16).disabled(loading)
-                }
+                listFooter
             }
         }
         .navigationTitle("收藏").navigationBarTitleDisplayMode(.inline)
@@ -999,10 +1013,40 @@ struct FavoritesView: View {
         .onDisappear { backfillTask?.cancel() }
         .refreshable {
             backfillTask?.cancel()
-            page = 1; posts = []; hasMore = true; pageSize = 0
+            page = 1; posts = []; hasMore = true; pageSize = 0; error = nil
             await loadMore()
         }
         .scrollBounceBehavior(.always)
+    }
+    /// 列表底部：自动加载哨兵 / 加载中 / 分页错误重试 / 末页提示。
+    @ViewBuilder
+    private var listFooter: some View {
+        if !posts.isEmpty {
+            if loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载更多…").font(.footnote).foregroundColor(.secondary)
+                }
+                .padding(.vertical, 16)
+            } else if let error {
+                HStack(spacing: 10) {
+                    Text(error).font(.footnote).foregroundColor(.secondary)
+                    Button("重试") { Task { await loadMore() } }
+                        .font(.footnote.weight(.semibold))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+            } else if hasMore {
+                // 底部兜底哨兵：首屏不足一屏或快速甩滑到底时自动补拉
+                Color.clear
+                    .frame(height: 24)
+                    .onAppear { Task { await loadMore() } }
+            } else {
+                Text("没有更多了")
+                    .font(.footnote)
+                    .foregroundColor(Color.secondary.opacity(0.7))
+                    .padding(.vertical, 16)
+            }
+        }
     }
     private func loadMore() async {
         guard !loading, hasMore else { return }
@@ -1025,7 +1069,7 @@ struct FavoritesView: View {
             let appended = hydrated.filter { !seen.contains($0.listID) }
             posts += appended
             // 接口无总数：以见过的最大整页条数为页大小，返回不足
-            // 一整页（或为空）即末页，不再显示「加载更多」。
+            // 一整页（或为空）即末页，底部显示「没有更多了」。
             pageSize = max(pageSize, rawMore.count)
             hasMore = !rawMore.isEmpty && rawMore.count >= pageSize
             if !rawMore.isEmpty { page += 1 }
@@ -1608,20 +1652,34 @@ struct MyContentListView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
-                if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
-                ForEach(posts, id: \.listID) { post in
-                    PostRow(post: post,
-                            onOpen: { target = .post(post); local.recordView(post) })
-                    Divider().padding(.leading, 16)
+                if let error, posts.isEmpty {
+                    HStack(spacing: 10) {
+                        Text(error).font(.footnote).foregroundColor(.secondary)
+                        Button("重试") { Task { await loadMore() } }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(16)
+                }
+                ForEach(Array(posts.enumerated()), id: \.element.listID) { index, post in
+                    VStack(spacing: 0) {
+                        PostRow(post: post,
+                                onOpen: { target = .post(post); local.recordView(post) })
+                        Divider().padding(.leading, 16)
+                    }
+                    .onAppear {
+                        // 滑到倒数第 3 条时提前无感预加载下一页；
+                        // 分页出错时暂停自动触发，只留底部重试。
+                        if hasMore, !loading, error == nil,
+                           index >= max(0, posts.count - 3) {
+                            Task { await loadMore() }
+                        }
+                    }
                 }
                 if posts.isEmpty && !loading && error == nil {
                     Text(tab == "comments" ? "暂无评论" : "暂无主题帖")
                         .foregroundColor(.secondary).padding(30)
                 }
-                if !posts.isEmpty && hasMore {
-                    Button(loading ? "加载中…" : "加载更多") { Task { await loadMore() } }
-                        .font(.footnote).padding(16).disabled(loading)
-                }
+                listFooter
             }
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -1629,8 +1687,38 @@ struct MyContentListView: View {
         .glassBackButton()
         .postListDestination($target)
         .task { if posts.isEmpty { await loadMore() } }
-        .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; await loadMore() }
+        .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; error = nil; await loadMore() }
         .scrollBounceBehavior(.always)
+    }
+    /// 列表底部：自动加载哨兵 / 加载中 / 分页错误重试 / 末页提示。
+    @ViewBuilder
+    private var listFooter: some View {
+        if !posts.isEmpty {
+            if loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载更多…").font(.footnote).foregroundColor(.secondary)
+                }
+                .padding(.vertical, 16)
+            } else if let error {
+                HStack(spacing: 10) {
+                    Text(error).font(.footnote).foregroundColor(.secondary)
+                    Button("重试") { Task { await loadMore() } }
+                        .font(.footnote.weight(.semibold))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+            } else if hasMore {
+                // 底部兜底哨兵：首屏不足一屏或快速甩滑到底时自动补拉
+                Color.clear
+                    .frame(height: 24)
+                    .onAppear { Task { await loadMore() } }
+            } else {
+                Text("没有更多了")
+                    .font(.footnote)
+                    .foregroundColor(Color.secondary.opacity(0.7))
+                    .padding(.vertical, 16)
+            }
+        }
     }
     private func loadMore() async {
         guard !loading, hasMore else { return }
@@ -1640,7 +1728,7 @@ struct MyContentListView: View {
             let seen = Set(posts.map { $0.listID })
             posts += more.filter { !seen.contains($0.listID) }
             // 接口无总数：以见过的最大整页条数为页大小，返回不足
-            // 一整页（或为空）即末页，不再显示「加载更多」。
+            // 一整页（或为空）即末页，底部显示「没有更多了」。
             pageSize = max(pageSize, more.count)
             hasMore = !more.isEmpty && more.count >= pageSize
             if !more.isEmpty { page += 1 }

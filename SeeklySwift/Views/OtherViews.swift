@@ -1692,72 +1692,30 @@ struct UserProfileView: View {
     private var isSelf: Bool { session.currentUser?.uid == uid }
     var body: some View {
         ScrollView {
-            VStack(spacing: 10) {
-                header
-                if !isSelf && uid > 0 { actionButtons }
-                tabBar
+            // 瀑布流自动加载：行直接平铺进外层 LazyVStack（与首页
+            // 列表同一模式），嵌套懒栈会把内层当单个子项整段实现、
+            // onAppear 全触发连环翻页。原 VStack spacing 10 的
+            // 间距改由各区块 padding(.bottom, 10) 复原。
+            LazyVStack(spacing: 0) {
+                header.padding(.bottom, 10)
+                if !isSelf && uid > 0 { actionButtons.padding(.bottom, 10) }
+                tabBar.padding(.bottom, 10)
                 if loading { ProgressView().padding(24) }
                 if let error {
                     HStack(spacing: 10) {
                         Text(error).font(.footnote).foregroundColor(.secondary)
                         Button("重试") { Task { await load() } }
                             .font(.footnote.weight(.semibold))
-                    }.padding(.horizontal, 16)
+                    }.padding(.horizontal, 16).padding(.bottom, 10)
                 }
-                switch tab {
-                case 1:
-                    if tabLoading && posts.isEmpty {
-                        ProgressView().padding(24)
-                    } else if let tabError, posts.isEmpty {
-                        tabErrorRow(tabError)
-                    } else if posts.isEmpty && uid > 0 {
-                        Text("暂无主题帖").foregroundColor(.secondary).padding(30)
-                    }
-                    VStack(spacing: 0) {
-                        ForEach(posts, id: \.listID) { post in
-                            VStack(spacing: 0) {
-                                PostRow(post: withAuthor(post), dense: true,
-                                        onOpen: { selected = post })
-                                Divider().padding(.leading, 16)
-                            }
-                        }
-                    }
-                    tabFooter(hasMore: postsHasMore, isEmpty: posts.isEmpty)
-                case 2:
-                    if tabLoading && comments.isEmpty {
-                        ProgressView().padding(24)
-                    } else if let tabError, comments.isEmpty {
-                        tabErrorRow(tabError)
-                    } else if comments.isEmpty && uid > 0 {
-                        Text("暂无评论").foregroundColor(.secondary).padding(30)
-                    }
-                    VStack(spacing: 8) {
-                    ForEach(comments, id: \.listID) { row in
-                        Button { selected = row } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.title).font(settings.font(15, weight: .medium))
-                                    .foregroundColor(.primary).lineLimit(2)
-                                if !row.category.isEmpty {
-                                    Text(row.category).font(settings.font(14))
-                                        .foregroundColor(.secondary).lineLimit(2)
-                                }
-                                if !row.timeText.isEmpty {
-                                    Text(row.timeText).font(.footnote).foregroundColor(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12).padding(.vertical, 9)
-                            .background(Color.secondary.opacity(0.07))
-                            .cornerRadius(14)
-                            .padding(.horizontal, 12)
-                        }.buttonStyle(.plain)
-                    }
-                    }
-                    tabFooter(hasMore: commentsHasMore, isEmpty: comments.isEmpty)
-                default:
+                if tab == 1 {
+                    postsTabContent
+                } else if tab == 2 {
+                    commentsTabContent
+                } else {
                     overview
                 }
-                Color.clear.frame(height: 30)
+                Color.clear.frame(height: 40)
             }
             .padding(.top, 8)
         }
@@ -1791,6 +1749,73 @@ struct UserProfileView: View {
             }
         }
     }
+    /// 主题帖 Tab：倒数第 3 条预加载 + 底部哨兵兜底，无「加载更多」按钮。
+    @ViewBuilder
+    private var postsTabContent: some View {
+        if tabLoading && posts.isEmpty {
+            ProgressView().padding(24)
+        } else if let tabError, posts.isEmpty {
+            tabErrorRow(tabError)
+        } else if posts.isEmpty && uid > 0 {
+            Text("暂无主题帖").foregroundColor(.secondary).padding(30)
+        }
+        ForEach(Array(posts.enumerated()), id: \.element.listID) { index, post in
+            VStack(spacing: 0) {
+                PostRow(post: withAuthor(post), dense: true,
+                        onOpen: { selected = post })
+                Divider().padding(.leading, 16)
+            }
+            .onAppear {
+                if postsHasMore, !loadingMoreTab, tabError == nil,
+                   index >= max(0, posts.count - 3) {
+                    Task { await loadMoreTab() }
+                }
+            }
+        }
+        tabFooter(hasMore: postsHasMore, isEmpty: posts.isEmpty)
+    }
+
+    /// 评论 Tab：同主题帖的自动加载方式，行距 8 由行内 padding 复原。
+    @ViewBuilder
+    private var commentsTabContent: some View {
+        if tabLoading && comments.isEmpty {
+            ProgressView().padding(24)
+        } else if let tabError, comments.isEmpty {
+            tabErrorRow(tabError)
+        } else if comments.isEmpty && uid > 0 {
+            Text("暂无评论").foregroundColor(.secondary).padding(30)
+        }
+        ForEach(Array(comments.enumerated()), id: \.element.listID) { index, row in
+            Button { selected = row } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.title).font(settings.font(15, weight: .medium))
+                        .foregroundColor(.primary).lineLimit(2)
+                    if !row.category.isEmpty {
+                        Text(row.category).font(settings.font(14))
+                            .foregroundColor(.secondary).lineLimit(2)
+                    }
+                    if !row.timeText.isEmpty {
+                        Text(row.timeText).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(Color.secondary.opacity(0.07))
+                .cornerRadius(14)
+                .padding(.horizontal, 12)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 8)
+            .onAppear {
+                if commentsHasMore, !loadingMoreTab, tabError == nil,
+                   index >= max(0, comments.count - 3) {
+                    Task { await loadMoreTab() }
+                }
+            }
+        }
+        tabFooter(hasMore: commentsHasMore, isEmpty: comments.isEmpty)
+    }
+
     /// 顶栏：返回圆钮 / 用户名 / ···圆钮（菜单只放真实动作）。
     private var topBar: some View {
         HStack {
@@ -2016,21 +2041,38 @@ struct UserProfileView: View {
         }.padding(.horizontal, 16).padding(.vertical, 24)
     }
 
-    /// Tab 底部：加载更多 / 加载中 / 分页错误重试。
+    /// Tab 底部：瀑布流自动加载哨兵 / 加载中 / 分页错误重试 / 末页提示。
+    /// 分页出错时暂停自动触发（行 onAppear 查 tabError），只留重试，
+    /// 避免网络异常时死循环请求。
     @ViewBuilder
     private func tabFooter(hasMore: Bool, isEmpty: Bool) -> some View {
         if loadingMoreTab {
-            ProgressView().padding(16)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在加载更多…")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            .padding(.vertical, 16)
         } else if let tabError, !isEmpty {
             HStack(spacing: 10) {
                 Text(tabError).font(.footnote).foregroundColor(.secondary)
                 Button("重试") { Task { await loadMoreTab() } }
                     .font(.footnote.weight(.semibold))
-            }.padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
         } else if hasMore && !isEmpty {
-            Button("加载更多") { Task { await loadMoreTab() } }
-                .font(.footnote.weight(.semibold))
-                .padding(.vertical, 14)
+            // 底部兜底哨兵：首屏不足一屏或快速甩滑到底时自动补拉
+            Color.clear
+                .frame(height: 24)
+                .onAppear {
+                    Task { await loadMoreTab() }
+                }
+        } else if !isEmpty {
+            Text("没有更多了")
+                .font(.footnote)
+                .foregroundColor(Color.secondary.opacity(0.7))
+                .padding(.vertical, 16)
         }
     }
 
