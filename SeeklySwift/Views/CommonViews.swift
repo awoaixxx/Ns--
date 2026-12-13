@@ -2149,7 +2149,9 @@ private struct MarkdownTableBlockView: View {
         let plainText = Self.stripImageMarkdown(from: cell)
         VStack(alignment: isHeader ? .center : .leading, spacing: 6) {
             if !plainText.isEmpty {
-                Text(plainText)
+                // 表格单元格走富文本渲染：删除线/加粗/斜体/
+                // 行内代码/下划线/高亮/链接不再原样输出符号。
+                Text(RichTextStyle.attributed(plainText))
                     .font(settings.font(isHeader ? 13 : 13.5,
                                         weight: isHeader ? .semibold : .regular))
                     .foregroundColor(isHeader ? .primary : .secondary)

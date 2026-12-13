@@ -1088,22 +1088,14 @@ struct EditorSheet: View {
                             .padding(.horizontal, 16).padding(.vertical, 8)
                             .background(.ultraThinMaterial)
                         }
-                        // 仅键盘收起时展示表情面板，与键盘互斥
+                        // 仅键盘收起时展示表情面板，与键盘互斥；
+                        // 官方表情包 + 常用 Emoji 共享面板。
                         if showStickers && !keyboardVisible {
-                            ScrollView(.vertical, showsIndicators: false) {
-                                LazyVGrid(columns: Array(repeating: GridItem(.flexible()),
-                                                         count: 8), spacing: 8) {
-                                    ForEach(local.stickers, id: \.self) { s in
-                                        Button(s) { controller.insert(s, binding: $text) }
-                                            .font(.system(size: 26))
-                                    }
-                                }
-                                .padding(12)
+                            StickerPickerPanel { token in
+                                controller.insert(token, binding: $text)
                             }
-                            .frame(maxHeight: 180)
-                            .background(.ultraThinMaterial,
-                                        in: RoundedRectangle(cornerRadius: 20,
-                                                             style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 20,
+                                                        style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 20,
                                                       style: .continuous)
                                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
@@ -1255,19 +1247,10 @@ struct EditorSheet: View {
             }
 
             if showStickers && !keyboardVisible {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8),
-                              spacing: 8) {
-                        ForEach(local.stickers, id: \.self) { s in
-                            Button(s) { controller.insert(s, binding: $text) }
-                                .font(.system(size: 26))
-                        }
-                    }
-                    .padding(12)
+                StickerPickerPanel { token in
+                    controller.insert(token, binding: $text)
                 }
-                .frame(maxHeight: 170)
-                .background(.ultraThinMaterial,
-                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .stroke(Color.white.opacity(0.45), lineWidth: 0.8)
@@ -1314,6 +1297,10 @@ struct EditorSheet: View {
             .shadow(color: Color.black.opacity(0.1), radius: 16, y: 6)
             .padding(.horizontal, 14)
         }
+        // 点击拦截：工具栏空白缝隙/按钮边缘的点击不再穿透到
+        // 底层暗幕触发 requestDismiss（点 + / 表情误关闭修复）。
+        .contentShape(Rectangle())
+        .onTapGesture { /* 阻止点击穿透到背景关闭层 */ }
     }
 
 
@@ -2262,5 +2249,147 @@ struct VoteCreateModalView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// 官方表情包 + 常用 Emoji 共享面板：底部停靠回复栏、悬浮
+/// 回复页、发帖页共用。官方贴纸由 OfficialStickerStore 动态
+/// 拉取缓存，点选插入 ![name](url)；常用 Emoji 插入字符本身。
+/// 与键盘互斥由各调用方控制（showStickers && !keyboardVisible）。
+struct StickerPickerPanel: View {
+    var onSelect: (String) -> Void
+    @EnvironmentObject var local: LocalStore
+    @EnvironmentObject var settings: AppSettings
+    @StateObject private var store = OfficialStickerStore.shared
+    @State private var tab = 0 // 0: 官方表情, 1: 常用 Emoji
+    @State private var selectedGroup = ""
+
+    private let stickerCols =
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
+    private let emojiCols =
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: 8)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if tab == 0, store.groups.count > 1 { groupBar }
+            Divider()
+            content
+        }
+        .background(.ultraThinMaterial)
+        .task { await store.ensureLoaded() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            pill("官方表情", active: tab == 0) { tab = 0 }
+            pill("常用 Emoji", active: tab == 1) { tab = 1 }
+            Spacer()
+            if tab == 0 {
+                Button {
+                    Task { await store.ensureLoaded(force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.loading)
+                .accessibilityLabel("刷新官方表情")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    private var activeGroup: String {
+        selectedGroup.isEmpty ? (store.groups.first ?? "") : selectedGroup
+    }
+
+    private var groupBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(store.groups, id: \.self) { g in
+                    pill(g, active: activeGroup == g) { selectedGroup = g }
+                }
+            }
+            .padding(.horizontal, 12).padding(.bottom, 6)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            if tab == 0 {
+                officialContent
+            } else {
+                emojiContent
+            }
+        }
+        .frame(height: 210)
+    }
+
+    @ViewBuilder
+    private var officialContent: some View {
+        if store.loading && store.items.isEmpty {
+            ProgressView("正在加载官方表情…")
+                .font(.footnote)
+                .padding(32)
+        } else if store.items.isEmpty {
+            VStack(spacing: 8) {
+                Text(store.error ?? "暂无官方表情")
+                    .font(.footnote).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("重新加载") {
+                    Task { await store.ensureLoaded(force: true) }
+                }
+                .font(.footnote.weight(.semibold))
+            }
+            .padding(28)
+        } else {
+            let list = activeGroup.isEmpty
+                ? store.items : store.items(in: activeGroup)
+            LazyVGrid(columns: stickerCols, spacing: 10) {
+                ForEach(list) { item in
+                    Button {
+                        onSelect("![\(item.name)](\(item.url))")
+                    } label: {
+                        RemoteImageView(url: item.url, maxHeight: 54,
+                                        sticker: true,
+                                        allowLongImageFold: false)
+                            // 关图片自身点按预览，点选归外层 Button
+                            .allowsHitTesting(false)
+                            .frame(width: 54, height: 54)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private var emojiContent: some View {
+        LazyVGrid(columns: emojiCols, spacing: 8) {
+            ForEach(local.stickers, id: \.self) { s in
+                Button(s) { onSelect(s) }
+                    .font(.system(size: 26))
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+    }
+
+    private func pill(_ title: String, active: Bool,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(settings.font(12, weight: active ? .semibold : .regular))
+                .foregroundColor(active ? Color.white : Color.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(active ? settings.accent
+                                   : Color.secondary.opacity(0.12),
+                            in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

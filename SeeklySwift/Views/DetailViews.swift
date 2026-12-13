@@ -488,9 +488,10 @@ struct PostDetailView: View {
     @StateObject private var vm: DetailViewModel
     @State private var showEditPost = false
     @State private var showLotterySheet = false
-    /// 评论「重新编辑」/「回复某楼」弹窗提升到详情根视图：
-    /// 原先挂在 LazyVStack 内的 CommentRow 上，键盘弹出改安全区
-    /// 触发行重建，编辑器第一响应者被打断，键盘闪退、界面闪烁。
+    /// 评论「重新编辑」弹窗提升到详情根视图：原先挂在
+    /// LazyVStack 内的 CommentRow 上，键盘弹出改安全区触发行
+    /// 重建，编辑器第一响应者被打断，键盘闪退、界面闪烁。
+    /// 「回复某楼」改底部停靠回复栏，状态同样在根视图持有。
     @State private var editingComment: CommentItem?
     @State private var replyingComment: CommentItem?
     @State private var highlightedFloor: Int? = nil
@@ -513,6 +514,8 @@ struct PostDetailView: View {
     @State private var translated: String?
     @State private var translating = false
     @State private var showStickers = false
+    /// 底部停靠回复栏原地预览开关（回复某楼不再弹大窗口）。
+    @State private var showInlinePreview = false
     /// @提及/签名链接导航目标：照 Seekly 视频正常推入对方主页
     /// （右滑推入、左滑返回），不用 fullScreenCover。
     /// 之前点不动的根因是站内链接没被 openURL 拦截（1.1.1 已修），
@@ -690,11 +693,18 @@ struct PostDetailView: View {
             }
         }
         .sheet(isPresented: $showReply) {
+            // 展开大编辑器带入停靠栏草稿；回复某楼时隐藏前缀
+            // 与回复对象一并带入，楼中楼关系不丢，发送后清除。
             EditorSheet(mode: .reply(
                 postID: summary.id, initial: replyText,
                 expandFormats: true,
-                replyTarget: replyTargetDescription)) {
+                replyTarget: replyingComment.map {
+                    "回复 #\($0.floor) @\($0.author)"
+                } ?? replyTargetDescription,
+                hiddenPrefix: hiddenReplyPrefix)) {
                 replyText = ""
+                replyingComment = nil
+                showInlinePreview = false
                 // 多页帖回复后只刷新最新页，不重置回第 1 页。
                 Task {
                     await vm.refreshLatest(
@@ -731,25 +741,6 @@ struct PostDetailView: View {
         }
         .sheet(item: $editingComment) { c in
             EditorSheet(mode: .edit(commentID: c.id, initial: c.rawText)) {
-                Task {
-                    await vm.refreshLatest(
-                        pageMode: settings.commentMode != "scroll")
-                }
-            }
-            .presentationDetents([.large])
-            .presentationBackground(.clear)
-        }
-        .sheet(item: $replyingComment) { c in
-            // 回复某楼的 @作者 [#楼层](链接) 前缀走 hiddenPrefix
-            // 隐藏传递（1.1）：输入框空白，预览/发送时拼接，
-            // 楼中楼关系不丢。
-            EditorSheet(mode: .reply(
-                postID: summary.id,
-                initial: "",
-                expandFormats: false,
-                replyTarget: "回复 #\(c.floor) @\(c.author)",
-                hiddenPrefix: "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\((max(c.floor, 1) - 1) / 10 + 1)#\(c.floor)) "
-            )) {
                 Task {
                     await vm.refreshLatest(
                         pageMode: settings.commentMode != "scroll")
@@ -1030,7 +1021,14 @@ struct PostDetailView: View {
                        },
                        onToast: { toast = $0 },
                        onEdit: { editingComment = $0 },
-                       onReplyComment: { replyingComment = $0 },
+                       onReplyComment: { c in
+                           // 回复某楼改底部停靠回复栏：显示回复
+                           // 对象行并聚焦输入框，不再弹大窗口。
+                           replyingComment = c
+                           showStickers = false
+                           showInlinePreview = false
+                           replyFocused = true
+                       },
                        followedUIDs: vm.followedUIDs,
                        blockedNames: Set(vm.blockedUIDByName.keys),
                        busyUIDs: vm.relationBusyUIDs,
@@ -1169,74 +1167,289 @@ struct PostDetailView: View {
         catch { toast = error.localizedDescription }
     }
 
+    /// 回复某楼时的隐藏前缀：停靠栏输入框不显示，
+    /// 仅在原地预览和发送时自动拼接，楼中楼关系不丢。
+    private var hiddenReplyPrefix: String {
+        guard let c = replyingComment else { return "" }
+        let page = (max(c.floor, 1) - 1) / 10 + 1
+        return "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\(page)#\(c.floor)) "
+    }
+
+    private var effectiveQuickReply: String {
+        hiddenReplyPrefix.isEmpty ? replyText
+            : hiddenReplyPrefix + replyText
+    }
+
+    private var replyBarExpanded: Bool {
+        replyFocused || replyingComment != nil || showStickers
+            || showInlinePreview || !replyText.isEmpty
+    }
+
+    /// 底部停靠回复栏：回复某楼不再弹大窗口，回复对象行 +
+    /// 输入/原地预览 + 精简工具栏 + 发送，紧贴键盘上方，
+    /// 上方帖子与评论保持可见可滚动。
     private var replyBar: some View {
         VStack(spacing: 0) {
-            if showStickers {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 8) {
-                    ForEach(local.stickers, id: \.self) { s in
-                        Button(s) { replyText += s }.font(.system(size: 26))
-                    }
-                }.padding(10)
-            }
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    TextField(settings.t("写下你的回复"), text: $replyText, axis: .vertical)
-                        .lineLimit(1...4).focused($replyFocused)
-                        .font(settings.font(15))
-                    Button { showStickers.toggle() } label: {
-                        Image(systemName: "face.smiling").foregroundColor(.secondary)
-                    }
-                    // 图片按钮只上传图片（直传 NodeImage 插入回复框），
-                    // 与展开大编辑器分开，不混在一起。
-                    Button {
-                        if NodeImageKey.isAuthorized { showPhotoPicker = true }
-                        else { showNodeImageAuth = true }
-                    } label: {
-                        if uploadingImage {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "photo").foregroundColor(.secondary)
-                        }
-                    }
-                    .accessibilityLabel("上传图片")
-                    .disabled(uploadingImage)
-                    // 独立展开图标（四角框）：打开大编辑界面用更多格式，
-                    // 带入回复框已输入内容。
-                    Button { replyFocused = false; showReply = true } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(.secondary)
-                    }
-                    .accessibilityLabel("展开编辑")
-                    if replyFocused {
-                        Button { replyFocused = false } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.secondary)
-                        }
-                        .accessibilityLabel("收起键盘")
-                    }
+            Divider()
+            VStack(spacing: 8) {
+                if let c = replyingComment {
+                    replyTargetRow(c)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.secondary.opacity(0.1)).cornerRadius(22)
-                if !replyText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Button(sending ? "…" : settings.t("发送")) { Task { await sendQuick() } }
-                        .font(settings.font(15, weight: .semibold)).foregroundColor(settings.accent)
-                        .disabled(sending)
+                if showInlinePreview {
+                    inlinePreview
+                } else {
+                    replyInputRow
+                }
+                if replyBarExpanded {
+                    replyToolbarRow
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+
+            // 官方表情包面板（与键盘互斥）
+            if showStickers && !replyFocused {
+                StickerPickerPanel { token in
+                    replyText += token
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .background(.ultraThinMaterial)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86),
+                   value: showStickers)
     }
+
+    private func replyTargetRow(_ c: CommentItem) -> some View {
+        HStack(spacing: 8) {
+            Text("回复 #\(c.floor) @\(c.author)")
+                .font(settings.font(13, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            Spacer()
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    replyingComment = nil
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundColor(Color.secondary.opacity(0.65))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消回复该楼层")
+        }
+        .padding(.top, 2)
+    }
+
+    private var inlinePreview: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                BlocksView(blocks: MarkdownRender.blocks(effectiveQuickReply))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+        }
+        .frame(minHeight: 44, maxHeight: 140)
+        .background(Color.secondary.opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: 12,
+                                         style: .continuous))
+    }
+
+    private var replyInputRow: some View {
+        HStack(spacing: 8) {
+            TextField(
+                replyingComment == nil ? settings.t("写下你的回复") : "",
+                text: $replyText,
+                axis: .vertical
+            )
+            .lineLimit(1...5)
+            .focused($replyFocused)
+            .font(settings.font(15))
+            .onChange(of: replyFocused) { _, focused in
+                if focused {
+                    showStickers = false
+                    showInlinePreview = false
+                }
+            }
+
+            // 未展开态紧凑快捷图标：表情 / 传图 / 展开大编辑器
+            if !replyBarExpanded {
+                Button {
+                    replyFocused = false
+                    withAnimation(.spring(response: 0.28,
+                                          dampingFraction: 0.86)) {
+                        showStickers.toggle()
+                    }
+                } label: {
+                    Image(systemName: "face.smiling")
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开表情")
+                photoButton
+                expandButton
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(Color.secondary.opacity(0.10),
+                    in: RoundedRectangle(
+                        cornerRadius: replyBarExpanded ? 12 : 20,
+                        style: .continuous))
+    }
+
+    /// 图片按钮只上传图片（直传 NodeImage 插入回复框）。
+    private var photoButton: some View {
+        Button {
+            if NodeImageKey.isAuthorized { showPhotoPicker = true }
+            else { showNodeImageAuth = true }
+        } label: {
+            if uploadingImage {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 18))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("上传图片")
+        .disabled(uploadingImage)
+    }
+
+    /// 独立展开图标：打开大编辑界面用更多格式，
+    /// 带入停靠栏草稿与回复对象（隐藏前缀）。
+    private var expandButton: some View {
+        Button {
+            replyFocused = false
+            showStickers = false
+            showInlinePreview = false
+            showReply = true
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("展开编辑")
+    }
+
+    private var replyToolbarRow: some View {
+        HStack(spacing: 16) {
+            photoButton
+
+            Button {
+                replyText += "[链接文字](https://)"
+            } label: {
+                Image(systemName: "link")
+                    .font(.system(size: 18))
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel("插入链接")
+
+            Button {
+                let next = !showStickers
+                if next {
+                    replyFocused = false
+                    showInlinePreview = false
+                }
+                withAnimation(.spring(response: 0.28,
+                                      dampingFraction: 0.86)) {
+                    showStickers = next
+                }
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 18))
+                    .foregroundColor(showStickers ? settings.accent
+                                                  : Color.secondary)
+            }
+            .accessibilityLabel(showStickers ? "关闭表情" : "打开表情")
+
+            Button {
+                replyText += "**加粗文字**"
+            } label: {
+                Text("B")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel("插入粗体")
+
+            Button {
+                let next = !showInlinePreview
+                if next {
+                    replyFocused = false
+                    showStickers = false
+                }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    showInlinePreview = next
+                }
+            } label: {
+                Image(systemName: showInlinePreview ? "eye.fill" : "eye")
+                    .font(.system(size: 18))
+                    .foregroundColor(showInlinePreview ? settings.accent
+                                                       : Color.secondary)
+            }
+            .accessibilityLabel(showInlinePreview ? "关闭预览" : "预览")
+
+            expandButton
+
+            Spacer()
+
+            Button {
+                replyFocused = false
+                showStickers = false
+                showInlinePreview = false
+            } label: {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 17))
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel("收起键盘")
+
+            sendButton
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 2)
+    }
+
+    private var sendButton: some View {
+        let canSend = !sending && !uploadingImage
+            && !replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+        return Button {
+            Task { await sendQuick() }
+        } label: {
+            Text(sending ? "…" : settings.t("发送"))
+                .font(settings.font(14, weight: .semibold))
+                .foregroundColor(canSend ? Color.white : Color.secondary)
+                .padding(.horizontal, 16)
+                .frame(height: 32)
+                .background(
+                    canSend ? settings.accent
+                            : Color.secondary.opacity(0.16),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+    }
+
     private func sendQuick() async {
+        let payload = effectiveQuickReply
+        guard !replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty else { return }
         sending = true; defer { sending = false }
         do {
-            try await ActionRepository().reply(postID: summary.id, content: replyText)
-            replyText = ""; replyFocused = false
-            await vm.refreshLatest(pageMode: settings.commentMode != "scroll")
+            try await ActionRepository().reply(postID: summary.id,
+                                               content: payload)
+            replyText = ""
+            replyingComment = nil
+            replyFocused = false
+            showStickers = false
+            showInlinePreview = false
+            await vm.refreshLatest(
+                pageMode: settings.commentMode != "scroll")
         } catch {
-            toast = "发送失败：\(error.localizedDescription)\n内容已保留，可点展开图标用完整编辑器重试"
+            toast = "发送失败：\(error.localizedDescription)\n内容已保留，可重试"
         }
     }
 }
@@ -1253,8 +1466,9 @@ struct CommentRow: View {
     /// toast 上抛给详情页非模态 banner，避免与 ReactionBar
     /// 确认 alert 冲突丢提示（本行不再自带 toast alert）。
     var onToast: ((String) -> Void)? = nil
-    /// 重新编辑/回复某楼上抛详情根视图弹 sheet（脱离 LazyVStack，
-    /// 防键盘弹出时行重建打断第一响应者）。
+    /// 重新编辑上抛详情根视图弹 sheet（脱离 LazyVStack，防键盘
+    /// 弹出时行重建打断第一响应者）；回复某楼上抛根视图激活
+    /// 底部停靠回复栏。
     var onEdit: ((CommentItem) -> Void)? = nil
     var onReplyComment: ((CommentItem) -> Void)? = nil
     /// 关注/屏蔽状态与回调（详情根视图统一持有，子楼透传；
