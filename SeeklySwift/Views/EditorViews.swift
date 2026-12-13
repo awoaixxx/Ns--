@@ -1717,7 +1717,7 @@ struct VoteCreateModalView: View {
                                     if options.count > 2 {
                                         Button {
                                             withAnimation(.easeInOut(duration: 0.18)) {
-                                                options.remove(at: idx)
+                                                _ = options.remove(at: idx)
                                             }
                                         } label: {
                                             Image(systemName: "minus")
