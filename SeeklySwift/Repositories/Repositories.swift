@@ -4,6 +4,7 @@
 // 这里用 URLSession + 同步 Cookie 发同样的请求；Cloudflare 拦截时仍可能失败并如实报错。
 import Foundation
 import CryptoKit
+import SwiftUI
 import PhotosUI
 
 /// 站点写接口的两种校验（对照参考项目验证过的做法）：

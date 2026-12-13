@@ -718,10 +718,7 @@ struct BlocksView: View {
                                         declaredHeight: b.imageHeight)
                     }
                 case .table:
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(b.text).font(.system(size: 13, design: .monospaced)).padding(10)
-                    }
-                    .background(Color.secondary.opacity(0.08)).cornerRadius(8)
+                    MarkdownTableBlockView(raw: b.text)
                 case .listItem:
                     richView(richText(b), size: 16).padding(.leading, 6)
                 case .divider:
@@ -1844,6 +1841,20 @@ enum MarkdownRender {
             else if let m = t.range(of: #"^\d+\.\s"#, options: .regularExpression) {
                 out.append(ContentBlock(kind: .listItem, text: t.replacingCharacters(in: m, with: String(t[m].dropLast(1)) + " ")))
             }
+            else if t.hasPrefix("|") {
+                // 表格行聚合必须在 imageURL 判断之前：并排图表格行
+                // 含 ![image](url)，先判图片会丢第 2/3 张图并
+                // 拆散表格（1.2 表格并排图修复）。连续表格行
+                // 合并成一个完整 .table 块。
+                var tableLines: [String] = [t]
+                while i < lines.count {
+                    let next = lines[i].trimmingCharacters(in: .whitespaces)
+                    guard next.hasPrefix("|") else { break }
+                    tableLines.append(next)
+                    i += 1
+                }
+                out.append(ContentBlock(kind: .table, text: tableLines.joined(separator: "\n")))
+            }
             else if let img = imageURL(in: t) {
                 let textOnly = t.replacingOccurrences(of: "!\\[[^\\]]*\\]\\([^)]*\\)",
                                                       with: "", options: .regularExpression)
@@ -1854,7 +1865,6 @@ enum MarkdownRender {
                                         sticker: low.contains("/sticker/")
                                             || low.contains("/emoji/")))
             }
-            else if t.hasPrefix("|") { out.append(ContentBlock(kind: .table, text: t.replacingOccurrences(of: "|", with: " | "))) }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }
         }
         return out
@@ -1866,6 +1876,142 @@ enum MarkdownRender {
         let url = String(t[mid.upperBound..<close.lowerBound])
             .trimmingCharacters(in: .whitespaces)
         return url.isEmpty ? nil : url
+    }
+}
+
+/// 原生 Markdown 表格与并排图渲染器（1.2）：
+/// - 2~3 列（尤其含并排图）：等宽铺满屏幕宽度，无需横向
+///   滚动即可并排对比；
+/// - 超过 3 列：自动切换横向滚动，避免列宽过窄挤乱文字；
+/// - 单元格内包含 ![...](url) 时直接渲染 RemoteImageView
+///   （支持长图方形折叠与点击全屏缩放）。
+private struct MarkdownTableBlockView: View {
+    let raw: String
+    @EnvironmentObject var settings: AppSettings
+
+    private struct TableData {
+        var rows: [[String]]
+        var colCount: Int
+        var hasImages: Bool
+    }
+
+    private var parsed: TableData {
+        let lines = raw.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var rows: [[String]] = []
+        for line in lines {
+            // 跳过 Markdown 对齐分隔行，如 | --- | :---: | --- |
+            if Self.isSeparatorRow(line) { continue }
+            var trimmed = line
+            if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+            if trimmed.hasSuffix("|") { trimmed.removeLast() }
+            let cells = trimmed.components(separatedBy: "|")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if !cells.isEmpty { rows.append(cells) }
+        }
+        let colCount = rows.map(\.count).max() ?? 0
+        let normalized = rows.map { row -> [String] in
+            if row.count >= colCount { return row }
+            return row + Array(repeating: "", count: colCount - row.count)
+        }
+        let hasImages = normalized.contains { row in
+            row.contains { !Self.extractImageURLs(from: $0).isEmpty }
+        }
+        return TableData(rows: normalized, colCount: colCount, hasImages: hasImages)
+    }
+
+    var body: some View {
+        let data = parsed
+        if data.rows.isEmpty || data.colCount == 0 {
+            Text(raw)
+                .font(.system(size: 13, design: .monospaced))
+                .padding(10)
+                .background(Color.secondary.opacity(0.08))
+                .cornerRadius(8)
+        } else if data.colCount <= 3 {
+            tableContent(data, fixedColumnWidth: nil)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                tableContent(data, fixedColumnWidth: data.hasImages ? 140 : 112)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tableContent(_ data: TableData, fixedColumnWidth: CGFloat?) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(data.rows.enumerated()), id: \.offset) { rIdx, row in
+                let isHeader = rIdx == 0 && data.rows.count > 1
+                    && row.allSatisfy { Self.extractImageURLs(from: $0).isEmpty }
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                        cellView(cell, isHeader: isHeader, hasImages: data.hasImages)
+                            .frame(width: fixedColumnWidth)
+                            .frame(maxWidth: fixedColumnWidth ?? .infinity,
+                                   alignment: isHeader ? .center : .leading)
+                        if cIdx < row.count - 1 { Divider() }
+                    }
+                }
+                .background(isHeader ? Color.secondary.opacity(0.1) : Color.clear)
+                if rIdx < data.rows.count - 1 { Divider() }
+            }
+        }
+        .background(Color.secondary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.secondary.opacity(0.18), lineWidth: 0.7)
+        )
+    }
+
+    @ViewBuilder
+    private func cellView(_ cell: String, isHeader: Bool, hasImages: Bool) -> some View {
+        let imgURLs = Self.extractImageURLs(from: cell)
+        let plainText = Self.stripImageMarkdown(from: cell)
+        VStack(alignment: isHeader ? .center : .leading, spacing: 6) {
+            if !plainText.isEmpty {
+                Text(plainText)
+                    .font(settings.font(isHeader ? 13 : 13.5,
+                                        weight: isHeader ? .semibold : .regular))
+                    .foregroundColor(isHeader ? .primary : .secondary)
+                    .multilineTextAlignment(isHeader ? .center : .leading)
+                    .frame(maxWidth: .infinity,
+                           alignment: isHeader ? .center : .leading)
+            }
+            ForEach(Array(imgURLs.enumerated()), id: \.offset) { _, url in
+                RemoteImageView(url: url, maxHeight: 220, allowLongImageFold: true)
+            }
+        }
+        .padding(.horizontal, hasImages ? 6 : 10)
+        .padding(.vertical, 8)
+    }
+
+    private static func isSeparatorRow(_ line: String) -> Bool {
+        let stripped = line.replacingOccurrences(of: "|", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        return stripped.isEmpty && line.contains("-")
+    }
+
+    private static func extractImageURLs(from text: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)\s]+)\)"#) else {
+            return []
+        }
+        let ns = text as NSString
+        return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard m.range(at: 1).location != NSNotFound else { return nil }
+            let u = ns.substring(with: m.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return u.isEmpty ? nil : u
+        }
+    }
+
+    private static func stripImageMarkdown(from text: String) -> String {
+        text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
+                                  with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

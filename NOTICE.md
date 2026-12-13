@@ -1217,3 +1217,21 @@ SOFTWARE.
 - 版本 1.2（build 3），本版只构建不发 Release。
 - 沙箱验证不了真机多选上传与长图样式，未真机测
   过，以真机为准。
+- 表格并排图渲染修复（sry 文档，同版并入）：详情
+  HTML 表格单元格保留 img 编码回 ![图片](url)，
+  collectImageURLs 表格正则去重防文末重复追加；
+  MarkdownRender 表格行聚合移到 imageURL 判断之前
+  合并连续表格行；BlocksView .table 改
+  MarkdownTableBlockView 原生网格（2-3 列等宽并排
+  图含长图折叠/点击全屏，超 3 列横向滚动，普通
+  文字表格同升级）。预览与详情都修。适配：文档
+  frame(width:maxWidth:) 同调用不合法，拆两层 frame。
+- 系统菜单中文化（sry 文档）：project.yml 补
+  developmentLanguage zh-Hans 与
+  CFBundleDevelopmentRegion/CFBundleLocalizations
+  （zh-Hans、en），长按选字菜单/相册/日期选择器
+  等系统控件恢复中文。
+- 构建修复：首轮 Actions 失败三处——Repositories
+  只 import PhotosUI 找不到 PhotosPickerItem（补
+  import SwiftUI）；编辑器/详情 body 内多选闭包致
+  类型推断超时（抽 handlePickedPhotos 独立方法）。

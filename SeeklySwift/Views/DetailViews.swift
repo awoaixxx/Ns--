@@ -558,6 +558,38 @@ struct PostDetailView: View {
         self.initialFloor = initialFloor
         _vm = StateObject(wrappedValue: DetailViewModel(postID: summary.id))
     }
+
+    /// 快捷回复多选传图（最多 9 张，1.2）：按选择顺序逐张
+    /// 上传，toast 显示「正在上传图片 i/N」，单张失败不丢
+    /// 已成功图片。独立方法避免 body 类型推断超时。
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        guard !uploadingImage else { photoItems = []; return }
+        uploadingImage = true
+        Task {
+            defer {
+                uploadingImage = false
+                photoItems = []
+            }
+            let result = await MultiImageUploader.upload(items: items) { current, total, _ in
+                if total > 1 {
+                    Task { @MainActor in toast = "正在上传图片 \(current)/\(total)…" }
+                }
+            }
+            if !result.urls.isEmpty {
+                if !replyText.isEmpty && !replyText.hasSuffix("\n") { replyText += "\n" }
+                replyText += result.urls.map { "![图片](\($0))" }.joined(separator: "\n") + "\n"
+                replyFocused = true
+            }
+            if result.failedCount > 0 {
+                toast = result.urls.isEmpty
+                    ? "图片上传失败：\(result.lastError ?? "")"
+                    : "已上传 \(result.urls.count) 张，\(result.failedCount) 张失败"
+            } else if result.urls.count > 1 {
+                toast = "已插入 \(result.urls.count) 张图片"
+            }
+        }
+    }
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -680,32 +712,7 @@ struct PostDetailView: View {
             matching: .images
         )
         .onChange(of: photoItems) { _, items in
-            guard !items.isEmpty else { return }
-            guard !uploadingImage else { photoItems = []; return }
-            uploadingImage = true
-            Task {
-                defer {
-                    uploadingImage = false
-                    photoItems = []
-                }
-                let result = await MultiImageUploader.upload(items: items) { current, total, _ in
-                    if total > 1 {
-                        Task { @MainActor in toast = "正在上传图片 \(current)/\(total)…" }
-                    }
-                }
-                if !result.urls.isEmpty {
-                    if !replyText.isEmpty && !replyText.hasSuffix("\n") { replyText += "\n" }
-                    replyText += result.urls.map { "![图片](\($0))" }.joined(separator: "\n") + "\n"
-                    replyFocused = true
-                }
-                if result.failedCount > 0 {
-                    toast = result.urls.isEmpty
-                        ? "图片上传失败：\(result.lastError ?? "")"
-                        : "已上传 \(result.urls.count) 张，\(result.failedCount) 张失败"
-                } else if result.urls.count > 1 {
-                    toast = "已插入 \(result.urls.count) 张图片"
-                }
-            }
+            handlePickedPhotos(items)
         }
         .sheet(isPresented: $showEditPost) {
             if let d = vm.detail {

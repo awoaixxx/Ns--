@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "17.0"
+  developmentLanguage: zh-Hans
 packages:
   SwiftSoup:
     url: https://github.com/scinfu/SwiftSoup
@@ -19,6 +20,10 @@ targets:
       path: SeeklySwift/Info.plist
       properties:
         CFBundleDisplayName: Ns--
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
         CFBundleShortVersionString: "1.2"
         CFBundleVersion: "3"
         UILaunchStoryboardName: ""

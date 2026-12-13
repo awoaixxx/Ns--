@@ -574,6 +574,41 @@ struct EditorSheet: View {
     private func requestDismiss() {
         if hasUnsavedChanges { showDiscardConfirm = true } else { dismiss() }
     }
+
+    /// 多选传图（最多 9 张，1.2）：按选择顺序逐张上传，
+    /// 进度文案「上传中 i/N」，单张失败不丢已成功图片。
+    /// 独立方法而非 body 内闭包，避免 body 类型推断超时。
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        guard !uploading else { photoItems = []; return }
+        // 同步置 uploading 防重复提交/重复选图。
+        uploading = true
+        uploadProgress = 0
+        uploadStatusText = "上传中 1/\(items.count)"
+        Task {
+            defer {
+                uploading = false
+                uploadStatusText = ""
+                photoItems = []
+            }
+            let result = await MultiImageUploader.upload(items: items) { current, total, overall in
+                Task { @MainActor in
+                    uploadProgress = overall
+                    uploadStatusText = "上传中 \(current)/\(total)"
+                }
+            }
+            if !result.urls.isEmpty {
+                let markdown = result.urls.map { "![图片](\($0))" }.joined(separator: "\n")
+                controller.insert("\n\(markdown)\n", binding: $text)
+            }
+            if result.failedCount > 0 {
+                let detail = result.lastError.map { "：\($0)" } ?? ""
+                self.error = result.urls.isEmpty
+                    ? "图片上传失败\(detail)"
+                    : "已插入 \(result.urls.count) 张，\(result.failedCount) 张上传失败\(detail)"
+            }
+        }
+    }
     private func dismissKeyboard() {
         UIApplication.shared.sendAction(
             #selector(UIResponder.resignFirstResponder),
@@ -815,35 +850,7 @@ struct EditorSheet: View {
                 matching: .images
             )
             .onChange(of: photoItems) { _, items in
-                guard !items.isEmpty else { return }
-                guard !uploading else { photoItems = []; return }
-                // 同步置 uploading 防重复提交/重复选图。
-                uploading = true
-                uploadProgress = 0
-                uploadStatusText = "上传中 1/\(items.count)"
-                Task {
-                    defer {
-                        uploading = false
-                        uploadStatusText = ""
-                        photoItems = []
-                    }
-                    let result = await MultiImageUploader.upload(items: items) { current, total, overall in
-                        Task { @MainActor in
-                            uploadProgress = overall
-                            uploadStatusText = "上传中 \(current)/\(total)"
-                        }
-                    }
-                    if !result.urls.isEmpty {
-                        let markdown = result.urls.map { "![图片](\($0))" }.joined(separator: "\n")
-                        controller.insert("\n\(markdown)\n", binding: $text)
-                    }
-                    if result.failedCount > 0 {
-                        let detail = result.lastError.map { "：\($0)" } ?? ""
-                        self.error = result.urls.isEmpty
-                            ? "图片上传失败\(detail)"
-                            : "已插入 \(result.urls.count) 张，\(result.failedCount) 张上传失败\(detail)"
-                    }
-                }
+                handlePickedPhotos(items)
             }
             .alert("提示", isPresented: .constant(error != nil)) {
                 Button("好") { error = nil }

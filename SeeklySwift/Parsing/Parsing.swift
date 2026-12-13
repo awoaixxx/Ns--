@@ -576,10 +576,23 @@ enum HTMLParse {
                         for img in sel(li, "img") { addImage(img) }
                     }
                 case "table":
-                    let rows = sel(child, "tr").map { tr in
-                        tr.children().map { text($0) }.joined(separator: " | ")
+                    // 单元格保留文字与图片：img 编码回 ![图片](url)
+                    // 放回对应单元格，保住 2/3 列并排结构与表头
+                    // （1.2 表格并排图修复）。
+                    let rows: [String] = sel(child, "tr").map { tr in
+                        let cells: [String] = tr.children().map { cell in
+                            let imgs = sel(cell, "img").compactMap { imgSrc($0) }
+                                .filter { !$0.contains("/avatar/") }
+                            let plain = text(cell).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if imgs.isEmpty { return plain }
+                            let imgMD = imgs.map { "![图片](\($0))" }.joined(separator: " ")
+                            return plain.isEmpty ? imgMD : "\(plain) \(imgMD)"
+                        }
+                        return "| " + cells.joined(separator: " | ") + " |"
                     }
-                    add(.table, rows.joined(separator: "\n"))
+                    if !rows.isEmpty {
+                        add(.table, rows.joined(separator: "\n"))
+                    }
                 case "hr":
                     add(.divider, "")
                 case "a":
@@ -618,11 +631,16 @@ enum HTMLParse {
                 // 折叠/Callout 正文里编码的 Markdown 图片行已在块内
                 // 渲染，兜底不能再追加到正文底部重复/外泄。
                 switch b.kind {
-                case .details, .callout:
-                    for line in b.text.components(separatedBy: "\n") {
-                        let t = line.trimmingCharacters(in: .whitespaces)
-                        if t.hasPrefix("!["), let mid = t.range(of: "]("), t.hasSuffix(")") {
-                            urls.insert(String(t[mid.upperBound..<t.index(before: t.endIndex)]))
+                case .details, .callout, .table:
+                    // 表格单元格里的 ![图片](url) 已在网格内渲染，
+                    // 兜底不能再竖着追加到文末重复一遍（1.2）。
+                    let ns = b.text as NSString
+                    if let re = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)\s]+)\)"#) {
+                        let matches = re.matches(in: b.text, range: NSRange(location: 0, length: ns.length))
+                        for m in matches where m.range(at: 1).location != NSNotFound {
+                            let u = ns.substring(with: m.range(at: 1))
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !u.isEmpty { urls.insert(u) }
                         }
                     }
                 default:
