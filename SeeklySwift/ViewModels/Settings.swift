@@ -145,7 +145,7 @@ final class AppSettings: ObservableObject {
     /// 底栏独立玻璃样式（空字符串时回退到 chromeGlassStyleRaw）
     @AppStorage("set.chrome.bottomStyle") var bottomChromeGlassStyleRaw = ""
     /// 页面背景底色 Hex（空字符串 = 跟随系统 systemBackground）
-    @AppStorage("set.pageBgHex") var pageBackgroundHex = 
+    @AppStorage("set.pageBgHex") var pageBackgroundHex = ""
     /// 顶栏/底栏着色 Hex（空字符串 = 自动冷灰，浅色 #E3E3E8 / 深色 #29292E）
     @AppStorage("set.chrome.tintHex") var chromeTintHex = ""
     /// 顶栏/底栏着色不透明度（0.0 ~ 0.95，默认 0.58）
