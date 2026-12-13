@@ -343,29 +343,6 @@ func parseNSDate(_ raw: String) -> Date? {
     return nil
 }
 
-/// 今日免费投喂鸡腿本地计数（北京时间自然日）：每天前 3 次
-/// 免费投喂可能不产生扣费流水，本地记录与流水统计取最大值。
-enum DailyFreeFeedTracker {
-    private static let keyPrefix = "ns_daily_free_feed_"
-
-    private static var todayKey: String {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        df.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        return keyPrefix + df.string(from: Date())
-    }
-
-    static var todayCount: Int {
-        min(3, UserDefaults.standard.integer(forKey: todayKey))
-    }
-
-    static func recordFeed(removed: Bool) {
-        let cur = UserDefaults.standard.integer(forKey: todayKey)
-        let next = removed ? max(0, cur - 1) : min(3, cur + 1)
-        UserDefaults.standard.set(next, forKey: todayKey)
-    }
-}
-
 /// 星辰记录（/api/stardust/list，cursor 分页）。
 struct StardustRecord: Identifiable, Hashable {
     var id: Int

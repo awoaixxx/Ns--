@@ -404,6 +404,24 @@ final class HTTPClient {
         return obj
     }
 
+    /// 原始字节请求：调用方自备 body Data（投票接口签名与
+    /// 发送必须同一份字节，requestJSON 的字典序列化无法
+    /// 保证调用方拿到的就是发出的那份）。返回 (data, status)，
+    /// 错误语义由调用方按接口处理；Cookie/UA/Origin 与
+    /// requestJSON 一致，extra 可覆盖 Referer 等头。
+    func request(_ path: String, method: String, body: Data?,
+                 extra: [String: String] = [:]) async throws -> (Data, Int) {
+        guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
+            throw NSErr.msg("非法地址")
+        }
+        let req = await makeRequest(url, method: method, body: body,
+                                    json: body != nil, extra: extra)
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        await syncResponseCookies(resp)
+        return (data, status)
+    }
+
     @MainActor private func syncResponseCookies(_ resp: URLResponse) {
         guard let http = resp as? HTTPURLResponse, let url = http.url,
               let fields = http.allHeaderFields as? [String: String] else { return }

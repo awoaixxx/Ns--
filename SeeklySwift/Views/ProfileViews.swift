@@ -2185,18 +2185,20 @@ struct HomeFloatingButtonsSettingsView: View {
 }
 
 /// 点「我的」等级徽标进入的「今日进度」页：等级进度 + 今日
-/// 发帖/评论可得鸡腿 + 今日免费投喂。数据来自真实鸡腿流水
-/// 与本地投喂计数；拿不到显示加载/失败重试，不编造数值。
+/// 发帖/评论可得鸡腿 + 今日免费投喂。100% 当前账号服务端
+/// 数据（getInfo + 鸡腿流水聚合，1.1.36 移除本地计数），
+/// 切号自动重拉；拿不到显示加载/失败重试，不编造数值。
 /// 不加 hidesBottomBar：按文档保留底部 Tab 栏可见。
 struct LevelProgressView: View {
     let user: NSUser
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
 
     @State private var coin: Int?
     @State private var level: Int?
     @State private var postEarned: Int = 0
     @State private var commentEarned: Int = 0
-    @State private var freeFeedUsed: Int = DailyFreeFeedTracker.todayCount
+    @State private var freeFeedUsed: Int = 0
     @State private var loading = false
     @State private var dailyLoaded = false
     @State private var dailyError: String?
@@ -2296,7 +2298,7 @@ struct LevelProgressView: View {
         }
         .background(Color(.systemBackground))
         .navigationBarTitleDisplayMode(.inline)
-        .task { await reload() }
+        .task(id: "\(user.uid)#\(session.currentID)") { await reload() }
         .refreshable { await reload() }
     }
 
@@ -2354,20 +2356,18 @@ struct LevelProgressView: View {
                 level = lv
             }
         }
-        // 北京时间当日鸡腿流水统计
+        // 北京时间当日鸡腿流水统计（纯服务端，无本地计数）
         do {
             let daily = try await ActionRepository().todayProgress()
             postEarned = daily.postEarned
             commentEarned = daily.commentEarned
-            freeFeedUsed = max(daily.freeFeedFromCredit,
-                               DailyFreeFeedTracker.todayCount)
+            freeFeedUsed = daily.freeFeedUsed
             dailyLoaded = true
             dailyError = nil
         } catch {
             if !dailyLoaded {
                 dailyError = error.localizedDescription
             }
-            freeFeedUsed = max(freeFeedUsed, DailyFreeFeedTracker.todayCount)
         }
     }
 }

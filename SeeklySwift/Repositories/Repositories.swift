@@ -680,12 +680,13 @@ struct ActionRepository {
         return (records, jsonInt(d, ["total"]) ?? records.count)
     }
 
-    /// 今日鸡腿进度（北京时间自然日）：发帖/评论奖励与免费投喂
-    /// 次数，数据源为真实鸡腿流水 /api/account/credit/page-N。
+    /// 今日鸡腿进度（北京时间自然日，纯服务端）：发帖/评论
+    /// 奖励与免费投喂次数全部聚合真实鸡腿流水
+    /// /api/account/credit/page-N，无任何本地计数。
     struct DailyCreditProgress {
         var postEarned: Int = 0
         var commentEarned: Int = 0
-        var freeFeedFromCredit: Int = 0
+        var freeFeedUsed: Int = 0
     }
 
     func todayProgress() async throws -> DailyCreditProgress {
@@ -717,18 +718,90 @@ struct ActionRepository {
                         result.postEarned += r.diff
                     }
                 }
-                // 免费投喂记录（diff == 0 或理由含免费投喂/加鸡腿）
-                if (reason.contains("免费") && (reason.contains("投喂") || reason.contains("鸡腿")))
-                    || (r.diff == 0 && (reason.contains("投喂") || reason.contains("加鸡腿"))) {
-                    result.freeFeedFromCredit += 1
+                // 免费投喂（1.1.36 纯服务端）：我投出的记录
+                // diff <= 0（免费额度内 0、超额为负；别人投
+                // 给我 diff > 0 不误计），排除内版/私有/签到/
+                // 抽奖/发帖/评论等非投喂理由，命中投喂类
+                // 关键词计 1 次，最终 min(3, …)。
+                let isFeeOrOther = reason.contains("内版") || reason.contains("内板")
+                    || reason.contains("私有") || reason.contains("私密")
+                    || reason.contains("签到") || reason.contains("抽奖")
+                    || reason.contains("发帖") || reason.contains("评论")
+                let isFeedReason = reason.contains("投喂") || reason.contains("加鸡腿")
+                    || reason.contains("鸡腿") || reason.contains("打赏")
+                    || reason.contains("赞赏") || reason.contains("赠送")
+                    || reason.contains("award") || reason.contains("chicken")
+                if r.diff <= 0 && isFeedReason && !isFeeOrOther {
+                    result.freeFeedUsed += 1
                 }
             }
             if reachedYesterday || records.count < 20 { break }
         }
         result.postEarned = min(4, result.postEarned)
         result.commentEarned = min(20, result.commentEarned)
-        result.freeFeedFromCredit = min(3, result.freeFeedFromCredit)
+        result.freeFeedUsed = min(3, result.freeFeedUsed)
         return result
+    }
+
+
+    /// 创建投票：POST /api/vote/info（需 x-dynamic-sign 签名：
+    /// SHA-1(method + "\n\n" + 完整URL + "\n\n" + UA + "\n\n" +
+    /// 原始JSONBody)，源自官网 vote JS），返回投票 ID。
+    /// 插入帖子正文格式：nsapp://vote?id=\(voteID)。
+    /// 同一份 sortedKeys JSON 同时用于签名与发送，保证字节
+    /// 完全一致，否则服务端校验签名失败返回 403。
+    func createVote(title: String, items: [String],
+                    multiple: Bool, isPublic: Bool) async throws -> Int {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedItems = items
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !trimmedTitle.isEmpty else { throw NSErr.msg("请输入投票标题") }
+        guard cleanedItems.count >= 2 else { throw NSErr.msg("至少需要填写 2 个选项") }
+
+        let path = "/api/vote/info"
+        let payload: [String: Any] = [
+            "title": trimmedTitle,
+            "multiple": multiple,
+            "isPublic": isPublic,
+            "items": cleanedItems
+        ]
+        let bodyData = try JSONSerialization.data(
+            withJSONObject: payload, options: [.sortedKeys])
+        let bodyStr = String(decoding: bodyData, as: UTF8.self)
+        let sign = DynamicSign.sign(method: "POST",
+                                    url: NSConfig.base + path, body: bodyStr)
+        let extra: [String: String] = [
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Referer": "\(NSConfig.base)/new-discussion",
+            "Origin": NSConfig.base,
+            "X-Requested-With": "XMLHttpRequest",
+            "x-dynamic-sign": sign
+        ]
+        let (data, status) = try await HTTPClient.shared.request(
+            path, method: "POST", body: bodyData, extra: extra)
+        let text = String(decoding: data, as: UTF8.self)
+        if HTTPClient.isCloudflare(text, status: status) {
+            throw NSErr.cloudflare
+        }
+        if status == 401 { throw NSErr.notLoggedIn }
+        guard let obj = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else {
+            throw NSErr.http(status, text)
+        }
+        try checkSuccess(obj)
+        if status >= 400 {
+            throw NSErr.http(status, jsonStr(obj, ["message", "msg", "error"]) ?? text)
+        }
+        if let vote = obj["vote"] as? [String: Any],
+           let id = jsonInt(vote, ["id"]) {
+            return id
+        }
+        if let id = jsonInt(obj, ["id", "voteId", "vote_id"]) {
+            return id
+        }
+        throw NSErr.msg("投票已提交但未返回投票编号")
     }
 
     /// 星辰记录：GET /api/stardust/list?member_id=&count=20&before_id=cursor

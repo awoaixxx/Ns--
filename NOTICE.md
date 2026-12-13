@@ -950,3 +950,48 @@ SOFTWARE.
   为 PostRepository.user(uid:)；coin/level 未知时
   显示加载中不兜底假 Lv0/0。
 - 沙箱验证不了真机效果，以真机为准。
+
+## 1.1.36 记录（2026-12-13）
+
+- 按 sry 文档（基线 ddbe86d v1.1.28，当前版 1.1.35，
+  1.1.29–1.1.35 改动不回滚）两项：
+- 今日进度纯服务端数据：彻底移除本地
+  DailyFreeFeedTracker（Models 计数枚举、DetailViews
+  主楼/评论加鸡腿成功回调、LevelProgressView 本地
+  取最大值全部删除，无任何 UserDefaults 计数）；
+  等级/余额走 getInfo（PostRepository.user），今日
+  发帖（上限 4）/评论（上限 20）/免费投喂（共 3）
+  全部从鸡腿流水 /api/account/credit/page-N 按北京
+  时间今日 00:00 聚合（最多 5 页，遇昨日记录停）。
+  免费投喂识别改文档规则：我投出 diff <= 0（免费
+  额度内 0、超额为负，别人投给我 diff > 0 不误计），
+  排除内版/内板/私有/私密/签到/抽奖/发帖/评论理由，
+  命中投喂/加鸡腿/鸡腿/打赏/赞赏/赠送/award/chicken
+  计 1 次，min(3, …)。LevelProgressView 绑定
+  session.currentID，切号自动重拉；失败显示原因 +
+  重试，不假 0。适配：时间解析不了的流水记录仍不
+  计入今日（沿用 1.1.35 防旧流水误算，文档代码为
+  照常计数）；coin/level 未知仍显示加载中不兜底假
+  Lv0/0；文档 ProfileRepository 在现版为
+  PostRepository.user(uid:)。
+- 发帖页原生「发起投票」：编辑/预览同行右侧「发起
+  投票/已附投票」胶囊按钮（发帖与编辑帖子模式均
+  显示），VoteCreateSheet 配置标题、2–10 个选项、
+  允许多选、公开投票人；创建直连官方
+  POST /api/vote/info {title, multiple, isPublic,
+  items}，x-dynamic-sign = SHA-1(POST + "\n\n" +
+  完整URL + "\n\n" + UA + "\n\n" + 原始JSONBody)
+  （复用既有 DynamicSign，源自官网 vote JS 与
+  NS Connect 签名算法）；同一份 sortedKeys JSON
+  Data 同时用于签名与发送保证字节一致，为此
+  HTTPClient 新增原始字节 request 方法（现版只有
+  requestJSON 字典序列化，无法保证签名字节即发送
+  字节），额外带 X-Requested-With 与其他接口一致。
+  成功取 vote.id（兜底 id/voteId/vote_id）后在正文
+  光标处插入 nsapp://vote?id=<id> 独立成行；失败
+  弹窗内显示真实错误、不插入无效链接；标题为空/
+  选项少于 2 项本地拦截。详情页暂无投票卡片原生
+  渲染（文档未涉及），nsapp:// 链接在详情的呈现
+  以真机为准。
+- 沙箱被 Cloudflare 挡，投票接口签名/响应与流水
+  真实 reason 措辞验证不了，未真机测过，以真机为准。

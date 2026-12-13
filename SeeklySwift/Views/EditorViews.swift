@@ -507,6 +507,8 @@ struct EditorSheet: View {
     @State private var uploadProgress: Double = 0
     @State private var confirmFee: String?
     @State private var showDiscardConfirm = false
+    @State private var showVoteCreator = false
+    private var hasVoteInContent: Bool { text.contains("nsapp://vote?id=") }
     @StateObject private var controller = EditorController()
     /// 打开时的初始内容：放弃确认只在真正改过时才弹，
     /// 编辑已有评论/帖子未改动直接取消不打扰。
@@ -627,6 +629,31 @@ struct EditorSheet: View {
                             showStickers = false
                         }
                         Spacer()
+                        // 发起投票：创建官方投票对象后把
+                        // nsapp://vote?id= 插入正文（1.1.36）
+                        Button {
+                            dismissKeyboard()
+                            showFormatDrawer = false
+                            showStickers = false
+                            showVoteCreator = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chart.bar.xaxis")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(hasVoteInContent ? "已附投票" : "发起投票")
+                                    .font(settings.font(12, weight: .semibold))
+                            }
+                            .foregroundColor(hasVoteInContent ? settings.accent : .primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                (hasVoteInContent ? settings.accent.opacity(0.14)
+                                                  : Color.primary.opacity(0.07)),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 4)
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
                     Divider()
@@ -752,6 +779,12 @@ struct EditorSheet: View {
             .navigationBarHidden(true)
             .sheet(isPresented: $showNodeImageAuth) {
                 NodeImageAuthSheet { showPhotoPicker = true }
+            }
+            .sheet(isPresented: $showVoteCreator) {
+                VoteCreateSheet { voteID in
+                    controller.insert("\nnsapp://vote?id=\(voteID)\n",
+                                      binding: $text)
+                }
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .onChange(of: photoItem) { _, item in
@@ -1412,4 +1445,113 @@ private enum NodeImageAuthScripts {
       return '';
     })();
     """
+}
+
+/// 发起投票弹窗：配置标题/选项/多选/公开，创建成功后回调
+/// 投票 ID，由编辑器插入 nsapp://vote?id= 到正文光标处。
+/// 创建失败在弹窗内显示真实错误，不插入无效链接。
+struct VoteCreateSheet: View {
+    var onInsert: (_ voteID: Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var settings: AppSettings
+
+    @State private var title = ""
+    @State private var options: [String] = ["", ""]
+    @State private var multiple = false
+    @State private var isPublic = true
+    @State private var submitting = false
+    @State private var error: String?
+
+    private var validOptions: [String] {
+        options
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var canSubmit: Bool {
+        !submitting
+            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && validOptions.count >= 2
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("投票主题") {
+                    TextField("例如：大家目前主力用哪家 VPS？", text: $title)
+                }
+
+                Section {
+                    ForEach(options.indices, id: \.self) { idx in
+                        HStack(spacing: 8) {
+                            TextField("选项 \(idx + 1)", text: $options[idx])
+                            if options.count > 2 {
+                                Button(role: .destructive) {
+                                    options.remove(at: idx)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .foregroundColor(.red.opacity(0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    if options.count < 10 {
+                        Button {
+                            options.append("")
+                        } label: {
+                            Label("添加选项", systemImage: "plus.circle")
+                        }
+                    }
+                } header: {
+                    Text("投票选项（至少 2 项，最多 10 项）")
+                }
+
+                Section {
+                    Toggle("允许多选", isOn: $multiple)
+                    Toggle("公开投票人（可查看谁投了哪项）", isOn: $isPublic)
+                } footer: {
+                    Text("投票创建后不可修改。点击「创建并插入」后，将自动在正文光标处插入投票链接（nsapp://vote?id=...）。")
+                }
+
+                if let error {
+                    Section {
+                        Text(error).font(.footnote).foregroundColor(.red)
+                    }
+                }
+            }
+            .navigationTitle("发起投票")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(submitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(submitting ? "创建中…" : "创建并插入") {
+                        Task { await submit() }
+                    }
+                    .disabled(!canSubmit)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func submit() async {
+        submitting = true
+        error = nil
+        defer { submitting = false }
+        do {
+            let voteID = try await ActionRepository().createVote(
+                title: title,
+                items: validOptions,
+                multiple: multiple,
+                isPublic: isPublic
+            )
+            onInsert(voteID)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
