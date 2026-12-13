@@ -123,7 +123,12 @@ enum HTMLParse {
     static func inlineText(_ el: Element?) -> String {
         guard let el else { return "" }
         func walk(_ node: Node) -> String {
-            if let t = node as? TextNode { return t.getWholeText() }
+            if let t = node as? TextNode {
+                // HTML 源码折行不是语义换行，折为空格；真正换行只由 <br> 产生，
+                // 避免服务端输出 <br>\n 时被拼成双空行 \n\n。
+                return t.getWholeText()
+                    .replacingOccurrences(of: #"[\r\n]+"#, with: " ", options: .regularExpression)
+            }
             guard let e = node as? Element else { return "" }
             let tag = e.tagName().lowercased()
             if tag == "br" { return "\n" }
@@ -148,7 +153,9 @@ enum HTMLParse {
             return inner
         }
         let raw = el.getChildNodes().map(walk).joined()
-        return raw.replacingOccurrences(of: "[ \t]+", with: " ", options: .regularExpression)
+        return raw
+            .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[ \t]*\n[ \t]*"#, with: "\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private static func sel(_ el: Element, _ css: String) -> [Element] {

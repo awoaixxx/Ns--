@@ -1296,3 +1296,26 @@ SOFTWARE.
 - 版本 1.4（build 5），本版只构建不发 Release。
 - 沙箱验证不了真机手势与玻璃效果，未真机测过，
   以真机为准。
+
+## 1.5 记录（2026-12-13）
+
+- 帖子与评论单回车换行渲染修复（sry 文档）：
+  服务端 markdown-it breaks:true 输出 <br>，
+  网页正常但 App 多行黏一行。根因一：
+  RichTextStyle.attributed 用默认 .full 解析
+  Markdown，单换行被合并为空格、段落元数据被
+  UITextView 忽略；改为
+  .inlineOnlyPreservingWhitespace 保留全部 \n
+  与行内样式（加粗/斜体/删除线/行内代码/链接），
+  块级结构已由 Parsing 预拆 ContentBlock 不受
+  影响。根因二：inlineText 的 TextNode
+  getWholeText 保留 <br> 后的 HTML 源码折行，
+  拼成双空行；改为源码折行折为空格、仅 <br>
+  产生真换行，并清理换行两侧空格。共用链路
+  正文/评论/楼中楼/引用/折叠/Callout/签名/
+  介绍/私信一并受益；rawCodeText 代码块原样
+  拼接不受影响。构造样本自查：<br>\n 得单
+  换行无空行、双 <br> 得空行分段、源码折行
+  折空格、换行两侧空格清除。
+- 版本 1.5（build 6），本版只构建不发 Release。
+- 沙箱验证不了真机渲染，未真机测过，以真机为准。

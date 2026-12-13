@@ -1475,7 +1475,11 @@ enum RichTextStyle {
     /// Markdown 渲染 + @标橙挂主页链接 + 已有站内链接改写为 seekly://
     /// + 裸 URL 自动成链。邮箱/行内代码/外链里的 @ 不误伤。
     static func attributed(_ text: String, mentions: [Mention] = []) -> AttributedString {
-        var attr = (try? AttributedString(markdown: text)) ?? AttributedString(text)
+        let opts = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        var attr = (try? AttributedString(markdown: text, options: opts))
+            ?? AttributedString(text)
         // 1) 已有链接：站内用户/帖子链接改写 seekly:// 并标橙；
         // 外链只标橙。形态全覆盖：/space/{uid}、/space/{name}、
         // space/{name}（无前导 /）、绝对 https://www.nodeseek.com/
