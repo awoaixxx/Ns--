@@ -592,7 +592,9 @@ struct MarkdownToolbar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showFormatDrawer && !keyboardVisible {
+            // embedded（悬浮回复页）时抽屉由外层独立悬浮卡片
+            // 展示，不再嵌在胶囊内被裁剪/折叠（1.1 修复）。
+            if !embedded && showFormatDrawer && !keyboardVisible {
                 ScrollView(.vertical, showsIndicators: false) {
                     FloatingFormatDrawer(text: $text, controller: controller)
                 }
@@ -890,6 +892,8 @@ struct EditorSheet: View {
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.85),
                        value: showStickers)
+            .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                       value: showFormatDrawer)
             .sheet(isPresented: $showNodeImageAuth) {
                 NodeImageAuthSheet { showPhotoPicker = true }
             }
@@ -1171,36 +1175,33 @@ struct EditorSheet: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 12)
                     } else {
-                        ZStack(alignment: .topLeading) {
-                            MarkdownTextView(text: $text, controller: controller)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                            if text.isEmpty {
-                                Text(verbatim: placeholderText)
-                                    .font(settings.font(15))
-                                    .foregroundColor(Color.secondary.opacity(0.75))
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 12)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .frame(minHeight: 140, maxHeight: .infinity)
-                        .background(
-                            Color(.systemBackground).opacity(0.95),
-                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
+                        // 输入框不叠加占位文字，保持干净（1.1）。
+                        MarkdownTextView(text: $text, controller: controller)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .frame(minHeight: 140, maxHeight: .infinity)
+                            .background(
+                                Color(.systemBackground).opacity(0.96),
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 260, maxHeight: floatingCardMaxHeight)
-                .background(.ultraThinMaterial,
-                            in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .background {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .fill(.regularMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                                .fill(Color(.systemBackground).opacity(0.35))
+                        )
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 28, style: .continuous)
                         .stroke(
@@ -1238,11 +1239,6 @@ struct EditorSheet: View {
         return 390
     }
 
-    private var placeholderText: String {
-        if case .edit = mode { return "编辑评论..." }
-        return settings.t("写下你的回复") + "..."
-    }
-
     private var floatingBottomToolbarArea: some View {
         VStack(spacing: 8) {
             if uploading {
@@ -1277,6 +1273,24 @@ struct EditorSheet: View {
                         .stroke(Color.white.opacity(0.45), lineWidth: 0.8)
                 )
                 .shadow(color: Color.black.opacity(0.1), radius: 14, y: 4)
+                .padding(.horizontal, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // 格式抽屉独立悬浮卡片（1.1）：固定高度防
+            // ScrollView 在悬浮布局下折叠为 0，与表情互斥。
+            if showFormatDrawer && !keyboardVisible {
+                ScrollView(.vertical, showsIndicators: false) {
+                    FloatingFormatDrawer(text: $text, controller: controller)
+                }
+                .frame(height: 210)
+                .background(.regularMaterial,
+                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.5), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.12), radius: 14, y: 4)
                 .padding(.horizontal, 14)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -1336,7 +1350,7 @@ struct EditorSheet: View {
                 }
             }
             .padding(3)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+            .background(Color.primary.opacity(0.11), in: Capsule())
 
             Spacer()
 
@@ -1362,7 +1376,7 @@ struct EditorSheet: View {
         Button(action: action) {
             Text(title)
                 .font(settings.font(13, weight: active ? .semibold : .medium))
-                .foregroundColor(active ? .primary : .secondary)
+                .foregroundColor(active ? Color.primary : Color.primary.opacity(0.75))
                 .padding(.horizontal, 16).padding(.vertical, 6)
                 .background(active ? Color(.systemBackground) : Color.clear,
                             in: Capsule())
@@ -1384,7 +1398,7 @@ struct EditorSheet: View {
             Text(verbatim: "\(text.count) 字")
                 .font(settings.font(11))
         }
-        .foregroundColor(.secondary)
+        .foregroundColor(Color.primary.opacity(0.68))
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(Color.primary.opacity(0.06), in: Capsule())
         .padding(.horizontal, 12)

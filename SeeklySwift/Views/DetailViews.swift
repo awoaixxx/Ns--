@@ -1277,7 +1277,6 @@ struct CommentRow: View {
     @EnvironmentObject var session: SessionStore
     @State private var showLogin = false
     @State private var expanded: Bool
-    @State private var showShare = false
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
          onPost: ((Int) -> Void)? = nil,
@@ -1344,7 +1343,7 @@ struct CommentRow: View {
         return blocks.isEmpty ? comment.blocks : blocks
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 UserProfileTap(uid: comment.authorUID, name: comment.author,
                                onTap: onMention) {
@@ -1369,7 +1368,7 @@ struct CommentRow: View {
                     Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
                 Spacer(minLength: 4)
-                // 关注/屏蔽与用户名同行靠右平齐（分享/菜单之前）；
+                // 关注/屏蔽与用户名同行靠右平齐；
                 // 自己的评论不显示。
                 if let cUID = comment.authorUID, cUID != session.currentUser?.uid,
                    !comment.author.isEmpty {
@@ -1383,23 +1382,15 @@ struct CommentRow: View {
                         onBlockTap: { onBlockTap?(cUID, comment.author) }
                     )
                 }
-                Button { showShare = true } label: { Image(systemName: "arrowshape.turn.up.right") }
-                Menu {
-                    Button { onReplyComment?(comment) } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
-                    // 重新编辑只对自己的评论显示。
-                    if let authorUID = comment.authorUID,
-                       authorUID == session.currentUser?.uid {
-                        Button { onEdit?(comment) } label: { Label("重新编辑", systemImage: "pencil") }
+                // 分享/三点菜单已移除（1.1 楼层栏精简）；
+                // 自己评论保留铅笔入口，重新编辑不丢功能。
+                if let authorUID = comment.authorUID,
+                   authorUID == session.currentUser?.uid {
+                    Button { onEdit?(comment) } label: {
+                        Image(systemName: "pencil")
                     }
-                    Button {
-                        UIPasteboard.general.string = comment.rawText; onToast?("已复制")
-                    } label: { Label("复制内容", systemImage: "doc.on.doc") }
-                    Button {
-                        onMention?(comment.authorUID ?? 0, comment.author)
-                    } label: {
-                        Label("查看主页", systemImage: "person")
-                    }
-                } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("重新编辑")
+                }
                 Text(verbatim: "#\(comment.floor)").font(settings.font(13)).foregroundColor(.secondary)
             }
             .font(.system(size: 14)).foregroundColor(.secondary)
@@ -1414,8 +1405,10 @@ struct CommentRow: View {
                         .padding(.vertical, 2).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.top, 4)
             }
             BlocksView(blocks: displayBlocks, onMention: onMention, onPost: onPost)
+                .padding(.top, replyTo == nil ? 4 : 0)
             if settings.showSignature, let sig = comment.signature, !sig.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
@@ -1505,9 +1498,6 @@ struct CommentRow: View {
                 : Color.clear
         )
         .animation(.easeOut(duration: 0.35), value: highlightedFloor)
-        .sheet(isPresented: $showShare) {
-            ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
-        }
         // 三动作确认弹窗在 ReactionBar 内；toast 上抛详情页 banner。
         .sheet(isPresented: $showLogin) { LoginSheet() }
     }
