@@ -288,20 +288,27 @@ struct ProfileView: View {
             if let u = user {
                 HStack(spacing: 12) {
                     NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
-                        HStack(spacing: 12) {
-                            AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 52, name: u.displayName)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(u.displayName)
-                                        .font(settings.font(17, weight: .bold))
-                                        .foregroundColor(.primary).lineLimit(1)
-                                    LevelBadge(level: u.level ?? 0)
-                                    RoleBadges(roles: u.roles ?? [])
-                                }
-                                Text(verbatim: metaLine(u)).font(.footnote).foregroundColor(.secondary)
-                            }
-                        }
+                        AvatarView(uid: u.uid, pageURL: u.avatarURL, size: 52, name: u.displayName)
                     }.buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
+                                Text(u.displayName)
+                                    .font(settings.font(17, weight: .bold))
+                                    .foregroundColor(.primary).lineLimit(1)
+                            }.buttonStyle(.plain)
+                            // 点自己的等级徽标 → 今日进度页
+                            NavigationLink { LevelProgressView(user: u) } label: {
+                                LevelBadge(level: u.level ?? 0)
+                                    .padding(.vertical, 3)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            RoleBadges(roles: u.roles ?? [])
+                        }
+                        NavigationLink { UserProfileView(uid: u.uid, name: u.displayName) } label: {
+                            Text(verbatim: metaLine(u)).font(.footnote).foregroundColor(.secondary)
+                        }.buttonStyle(.plain)
+                    }
                     Spacer()
                     NavigationLink { EditProfileView(user: u) { Task { await refreshUser() } } } label: {
                         Image(systemName: "gearshape")
@@ -2176,3 +2183,192 @@ struct HomeFloatingButtonsSettingsView: View {
         .hidesBottomBar()
     }
 }
+
+/// 点「我的」等级徽标进入的「今日进度」页：等级进度 + 今日
+/// 发帖/评论可得鸡腿 + 今日免费投喂。数据来自真实鸡腿流水
+/// 与本地投喂计数；拿不到显示加载/失败重试，不编造数值。
+/// 不加 hidesBottomBar：按文档保留底部 Tab 栏可见。
+struct LevelProgressView: View {
+    let user: NSUser
+    @EnvironmentObject var settings: AppSettings
+
+    @State private var coin: Int?
+    @State private var level: Int?
+    @State private var postEarned: Int = 0
+    @State private var commentEarned: Int = 0
+    @State private var freeFeedUsed: Int = DailyFreeFeedTracker.todayCount
+    @State private var loading = false
+    @State private var dailyLoaded = false
+    @State private var dailyError: String?
+
+    init(user: NSUser) {
+        self.user = user
+        _coin = State(initialValue: user.coin)
+        _level = State(initialValue: user.level ?? levelFromCoin(user.coin))
+    }
+
+    private var levelFloor: Int { 100 * (level ?? 0) * (level ?? 0) }
+    private var nextLevelTarget: Int {
+        100 * ((level ?? 0) + 1) * ((level ?? 0) + 1)
+    }
+    private var levelProgress: Double {
+        guard let level, let coin else { return 0 }
+        if level >= 6 { return 1.0 }
+        let span = max(1, nextLevelTarget - levelFloor)
+        return min(1.0, max(0.0, Double(coin - levelFloor) / Double(span)))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                HStack {
+                    Text("今日进度")
+                        .font(settings.font(14, weight: .regular))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if loading {
+                        ProgressView().scaleEffect(0.75)
+                    }
+                }
+                .padding(.top, 8)
+
+                // 1. 等级进度（官网公式 100 × lv²）
+                if let level, let coin {
+                    progressBlock(
+                        title: "等级进度",
+                        progress: levelProgress,
+                        left: "Lv\(level)",
+                        center: level >= 6 ? "\(coin)" : "\(coin) / \(nextLevelTarget)",
+                        right: level >= 6 ? "满级" : "Lv\(level + 1)"
+                    )
+                } else {
+                    progressBlock(
+                        title: "等级进度", progress: 0,
+                        left: "Lv—", center: "加载中…", right: "Lv—")
+                }
+
+                if dailyLoaded {
+                    // 2. 今日发帖可得鸡腿
+                    progressBlock(
+                        title: "今日发帖可得鸡腿",
+                        progress: Double(postEarned) / 4.0,
+                        left: "已得 \(postEarned)",
+                        center: "\(postEarned) / 4",
+                        right: "上限 4"
+                    )
+                    // 3. 今日评论可得鸡腿
+                    progressBlock(
+                        title: "今日评论可得鸡腿",
+                        progress: Double(commentEarned) / 20.0,
+                        left: "已得 \(commentEarned)",
+                        center: "\(commentEarned) / 20",
+                        right: "上限 20"
+                    )
+                    // 4. 今日免费投喂鸡腿
+                    progressBlock(
+                        title: "今日免费投喂鸡腿",
+                        progress: Double(freeFeedUsed) / 3.0,
+                        left: "已投 \(freeFeedUsed)",
+                        center: "\(freeFeedUsed) / 3",
+                        right: "共 3"
+                    )
+                } else if let dailyError {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("今日进度加载失败：\(dailyError)")
+                            .font(settings.font(14))
+                            .foregroundColor(.secondary)
+                        Button("重试") { Task { await reload() } }
+                            .font(settings.font(14, weight: .semibold))
+                            .foregroundColor(settings.accent)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView().scaleEffect(0.85)
+                        Text("正在统计今日鸡腿…")
+                            .font(settings.font(14))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            // 底栏保留可见，内容底部留出栏高不被遮挡
+            .padding(.bottom, 110)
+        }
+        .background(Color(.systemBackground))
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await reload() }
+        .refreshable { await reload() }
+    }
+
+    private func progressBlock(
+        title: String,
+        progress: Double,
+        left: String,
+        center: String,
+        right: String
+    ) -> some View {
+        let clamped = min(1.0, max(0.0, progress))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(settings.font(15, weight: .semibold))
+                .foregroundColor(.primary)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.12))
+                        .frame(height: 5)
+                    Capsule()
+                        .fill(Color.orange)
+                        .frame(width: max(clamped > 0 ? 6 : 0,
+                                          geo.size.width * clamped),
+                               height: 5)
+                        .animation(.easeOut(duration: 0.3), value: clamped)
+                }
+            }
+            .frame(height: 5)
+
+            ZStack {
+                HStack {
+                    Text(left)
+                    Spacer()
+                    Text(right)
+                }
+                Text(center)
+                    .monospacedDigit()
+            }
+            .font(settings.font(13))
+            .foregroundColor(.secondary)
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        // 同步最新鸡腿余额与等级（getInfo 真实数据）
+        if let profile = try? await PostRepository().user(uid: user.uid) {
+            if let c = profile.coin {
+                coin = c
+                level = profile.level ?? levelFromCoin(c) ?? level
+            } else if let lv = profile.level {
+                level = lv
+            }
+        }
+        // 北京时间当日鸡腿流水统计
+        do {
+            let daily = try await ActionRepository().todayProgress()
+            postEarned = daily.postEarned
+            commentEarned = daily.commentEarned
+            freeFeedUsed = max(daily.freeFeedFromCredit,
+                               DailyFreeFeedTracker.todayCount)
+            dailyLoaded = true
+            dailyError = nil
+        } catch {
+            if !dailyLoaded {
+                dailyError = error.localizedDescription
+            }
+            freeFeedUsed = max(freeFeedUsed, DailyFreeFeedTracker.todayCount)
+        }
+    }
+}
+

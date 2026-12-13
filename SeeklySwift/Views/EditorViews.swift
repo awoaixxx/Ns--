@@ -348,6 +348,9 @@ struct MarkdownToolbar: View {
     @Binding var text: String
     @Binding var showStickers: Bool
     @Binding var showFormatDrawer: Bool
+    /// 系统键盘可见时不渲染抽屉：键盘与抽屉严格互斥，
+    /// 杜绝两者叠加挤压正文（1.1.35 遮挡修复）。
+    var keyboardVisible: Bool = false
     @ObservedObject var controller: EditorController
     var onPickImage: () -> Void
     var onDismissKeyboard: () -> Void
@@ -357,8 +360,12 @@ struct MarkdownToolbar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showFormatDrawer {
-                FloatingFormatDrawer(text: $text, controller: controller)
+            if showFormatDrawer && !keyboardVisible {
+                ScrollView(.vertical, showsIndicators: false) {
+                    FloatingFormatDrawer(text: $text, controller: controller)
+                }
+                .frame(maxHeight: 210)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             floatingBottomBar
         }
@@ -399,9 +406,11 @@ struct MarkdownToolbar: View {
             }
             Divider().frame(height: 20).padding(.horizontal, 2)
             Button {
+                let next = !showStickers
+                if next { onDismissKeyboard() }
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    showStickers.toggle()
-                    if showStickers { showFormatDrawer = false }
+                    showStickers = next
+                    if next { showFormatDrawer = false }
                 }
             } label: {
                 Image(systemName: "face.smiling")
@@ -413,9 +422,11 @@ struct MarkdownToolbar: View {
             .accessibilityLabel(showStickers ? "关闭表情" : "打开表情")
 
             Button {
+                let next = !showFormatDrawer
+                if next { onDismissKeyboard() }
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    showFormatDrawer.toggle()
-                    if showFormatDrawer { showStickers = false }
+                    showFormatDrawer = next
+                    if next { showStickers = false }
                 }
             } label: {
                 Image(systemName: showFormatDrawer
@@ -482,6 +493,10 @@ struct EditorSheet: View {
     @State private var rank: Int = 0
     @State private var showPreviewTab = false
     @State private var showFormatDrawer = false
+    /// 键盘显隐（1.1.35 遮挡修复）：与抽屉/表情严格互斥，
+    /// 键盘态发帖元信息折叠为单行胶囊摘要。
+    @State private var keyboardVisible = false
+    @State private var expandPostMetaWhenTyping = false
     @State private var sending = false
     @State private var error: String?
     @State private var showStickers = false
@@ -555,11 +570,48 @@ struct EditorSheet: View {
     private func requestDismiss() {
         if hasUnsavedChanges { showDiscardConfirm = true } else { dismiss() }
     }
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil, from: nil, for: nil)
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if isPostMode {
-                    postHeader; categoryChips; visibilityChips
+                    if keyboardVisible && !expandPostMetaWhenTyping {
+                        // 键盘弹起时分类/可见两行折叠为单行胶囊
+                        // 摘要，为正文腾出高度；点一下展开切换。
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                expandPostMetaWhenTyping = true
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(category.rawValue)
+                                    .font(settings.font(12, weight: .semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                                Text(rank == 0 ? "公开"
+                                     : (rank == 255 ? "私密" : "Lv\(rank)"))
+                                    .font(settings.font(12, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.05), in: Capsule())
+                                Spacer()
+                                Label("修改板块/权限", systemImage: "chevron.down")
+                                    .font(settings.font(11))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Divider()
+                    } else {
+                        categoryChips; visibilityChips
+                    }
                     TextField("标题", text: $title)
                         .font(settings.font(17, weight: .semibold))
                         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -569,6 +621,7 @@ struct EditorSheet: View {
                             showPreviewTab = false
                         }
                         tabLabel("预览", active: showPreviewTab) {
+                            dismissKeyboard()
                             showPreviewTab = true
                             showFormatDrawer = false
                             showStickers = false
@@ -577,12 +630,10 @@ struct EditorSheet: View {
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
                     Divider()
-                } else {
-                    // 回复 / 重新编辑：自定义顶栏（✕ / 编辑·预览胶囊 / 发送）
-                    replyTopBar
-                    if let target = replyTargetLabel, !target.isEmpty {
-                        replyContextCapsule(target)
-                    }
+                } else if let target = replyTargetLabel, !target.isEmpty {
+                    // 回复上下文轻胶囊（顶栏已钉在 safeAreaInset）
+                    replyContextCapsule(target)
+                        .padding(.top, 6)
                 }
                 if showPreviewTab {
                     ScrollView {
@@ -594,6 +645,7 @@ struct EditorSheet: View {
                         }
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ZStack(alignment: .topLeading) {
                         MarkdownTextView(text: $text, controller: controller)
@@ -606,55 +658,93 @@ struct EditorSheet: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    .frame(minHeight: 110, maxHeight: .infinity)
+                    .layoutPriority(1)
                 }
-                if showStickers && !isPreviewing {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()),
-                                             count: 8), spacing: 8) {
-                        ForEach(local.stickers, id: \.self) { s in
-                            Button(s) { controller.insert(s, binding: $text) }
-                                .font(.system(size: 26))
-                        }
-                    }
-                    .padding(12)
-                    .background(.ultraThinMaterial,
-                                in: RoundedRectangle(cornerRadius: 20,
-                                                     style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 20,
-                                              style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
-                    .shadow(color: Color.black.opacity(0.08), radius: 14, y: 4)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            .background(Color(.systemBackground))
+            // 顶栏钉死顶部安全区：键盘升起压缩高度时绝不被
+            // 顶出屏幕裁切（1.1.35 遮挡修复）。弹窗挂载层级
+            // 不变，不破坏 1.1.32 重新编辑键盘修复。
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if isPostMode { postHeader } else { replyTopBar }
+                    Divider()
                 }
-                if uploading {
-                    HStack(spacing: 10) {
-                        ProgressView(value: uploadProgress)
-                        Text(verbatim: "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
-                            .font(.footnote).foregroundColor(.secondary)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
-                }
-                // 预览态隐藏编辑工具栏：预览时插语法看不见效果还改文。
+                .background(Color(.systemBackground))
+            }
+            // 底栏 + 互斥抽屉/表情钉死底部安全区，自动紧贴
+            // 键盘上沿完整显示，绝不半截遮挡。预览态隐藏
+            // 编辑工具栏：预览时插语法看不见效果还改文。
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !isPreviewing {
-                    MarkdownToolbar(
-                        text: $text,
-                        showStickers: $showStickers,
-                        showFormatDrawer: $showFormatDrawer,
-                        controller: controller,
-                        onPickImage: {
-                            guard !uploading else { return }
-                            if NodeImageKey.isAuthorized { showPhotoPicker = true }
-                            else { showNodeImageAuth = true }
-                        },
-                        onDismissKeyboard: {
-                            UIApplication.shared.sendAction(
-                                #selector(UIResponder.resignFirstResponder),
-                                to: nil, from: nil, for: nil)
-                        },
-                        pickImageDisabled: uploading
-                    )
+                    VStack(spacing: 0) {
+                        if uploading {
+                            HStack(spacing: 10) {
+                                ProgressView(value: uploadProgress)
+                                Text(verbatim: "上传到 NodeImage 图床… \(Int(uploadProgress * 100))%")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(.ultraThinMaterial)
+                        }
+                        // 仅键盘收起时展示表情面板，与键盘互斥
+                        if showStickers && !keyboardVisible {
+                            ScrollView(.vertical, showsIndicators: false) {
+                                LazyVGrid(columns: Array(repeating: GridItem(.flexible()),
+                                                         count: 8), spacing: 8) {
+                                    ForEach(local.stickers, id: \.self) { s in
+                                        Button(s) { controller.insert(s, binding: $text) }
+                                            .font(.system(size: 26))
+                                    }
+                                }
+                                .padding(12)
+                            }
+                            .frame(maxHeight: 180)
+                            .background(.ultraThinMaterial,
+                                        in: RoundedRectangle(cornerRadius: 20,
+                                                             style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 20,
+                                                      style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+                            .shadow(color: Color.black.opacity(0.08), radius: 14, y: 4)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 6)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        MarkdownToolbar(
+                            text: $text,
+                            showStickers: $showStickers,
+                            showFormatDrawer: $showFormatDrawer,
+                            keyboardVisible: keyboardVisible,
+                            controller: controller,
+                            onPickImage: {
+                                guard !uploading else { return }
+                                if NodeImageKey.isAuthorized { showPhotoPicker = true }
+                                else { showNodeImageAuth = true }
+                            },
+                            onDismissKeyboard: { dismissKeyboard() },
+                            pickImageDisabled: uploading
+                        )
+                    }
+                    .background(Color(.systemBackground))
+                }
+            }
+            // 键盘与抽屉/表情严格互斥：点标题/正文唤起键盘
+            // 时自动关闭抽屉与表情，绝不叠加抢高度。
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    keyboardVisible = true
+                    showFormatDrawer = false
+                    showStickers = false
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification)) { _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    keyboardVisible = false
+                    expandPostMetaWhenTyping = false
                 }
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.85),
@@ -732,6 +822,7 @@ struct EditorSheet: View {
                     }
                 }
                 segmentPill("预览", active: showPreviewTab) {
+                    dismissKeyboard()
                     withAnimation(.easeInOut(duration: 0.18)) {
                         showPreviewTab = true
                         showFormatDrawer = false

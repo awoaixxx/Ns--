@@ -337,6 +337,7 @@ final class DetailViewModel: ObservableObject {
             d.upvoted = !remove; d.likes = current ?? max(0, d.likes + delta)
         case .chicken:
             d.chickened = !remove; d.chicken = current ?? max(0, d.chicken + delta)
+            DailyFreeFeedTracker.recordFeed(removed: remove)
         case .dislike:
             d.disliked = !remove; d.dislikes = current ?? max(0, d.dislikes + delta)
         }
@@ -360,6 +361,7 @@ final class DetailViewModel: ObservableObject {
                 c.upvoted = !remove; c.likes = current ?? max(0, c.likes + delta)
             case .chicken:
                 c.chickened = !remove; c.chicken = current ?? max(0, c.chicken + delta)
+                DailyFreeFeedTracker.recordFeed(removed: remove)
             case .dislike:
                 c.disliked = !remove; c.dislikes = current ?? max(0, c.dislikes + delta)
             }

@@ -910,3 +910,43 @@ SOFTWARE.
   编辑/预览 Tab 保留，底栏/抽屉同步浮岛样式）。弹窗
   挂载层级不变，不破坏 1.1.32 重新编辑键盘修复。
 - 沙箱验证不了真机效果，以真机为准。
+
+## 1.1.35 记录（2026-12-13）
+
+- 按 sry 文档（基线 ddbe86d v1.1.28，当前版 1.1.34，
+  1.1.29–1.1.34 改动不回滚）两项：
+- 编辑器遮挡修复：键盘与格式抽屉/表情严格互斥（点
+  抽屉/表情先 resignFirstResponder 收键盘；监听
+  keyboardWillShow 自动关抽屉/表情，willHide 复位）；
+  顶栏（postHeader/replyTopBar）挂 safeAreaInset(.top)
+  钉死不被顶出裁切，底栏+抽屉/表情挂
+  safeAreaInset(.bottom) 自动贴合键盘上沿完整显示；
+  键盘态发帖分类/可见两行折叠为单行胶囊摘要
+  （板块 · 公开/Lv/私密 + 修改板块/权限，点开展开，
+  键盘收起复位）；正文区 minHeight 110 +
+  layoutPriority(1)，抽屉 ScrollView maxHeight 210、
+  表情面板 maxHeight 180 兜底；发帖/编辑帖子/重新
+  编辑默认不展开抽屉（回复展开入口的 expandFormats
+  保留）。浮岛样式与编辑能力不变（图片只上传、
+  Callout、折叠、标题/引用递增、预览胶囊），弹窗
+  挂载层级不变，不回滚 1.1.32 重新编辑键盘修复。
+- 「我的」点等级进今日进度页：头部头像/用户名/UID
+  行仍进个人主页，等级徽标独立 NavigationLink 进
+  LevelProgressView（不加 hidesBottomBar，底栏保留
+  可见，内容底部留 110 不被遮挡）；四项橙色细进度
+  条：等级进度（官网 100×lv²，Lv6 满级 100%）、
+  今日发帖可得鸡腿（上限 4）、今日评论可得鸡腿
+  （上限 20）、今日免费投喂鸡腿（共 3）。数据源：
+  等级/余额走 getInfo（PostRepository.user）真实
+  数据；今日发帖/评论/免费投喂走真实鸡腿流水
+  /api/account/credit/page-N（CreditRecord 新增
+  rawTime，parseNSDate 按北京时间解析，含相对时间/
+  时间戳；最多翻 5 页遇昨日记录停，解析不了的记录
+  不计入不编造）；免费投喂另有本地北京时间日计数
+  DailyFreeFeedTracker（主楼/评论加鸡腿成功回调
+  记录），与流水统计取最大值。加载中显示统计中，
+  流水拉取失败显示失败原因 + 重试，不显示假 0；
+  下拉可刷新。适配：文档 ProfileRepository 在现版
+  为 PostRepository.user(uid:)；coin/level 未知时
+  显示加载中不兜底假 Lv0/0。
+- 沙箱验证不了真机效果，以真机为准。

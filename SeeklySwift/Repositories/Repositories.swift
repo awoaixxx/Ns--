@@ -671,10 +671,64 @@ struct ActionRepository {
         let records: [CreditRecord] = rows.enumerated().compactMap { i, row in
             guard row.count >= 4 else { return nil }
             func int(_ v: Any) -> Int { (v as? Int) ?? (v as? Double).map(Int.init) ?? Int("\(v)") ?? 0 }
-            return CreditRecord(id: "\(p)-\(i)-\(row[3])", diff: int(row[0]), balance: int(row[1]),
-                                reason: "\(row[2])", timeText: englishRelative("\(row[3])"))
+            let rawTime = "\(row[3])"
+            return CreditRecord(id: "\(p)-\(i)-\(rawTime)", diff: int(row[0]),
+                                balance: int(row[1]), reason: "\(row[2])",
+                                timeText: englishRelative(rawTime),
+                                rawTime: rawTime)
         }
         return (records, jsonInt(d, ["total"]) ?? records.count)
+    }
+
+    /// 今日鸡腿进度（北京时间自然日）：发帖/评论奖励与免费投喂
+    /// 次数，数据源为真实鸡腿流水 /api/account/credit/page-N。
+    struct DailyCreditProgress {
+        var postEarned: Int = 0
+        var commentEarned: Int = 0
+        var freeFeedFromCredit: Int = 0
+    }
+
+    func todayProgress() async throws -> DailyCreditProgress {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let startOfToday = cal.startOfDay(for: Date())
+
+        var result = DailyCreditProgress()
+        // 最多翻 5 页，遇到早于今日 00:00 的记录即停止。
+        for page in 1...5 {
+            let (records, _) = try await creditRecords(page: page)
+            if records.isEmpty { break }
+            var reachedYesterday = false
+            for r in records {
+                // 时间解析不了的记录不计入今日，避免把旧流水
+                // 误算成今日进度（不编造数值）。
+                guard let d = parseNSDate(r.rawTime) else { continue }
+                if d < startOfToday {
+                    reachedYesterday = true
+                    break
+                }
+                let reason = r.reason.lowercased()
+                if r.diff > 0 {
+                    if reason.contains("评论") || reason.contains("回复")
+                        || reason.contains("comment") || reason.contains("reply") {
+                        result.commentEarned += r.diff
+                    } else if reason.contains("发帖") || reason.contains("主题")
+                        || reason.contains("新帖") || reason.contains("post") {
+                        result.postEarned += r.diff
+                    }
+                }
+                // 免费投喂记录（diff == 0 或理由含免费投喂/加鸡腿）
+                if (reason.contains("免费") && (reason.contains("投喂") || reason.contains("鸡腿")))
+                    || (r.diff == 0 && (reason.contains("投喂") || reason.contains("加鸡腿"))) {
+                    result.freeFeedFromCredit += 1
+                }
+            }
+            if reachedYesterday || records.count < 20 { break }
+        }
+        result.postEarned = min(4, result.postEarned)
+        result.commentEarned = min(20, result.commentEarned)
+        result.freeFeedFromCredit = min(3, result.freeFeedFromCredit)
+        return result
     }
 
     /// 星辰记录：GET /api/stardust/list?member_id=&count=20&before_id=cursor

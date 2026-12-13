@@ -298,6 +298,72 @@ struct CreditRecord: Identifiable, Hashable {
     var balance: Int
     var reason: String
     var timeText: String
+    /// 接口原始时间字符串（今日进度按北京时间自然日统计用）。
+    var rawTime: String = ""
+}
+
+/// 将 NodeSeek 接口返回的时间字符串解析为 Date（默认按北京时间
+/// Asia/Shanghai）。支持 ISO8601、常见日期格式、中文日期、相对
+/// 时间（刚刚/N分钟前/N小时前/N天前）与秒/毫秒时间戳；解析
+/// 不了返回 nil，调用方不得把 nil 当今日数据编造统计。
+func parseNSDate(_ raw: String) -> Date? {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return nil }
+    if s.contains("刚刚") { return Date() }
+    // 中文相对时间
+    let num = Double(String(s.drop(while: { !$0.isNumber })
+        .prefix(while: { $0.isNumber || $0 == "." }))) ?? 0
+    if s.contains("秒前") { return Date().addingTimeInterval(-num) }
+    if s.contains("分钟前") { return Date().addingTimeInterval(-num * 60) }
+    if s.contains("小时前") { return Date().addingTimeInterval(-num * 3600) }
+    if s.contains("天前") { return Date().addingTimeInterval(-num * 86400) }
+    // 纯数字时间戳（秒 10 位 / 毫秒 13 位）
+    if s.allSatisfy({ $0.isNumber }), let v = Double(s), v > 1_000_000_000 {
+        return Date(timeIntervalSince1970: v > 10_000_000_000 ? v / 1000 : v)
+    }
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = iso.date(from: s) { return d }
+    iso.formatOptions = [.withInternetDateTime]
+    if let d = iso.date(from: s) { return d }
+    let tz = TimeZone(identifier: "Asia/Shanghai")
+    let fmts = [
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+        "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
+        "yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"
+    ]
+    for f in fmts {
+        let df = DateFormatter()
+        df.dateFormat = f
+        df.locale = Locale(identifier: "zh_CN")
+        df.timeZone = tz
+        if let d = df.date(from: s) { return d }
+        if s.count >= 19, let d = df.date(from: String(s.prefix(19))) { return d }
+    }
+    return nil
+}
+
+/// 今日免费投喂鸡腿本地计数（北京时间自然日）：每天前 3 次
+/// 免费投喂可能不产生扣费流水，本地记录与流水统计取最大值。
+enum DailyFreeFeedTracker {
+    private static let keyPrefix = "ns_daily_free_feed_"
+
+    private static var todayKey: String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        return keyPrefix + df.string(from: Date())
+    }
+
+    static var todayCount: Int {
+        min(3, UserDefaults.standard.integer(forKey: todayKey))
+    }
+
+    static func recordFeed(removed: Bool) {
+        let cur = UserDefaults.standard.integer(forKey: todayKey)
+        let next = removed ? max(0, cur - 1) : min(3, cur + 1)
+        UserDefaults.standard.set(next, forKey: todayKey)
+    }
 }
 
 /// 星辰记录（/api/stardust/list，cursor 分页）。
