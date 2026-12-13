@@ -52,7 +52,7 @@ final class DetailViewModel: ObservableObject {
         if let list = await blocks {
             var map: [String: Int] = [:]
             // 键用接口原始用户名，与主楼/评论 author 对齐匹配。
-            for m in list { map[m.name] = m.uid }
+            for m in list { map[m.name] = m.id }
             blockedUIDByName = map
         }
     }
