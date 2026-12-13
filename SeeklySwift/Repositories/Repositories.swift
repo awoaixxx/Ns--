@@ -63,16 +63,16 @@ private func checkSuccess(_ obj: Any) throws {
 }
 
 enum HotPeriod: String, CaseIterable, Identifiable {
-    case day = "日榜"
-    case week = "周榜"
-    case month = "月榜"
+    case realtime = "实时"
+    case day = "日"
+    case week = "周"
     var id: String { rawValue }
 
     fileprivate var apiURLs: [String] {
         switch self {
-        case .day:   return ["https://api.bimg.eu.org/daily.json", "https://api.bimg.eu.org/hot.json"]
-        case .week:  return ["https://api.bimg.eu.org/weekly.json"]
-        case .month: return ["https://api.bimg.eu.org/monthly.json"]
+        case .realtime: return ["https://api.bimg.eu.org/hot.json"]
+        case .day:      return ["https://api.bimg.eu.org/daily.json", "https://api.bimg.eu.org/hot.json"]
+        case .week:     return ["https://api.bimg.eu.org/weekly.json"]
         }
     }
 }
@@ -235,10 +235,9 @@ struct PostRepository {
         return await Task.detached { HTMLParse.parsePostList(html) }.value
     }
 
-    func hot(period: HotPeriod = .day) async throws -> [PostSummary] {
-        // 第三方热榜插件公开 JSON（不带登录 Cookie）。
-        // 日榜 daily 失败回退 hot；周榜 weekly；月榜 monthly
-        // （服务端暂无独立月榜端点时返回非 200，走下方推荐页兜底）。
+    func hot(period: HotPeriod = .realtime) async throws -> [PostSummary] {
+        // 第三方热榜插件公开 JSON（不带登录 Cookie）：
+        // 实时 hot.json；日 daily.json（失败回退 hot.json）；周 weekly.json。
         for urlStr in period.apiURLs {
             guard let url = URL(string: urlStr) else { continue }
             var req = URLRequest(url: url, timeoutInterval: 8)
@@ -268,15 +267,7 @@ struct PostRepository {
                 if !out.isEmpty { return out }
             }
         }
-        // 兜底：月榜接口不可用时抓推荐阅读前两页去重按浏览排序；
-        // 日/周榜接口不可用时退回首页按浏览排序。
-        if period == .month {
-            let p1 = (try? await list(category: .recommend, sort: .newComment, page: 1)) ?? []
-            let p2 = (try? await list(category: .recommend, sort: .newComment, page: 2)) ?? []
-            var seen = Set<Int>()
-            let deduped = (p1 + p2).filter { seen.insert($0.id).inserted }
-            if !deduped.isEmpty { return deduped.sorted { $0.views > $1.views } }
-        }
+        // 兜底：第三方接口不可用时退回首页按浏览量排序
         let posts = try await list(category: .all, sort: .newComment, page: 1)
         return posts.sorted { $0.views > $1.views }
     }

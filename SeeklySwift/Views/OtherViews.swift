@@ -49,7 +49,7 @@ struct SearchView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var target: PostListTarget?
-    @State private var hotPeriod: HotPeriod = .day
+    @State private var hotPeriod: HotPeriod = .realtime
     @State private var hotCache: [HotPeriod: [PostSummary]] = [:]
     @State private var hotLoading = false
     @State private var searchTask: Task<Void, Never>?
@@ -95,7 +95,7 @@ struct SearchView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 8)
 
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], spacing: 10) {
+                        SearchTagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                             ForEach(local.searchKeywords, id: \.self) { k in
                                 Button(k) {
                                     keyword = k
@@ -113,7 +113,7 @@ struct SearchView: View {
                         .padding(.bottom, 16)
                     }
 
-                    // 3. 热榜（日榜 / 周榜 / 月榜）
+                    // 3. 热榜（实时 / 日 / 周）
                     if results.isEmpty && !loading {
                         HStack(spacing: 8) {
                             Image(systemName: "flame.fill").foregroundColor(.red)
@@ -125,7 +125,7 @@ struct SearchView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
-                            .frame(width: 186)
+                            .frame(width: 156)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
@@ -228,6 +228,60 @@ struct SearchView: View {
         } catch {
             guard !Task.isCancelled, token == searchToken else { return }
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// 左对齐固定间距流式布局：每个搜索历史标签按自身内容宽度排布，
+/// 水平与垂直间距严格固定，超出行宽自动换行。
+private struct SearchTagFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize,
+                      subviews: Subviews,
+                      cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let itemW = min(size.width, maxWidth)
+            if x > 0 && x + itemW > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            x += itemW + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : max(0, x - horizontalSpacing),
+                      height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect,
+                       proposal: ProposedViewSize,
+                       subviews: Subviews,
+                       cache: inout ()) {
+        let maxWidth = bounds.width
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let itemW = min(size.width, maxWidth)
+            if x > bounds.minX && x + itemW > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y),
+                          proposal: ProposedViewSize(width: itemW, height: size.height))
+            x += itemW + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }
