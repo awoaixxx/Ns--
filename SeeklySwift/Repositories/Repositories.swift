@@ -232,7 +232,9 @@ struct PostRepository {
         comps.queryItems = [URLQueryItem(name: "q", value: keyword)]
         if page > 1 { comps.queryItems?.append(URLQueryItem(name: "page", value: "\(page)")) }
         let html = try await HTTPClient.shared.getHTML(comps.string ?? "/search")
-        return await Task.detached { HTMLParse.parsePostList(html) }.value
+        let list = await Task.detached { HTMLParse.parsePostList(html) }.value
+        // NodeSeek 帖子 id 随发布时间严格递增，按 id 降序即按最新发布时间置顶
+        return list.sorted { $0.id > $1.id }
     }
 
     func hot(period: HotPeriod = .realtime) async throws -> [PostSummary] {
