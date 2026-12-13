@@ -1530,7 +1530,7 @@ struct VoteCreateModalView: View {
         }
             .padding(18)
             .frame(maxWidth: 344)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .background { RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.ultraThinMaterial) }
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .stroke(Color.white.opacity(0.28), lineWidth: 1)
@@ -1572,7 +1572,7 @@ struct VoteCreateModalView: View {
                             .font(.system(size: 12, weight: .bold))
                             .foregroundColor(.secondary)
                             .frame(width: 30, height: 30)
-                            .background(Color.primary.opacity(0.08), in: Circle())
+                            .background { Circle().fill(Color.primary.opacity(0.08)) }
                     }
                     .buttonStyle(.plain)
                     .disabled(submitting)
@@ -1611,8 +1611,7 @@ struct VoteCreateModalView: View {
                             .foregroundColor(.primary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Color.primary.opacity(0.08),
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background { RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.08)) }
                     }
                     .buttonStyle(.plain)
                     .disabled(submitting)
@@ -1650,12 +1649,10 @@ struct VoteCreateModalView: View {
                                 .font(settings.font(14, weight: .medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
-                                .background(Color(.systemBackground).opacity(0.9),
-                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(.systemBackground).opacity(0.9)) }
                         }
                         .padding(10)
-                        .background(cardFill,
-                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill) }
 
     }
 
@@ -1680,14 +1677,13 @@ struct VoteCreateModalView: View {
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundColor(settings.accent)
                                         .frame(width: 22, height: 22)
-                                        .background(settings.accent.opacity(0.16), in: Circle())
+                                        .background { Circle().fill(settings.accent.opacity(0.16)) }
 
                                     TextField("选项 \(idx + 1)", text: $options[idx])
                                         .font(settings.font(13.5))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
-                                        .background(Color(.systemBackground).opacity(0.9),
-                                                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                        .background { RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(.systemBackground).opacity(0.9)) }
 
                                     if options.count > 2 {
                                         Button {
@@ -1699,7 +1695,7 @@ struct VoteCreateModalView: View {
                                                 .font(.system(size: 11, weight: .bold))
                                                 .foregroundColor(.red)
                                                 .frame(width: 24, height: 24)
-                                                .background(Color.red.opacity(0.12), in: Circle())
+                                                .background { Circle().fill(Color.red.opacity(0.12)) }
                                         }
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("删除选项 \(idx + 1)")
@@ -1733,8 +1729,7 @@ struct VoteCreateModalView: View {
                             }
                         }
                         .padding(10)
-                        .background(cardFill,
-                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill) }
 
     }
 
@@ -1774,8 +1769,7 @@ struct VoteCreateModalView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity)
-        .background(cardFill,
-                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .background { RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardFill) }
     }
 
     private func submit() async {
