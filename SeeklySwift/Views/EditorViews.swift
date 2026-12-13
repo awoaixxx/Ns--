@@ -1522,6 +1522,27 @@ struct VoteCreateModalView: View {
 
     private var card: some View {
         VStack(spacing: 14) {
+            header
+            contentScroll
+            bottomButtons
+        }
+            .padding(18)
+            .frame(maxWidth: 344)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(Color.white.opacity(0.28), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.22), radius: 28, y: 12)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+            // 卡片本体点击不穿透到遮罩关闭
+            .onTapGesture {}
+    }
+
+    // 拆分子视图避免类型检查超时（1.1.37 编译修复）
+    private var header: some View {
                 // 顶栏：渐变徽标 + 标题/副标题 + 圆形关闭按钮
                 HStack(spacing: 10) {
                     Image(systemName: "chart.bar.xaxis")
@@ -1556,9 +1577,67 @@ struct VoteCreateModalView: View {
                     .accessibilityLabel("关闭")
                 }
 
-                // 中间内容区可滚动（最多 10 个选项也不会撑爆浮窗或裁切底部按钮）
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 12) {
+    }
+
+    private var contentScroll: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 12) {
+                themeCard
+                optionsCard
+                rulesRow
+                        if let error {
+                            Text(error)
+                                .font(settings.font(12))
+                                .foregroundColor(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
+                        }
+                    }
+                }
+                .frame(maxHeight: 420)
+
+    }
+
+    private var bottomButtons: some View {
+                // 底部双按钮
+                HStack(spacing: 10) {
+                    Button {
+                        if !submitting { onCancel() }
+                    } label: {
+                        Text("取消")
+                            .font(settings.font(15, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color.primary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(submitting)
+
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if submitting {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            }
+                            Text(submitting ? "创建中…" : "创建并插入")
+                                .font(settings.font(15, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            canSubmit ? settings.accent : settings.accent.opacity(0.42),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSubmit)
+                }
+    }
+    private var themeCard: some View {
                         // 1. 投票主题卡
                         VStack(alignment: .leading, spacing: 6) {
                             Text("投票主题")
@@ -1576,6 +1655,9 @@ struct VoteCreateModalView: View {
                         .background(Color.primary.opacity(0.05),
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+    }
+
+    private var optionsCard: some View {
                         // 2. 投票选项卡
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -1652,6 +1734,9 @@ struct VoteCreateModalView: View {
                         .background(Color.primary.opacity(0.05),
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+    }
+
+    private var rulesRow: some View {
                         // 3. 双列规则开关卡
                         HStack(spacing: 8) {
                             ruleToggleCard(
@@ -1666,70 +1751,7 @@ struct VoteCreateModalView: View {
                             )
                         }
 
-                        if let error {
-                            Text(error)
-                                .font(settings.font(12))
-                                .foregroundColor(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
-                        }
-                    }
-                }
-                .frame(maxHeight: 420)
-
-                // 底部双按钮
-                HStack(spacing: 10) {
-                    Button {
-                        if !submitting { onCancel() }
-                    } label: {
-                        Text("取消")
-                            .font(settings.font(15, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(Color.primary.opacity(0.08),
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(submitting)
-
-                    Button {
-                        Task { await submit() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if submitting {
-                                ProgressView().tint(.white).scaleEffect(0.85)
-                            }
-                            Text(submitting ? "创建中…" : "创建并插入")
-                                .font(settings.font(15, weight: .semibold))
-                        }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(
-                            canSubmit ? settings.accent : settings.accent.opacity(0.42),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSubmit)
-                }
-            }
-            .padding(18)
-            .frame(maxWidth: 344)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(Color.white.opacity(0.28), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.22), radius: 28, y: 12)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
-            .transition(.scale(scale: 0.94).combined(with: .opacity))
-            // 卡片本体点击不穿透到遮罩关闭
-            .onTapGesture {}
     }
-
     private func ruleToggleCard(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
