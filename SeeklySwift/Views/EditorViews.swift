@@ -1482,6 +1482,8 @@ struct VoteCreateModalView: View {
     @State private var submitting = false
     @State private var error: String?
 
+    private var cardFill: Color { Color.primary.opacity(0.05) }
+
     private var validOptions: [String] {
         options
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1652,7 +1654,7 @@ struct VoteCreateModalView: View {
                                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .padding(10)
-                        .background(Color.primary.opacity(0.05),
+                        .background(cardFill,
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
     }
@@ -1731,7 +1733,7 @@ struct VoteCreateModalView: View {
                             }
                         }
                         .padding(10)
-                        .background(Color.primary.opacity(0.05),
+                        .background(cardFill,
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
     }
@@ -1772,7 +1774,7 @@ struct VoteCreateModalView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity)
-        .background(Color.primary.opacity(0.05),
+        .background(cardFill,
                     in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
