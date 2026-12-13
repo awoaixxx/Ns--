@@ -32,6 +32,69 @@ final class DetailViewModel: ObservableObject {
     @Published private(set) var currentPageFloors: [Int] = []
     let postID: Int
     init(postID: Int) { self.postID = postID }
+    /// 当前登录账号的已关注 UID 集合与已屏蔽用户名映射（name -> uid）：
+    /// 主楼/评论用户名同行「+/✓」「⊘」按钮的状态源，同一作者
+    /// 多处出现时点任意一处全部实时同步。
+    @Published var followedUIDs: Set<Int> = []
+    @Published var blockedUIDByName: [String: Int] = [:]
+    @Published var relationBusyUIDs: Set<Int> = []
+    private var relationsLoaded = false
+
+    func loadUserRelationsIfNeeded() async {
+        guard !relationsLoaded, SessionStore.shared.isLoggedIn else { return }
+        relationsLoaded = true
+        let repo = PostRepository()
+        async let follows = try? repo.connections(kind: "follow")
+        async let blocks = try? repo.blockedMembers()
+        if let list = await follows {
+            followedUIDs = Set(list.map(\.uid))
+        }
+        if let list = await blocks {
+            var map: [String: Int] = [:]
+            // 键用接口原始用户名，与主楼/评论 author 对齐匹配。
+            for m in list { map[m.name] = m.uid }
+            blockedUIDByName = map
+        }
+    }
+
+    func toggleFollow(uid: Int, name: String) async -> String {
+        guard !relationBusyUIDs.contains(uid) else { return "" }
+        relationBusyUIDs.insert(uid)
+        defer { relationBusyUIDs.remove(uid) }
+        let currentlyFollowed = followedUIDs.contains(uid)
+        do {
+            try await ActionRepository().setFollowing(uid: uid, follow: !currentlyFollowed)
+            if currentlyFollowed {
+                followedUIDs.remove(uid)
+                return "已取消关注 \(name)"
+            } else {
+                followedUIDs.insert(uid)
+                return "已关注 \(name)"
+            }
+        } catch {
+            return "操作失败：\(error.localizedDescription)"
+        }
+    }
+
+    func toggleBlock(uid: Int?, name: String) async -> String {
+        let isBlocked = blockedUIDByName[name] != nil
+        do {
+            if isBlocked {
+                guard let targetUID = blockedUIDByName[name] ?? uid, targetUID > 0 else {
+                    return "缺少用户 ID，请前往「我的 → 屏蔽」解除"
+                }
+                try await PostRepository().unblockMember(uid: targetUID)
+                blockedUIDByName.removeValue(forKey: name)
+                return "已解除屏蔽 \(name)"
+            } else {
+                try await PostRepository().blockMember(name: name)
+                blockedUIDByName[name] = uid ?? 0
+                return "已屏蔽 \(name)"
+            }
+        } catch {
+            return "操作失败：\(error.localizedDescription)"
+        }
+    }
     /// commentTree 缓存：replyText 每打一字都会重算 body，
     /// 树只在评论数据变化（ingest/反应）时重建。
     private var treeVersion = 0
@@ -395,6 +458,14 @@ struct PostDetailView: View {
     @State private var highlightedFloor: Int? = nil
     @State private var didJumpToInitialFloor = false
     @State private var pendingReaction: ReactionConfirm?
+    /// 屏蔽/解除屏蔽二次确认目标（防误触，确认后才发请求）。
+    struct PendingBlockTarget: Identifiable {
+        let id = UUID()
+        let uid: Int?
+        let name: String
+        let currentlyBlocked: Bool
+    }
+    @State private var pendingBlock: PendingBlockTarget?
     @State private var reacting = false
     @State private var showLogin = false
     @State private var showReply = false
@@ -489,6 +560,7 @@ struct PostDetailView: View {
                 }
                 .scrollBounceBehavior(.always)
                 .task {
+                    Task { await vm.loadUserRelationsIfNeeded() }
                     guard vm.detail == nil else { return }
                     await vm.load(initialFloor: initialFloor,
                                   pageMode: settings.commentMode != "scroll")
@@ -623,6 +695,27 @@ struct PostDetailView: View {
         } message: {
             Text(pendingReaction?.message ?? "")
         }
+        .alert(
+            pendingBlock?.currentlyBlocked == true ? "解除屏蔽" : "确认屏蔽",
+            isPresented: Binding(
+                get: { pendingBlock != nil },
+                set: { if !$0 { pendingBlock = nil } }
+            ),
+            presenting: pendingBlock
+        ) { target in
+            Button("取消", role: .cancel) {}
+            Button(target.currentlyBlocked ? "解除屏蔽" : "屏蔽",
+                   role: target.currentlyBlocked ? nil : .destructive) {
+                Task {
+                    let msg = await vm.toggleBlock(uid: target.uid, name: target.name)
+                    if !msg.isEmpty { toast = msg }
+                }
+            }
+        } message: { target in
+            Text(target.currentlyBlocked
+                 ? "确定解除对 \(target.name) 的屏蔽？"
+                 : "确定屏蔽 \(target.name)？屏蔽后将不再看到 TA 的帖子与评论。")
+        }
         .overlay(alignment: .top) {
             if let toast {
                 Text(toast)
@@ -648,6 +741,22 @@ struct PostDetailView: View {
         .sheet(item: $exportedPDF) { file in ShareSheet(items: [file.url]) }
         // 跳转任务被 push 取消时高亮不残留。
         .onDisappear { highlightedFloor = nil }
+    }
+
+    /// 主楼/评论「+ / ✓」关注：未登录先登录，成功/失败都 toast 真实结果。
+    private func handleFollowTap(uid: Int, name: String) {
+        guard session.isLoggedIn else { showLogin = true; return }
+        Task {
+            let msg = await vm.toggleFollow(uid: uid, name: name)
+            if !msg.isEmpty { toast = msg }
+        }
+    }
+    /// 主楼/评论「⊘」屏蔽：未登录先登录，已登录弹二次确认防误触。
+    private func handleBlockTap(uid: Int?, name: String) {
+        guard session.isLoggedIn else { showLogin = true; return }
+        pendingBlock = PendingBlockTarget(
+            uid: uid, name: name,
+            currentlyBlocked: vm.blockedUIDByName[name] != nil)
     }
 
     private func exportToPDF() async {
@@ -712,6 +821,9 @@ struct PostDetailView: View {
     }
 
     @ViewBuilder private func content(_ d: PostDetail) -> some View {
+        let opUID = d.authorUID ?? summary.authorUID
+        let opName = d.author.isEmpty ? summary.author : d.author
+        let isSelfOP = opUID != nil && opUID == session.currentUser?.uid
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 8) {
                 Text(d.title.isEmpty ? summary.title : d.title)
@@ -725,20 +837,19 @@ struct PostDetailView: View {
                 }
             }
             HStack(spacing: 10) {
-                UserProfileTap(uid: d.authorUID ?? summary.authorUID,
-                               name: d.author.isEmpty ? summary.author : d.author,
+                UserProfileTap(uid: opUID, name: opName,
                                onTap: { target = .mention(uid: $0, name: $1) }) {
-                    AvatarView(uid: d.authorUID ?? summary.authorUID, pageURL: d.avatarURL ?? summary.avatarURL,
-                               size: 42, name: d.author)
+                    AvatarView(uid: opUID, pageURL: d.avatarURL ?? summary.avatarURL,
+                               size: 42, name: opName)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        UserProfileTap(uid: d.authorUID ?? summary.authorUID,
-                                       name: d.author.isEmpty ? summary.author : d.author,
+                        UserProfileTap(uid: opUID, name: opName,
                                        onTap: { target = .mention(uid: $0, name: $1) }) {
-                            Text(d.author.isEmpty ? summary.author : d.author)
+                            Text(opName)
                                 .font(settings.font(15, weight: .semibold))
                                 .foregroundColor(.primary)
+                                .lineLimit(1)
                                 .padding(.vertical, 2).contentShape(Rectangle())
                         }
                         OPBadge()
@@ -746,10 +857,24 @@ struct PostDetailView: View {
                             LevelBadge(level: lv, joinedDays: d.authorJoinedDays)
                         }
                         RoleBadges(roles: d.authorRoles)
+                        Spacer(minLength: 4)
+                        // 关注/屏蔽与用户名同行靠右平齐；自己的帖子不显示。
+                        if !isSelfOP && !opName.isEmpty {
+                            AuthorQuickActionButtons(
+                                uid: opUID,
+                                name: opName,
+                                isFollowed: opUID.map { vm.followedUIDs.contains($0) } ?? false,
+                                isBlocked: vm.blockedUIDByName[opName] != nil,
+                                busy: opUID.map { vm.relationBusyUIDs.contains($0) } ?? false,
+                                onFollowTap: {
+                                    if let uid = opUID { handleFollowTap(uid: uid, name: opName) }
+                                },
+                                onBlockTap: { handleBlockTap(uid: opUID, name: opName) }
+                            )
+                        }
                     }
                     Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
-                Spacer()
             }
             if let translated {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
@@ -794,6 +919,11 @@ struct PostDetailView: View {
                        onToast: { toast = $0 },
                        onEdit: { editingComment = $0 },
                        onReplyComment: { replyingComment = $0 },
+                       followedUIDs: vm.followedUIDs,
+                       blockedNames: Set(vm.blockedUIDByName.keys),
+                       busyUIDs: vm.relationBusyUIDs,
+                       onFollowTap: { uid, name in handleFollowTap(uid: uid, name: name) },
+                       onBlockTap: { uid, name in handleBlockTap(uid: uid, name: name) },
                        highlightedFloor: highlightedFloor,
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
@@ -1014,6 +1144,13 @@ struct CommentRow: View {
     /// 防键盘弹出时行重建打断第一响应者）。
     var onEdit: ((CommentItem) -> Void)? = nil
     var onReplyComment: ((CommentItem) -> Void)? = nil
+    /// 关注/屏蔽状态与回调（详情根视图统一持有，子楼透传；
+    /// 同一作者多楼出现时状态全部同步）。
+    var followedUIDs: Set<Int> = []
+    var blockedNames: Set<String> = []
+    var busyUIDs: Set<Int> = []
+    var onFollowTap: ((Int, String) -> Void)? = nil
+    var onBlockTap: ((Int?, String) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -1035,6 +1172,11 @@ struct CommentRow: View {
          onToast: ((String) -> Void)? = nil,
          onEdit: ((CommentItem) -> Void)? = nil,
          onReplyComment: ((CommentItem) -> Void)? = nil,
+         followedUIDs: Set<Int> = [],
+         blockedNames: Set<String> = [],
+         busyUIDs: Set<Int> = [],
+         onFollowTap: ((Int, String) -> Void)? = nil,
+         onBlockTap: ((Int?, String) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil,
          highlightedFloor: Int? = nil,
          autoExpandForFloor: Int? = nil) {
@@ -1045,6 +1187,11 @@ struct CommentRow: View {
         self.onToast = onToast
         self.onEdit = onEdit
         self.onReplyComment = onReplyComment
+        self.followedUIDs = followedUIDs
+        self.blockedNames = blockedNames
+        self.busyUIDs = busyUIDs
+        self.onFollowTap = onFollowTap
+        self.onBlockTap = onBlockTap
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         self.highlightedFloor = highlightedFloor
         self.autoExpandForFloor = autoExpandForFloor
@@ -1108,7 +1255,21 @@ struct CommentRow: View {
                     }
                     Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 4)
+                // 关注/屏蔽与用户名同行靠右平齐（分享/菜单之前）；
+                // 自己的评论不显示。
+                if let cUID = comment.authorUID, cUID != session.currentUser?.uid,
+                   !comment.author.isEmpty {
+                    AuthorQuickActionButtons(
+                        uid: cUID,
+                        name: comment.author,
+                        isFollowed: followedUIDs.contains(cUID),
+                        isBlocked: blockedNames.contains(comment.author),
+                        busy: busyUIDs.contains(cUID),
+                        onFollowTap: { onFollowTap?(cUID, comment.author) },
+                        onBlockTap: { onBlockTap?(cUID, comment.author) }
+                    )
+                }
                 Button { showShare = true } label: { Image(systemName: "arrowshape.turn.up.right") }
                 Menu {
                     Button { onReplyComment?(comment) } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
@@ -1190,6 +1351,11 @@ struct CommentRow: View {
                                            onReacted: onReacted, onToast: onToast,
                                            onEdit: onEdit,
                                            onReplyComment: onReplyComment,
+                                           followedUIDs: followedUIDs,
+                                           blockedNames: blockedNames,
+                                           busyUIDs: busyUIDs,
+                                           onFollowTap: onFollowTap,
+                                           onBlockTap: onBlockTap,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID,
@@ -1790,5 +1956,54 @@ private enum PostPDFExporter {
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
         try data.write(to: outURL, options: .atomic)
         return outURL
+    }
+}
+
+// MARK: - 关注 / 屏蔽快捷图标按钮
+/// 帖子主楼与评论区通用「+ / ✓ 关注」与「⊘ 屏蔽」圆形图标按钮
+/// （与用户名同行靠右平齐）。未关注 + 跟随主题色，已关注 ✓
+/// 翡翠绿高亮；屏蔽浅灰、已屏蔽标红。
+struct AuthorQuickActionButtons: View {
+    let uid: Int?
+    let name: String
+    let isFollowed: Bool
+    let isBlocked: Bool
+    let busy: Bool
+    var onFollowTap: () -> Void
+    var onBlockTap: () -> Void
+
+    @EnvironmentObject var settings: AppSettings
+
+    /// 已关注「✓」独立高亮色：翡翠绿 #10B981
+    private static let followedGreen = Color(red: 16/255, green: 185/255, blue: 129/255)
+
+    var body: some View {
+        let followColor = isFollowed ? Self.followedGreen : settings.accent
+        HStack(spacing: 6) {
+            if uid != nil {
+                Button(action: onFollowTap) {
+                    Image(systemName: isFollowed ? "checkmark" : "plus")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(followColor)
+                        .frame(width: 24, height: 24)
+                        .background(followColor.opacity(isFollowed ? 0.16 : 0.14), in: Circle())
+                        .overlay(Circle().stroke(followColor.opacity(isFollowed ? 0.44 : 0.36), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel(isFollowed ? "取消关注 \(name)" : "关注 \(name)")
+            }
+
+            Button(action: onBlockTap) {
+                Image(systemName: "nosign")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(isBlocked ? .red : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background((isBlocked ? Color.red : Color.secondary).opacity(0.12), in: Circle())
+                    .overlay(Circle().stroke((isBlocked ? Color.red : Color.secondary).opacity(isBlocked ? 0.45 : 0.22), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isBlocked ? "解除屏蔽 \(name)" : "屏蔽 \(name)")
+        }
     }
 }

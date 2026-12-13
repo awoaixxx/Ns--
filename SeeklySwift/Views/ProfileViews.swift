@@ -477,6 +477,41 @@ struct ProfileView: View {
                 rowLabel("顶栏与底栏外观", icon: "rectangle.topthird.inset.filled", color: .cyan, chevron: true)
             }.buttonStyle(.plain)
             rowDivider
+            NavigationLink { CategoryManageView() } label: {
+                HStack(spacing: 12) {
+                    rowIcon("line.3.horizontal.decrease.circle.fill", .indigo)
+                    Text("板块排序与隐藏").foregroundColor(.primary)
+                    Spacer()
+                    let hiddenCount = settings.hiddenCategorySet.count
+                    Text(hiddenCount > 0 ? "已隐藏 \(hiddenCount) 个" : "全部显示")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            rowDivider
+            NavigationLink { HomeFloatingButtonsSettingsView() } label: {
+                HStack(spacing: 12) {
+                    rowIcon("circle.grid.2x2.fill", .blue)
+                    Text("首页悬浮按钮").foregroundColor(.primary)
+                    Spacer()
+                    let count = [settings.showRefreshButton, settings.showSortButton,
+                                 settings.showNewPostButton].filter { $0 }.count
+                    Text("显示 \(count)/3")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            rowDivider
             settingPicker("链接打开方式", icon: "safari.fill", color: .blue,
                           selection: $settings.linkOpenMode,
                           options: [("inApp", "内置 Safari"), ("system", "系统浏览器")],
@@ -888,16 +923,18 @@ struct FavoritesView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var target: PostListTarget?
+    @State private var backfillTask: Task<Void, Never>?
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if loading && posts.isEmpty { ProgressView().padding(30) }
                 if let error { Text(error).font(.footnote).foregroundColor(.secondary).padding(16) }
                 ForEach(posts, id: \.listID) { post in
-                    // 收藏接口无作者数据：不显示头像与用户名，
-                    // 只留标题与等级徽标，点行进帖子不变。
+                    // 收藏接口无作者数据：本地缓存/历史命中或后台
+                    // 回填后显示头像、用户名与时间；未回填前不显示
+                    // 占位头像假数据，只留标题与等级徽标。
                     PostRow(post: post,
-                            showAuthor: false,
+                            showAuthor: !post.author.isEmpty,
                             onOpen: { target = .post(post); local.recordView(post) })
                     Divider().padding(.leading, 16)
                 }
@@ -914,23 +951,91 @@ struct FavoritesView: View {
         .hidesBottomBar()
         .postListDestination($target)
         .task { await loadMore() }
-        .refreshable { page = 1; posts = []; hasMore = true; pageSize = 0; await loadMore() }
+        .onDisappear { backfillTask?.cancel() }
+        .refreshable {
+            backfillTask?.cancel()
+            page = 1; posts = []; hasMore = true; pageSize = 0
+            await loadMore()
+        }
         .scrollBounceBehavior(.always)
     }
     private func loadMore() async {
         guard !loading, hasMore else { return }
         loading = true; defer { loading = false }
         do {
-            let more = try await PostRepository().userPosts(uid: 0, tab: "favorites", page: page)
+            let rawMore = try await PostRepository().userPosts(uid: 0, tab: "favorites", page: page)
+            // 1) 本地缓存/浏览历史即时回填头像、用户名与时间（0 延迟）
+            let hydrated = rawMore.map { item -> PostSummary in
+                var p = item
+                if let m = local.cachedMeta(for: p.id) {
+                    p.author = m.author
+                    p.authorUID = m.authorUID
+                    p.avatarURL = m.avatarURL
+                    p.timeText = m.timeText
+                    if p.category.isEmpty { p.category = m.category }
+                }
+                return p
+            }
             let seen = Set(posts.map { $0.listID })
-            posts += more.filter { !seen.contains($0.listID) }
+            let appended = hydrated.filter { !seen.contains($0.listID) }
+            posts += appended
             // 接口无总数：以见过的最大整页条数为页大小，返回不足
             // 一整页（或为空）即末页，不再显示「加载更多」。
-            pageSize = max(pageSize, more.count)
-            hasMore = !more.isEmpty && more.count >= pageSize
-            if !more.isEmpty { page += 1 }
+            pageSize = max(pageSize, rawMore.count)
+            hasMore = !rawMore.isEmpty && rawMore.count >= pageSize
+            if !rawMore.isEmpty { page += 1 }
             error = nil
+            // 2) 未命中的收藏帖后台限并发拉详情补齐并持久化，
+            // 同一帖只拉一次，之后重启直接命中缓存。
+            let missingIDs = appended.filter { $0.author.isEmpty }.map(\.id)
+            if !missingIDs.isEmpty {
+                startBackfill(for: missingIDs)
+            }
         } catch { self.error = "加载失败：\(error.localizedDescription)" }
+    }
+    private func startBackfill(for ids: [Int]) {
+        backfillTask?.cancel()
+        let repo = PostRepository()
+        backfillTask = Task {
+            // 每次最多并发 3 个请求，避免触发站点频控
+            let batchSize = 3
+            var index = 0
+            while index < ids.count && !Task.isCancelled {
+                let slice = Array(ids[index..<min(index + batchSize, ids.count)])
+                index += batchSize
+                await withTaskGroup(of: (Int, FavoritePostMeta?).self) { group in
+                    for pid in slice {
+                        group.addTask {
+                            guard let d = try? await repo.detail(id: pid, page: 1),
+                                  !d.author.isEmpty else {
+                                return (pid, nil)
+                            }
+                            let meta = FavoritePostMeta(
+                                author: d.author,
+                                authorUID: d.authorUID,
+                                avatarURL: d.avatarURL ?? d.authorUID.map { "/avatar/\($0).png" },
+                                timeText: d.timeText,
+                                category: Category.fromSlug(d.categorySlug)?.rawValue ?? ""
+                            )
+                            return (pid, meta)
+                        }
+                    }
+                    for await (pid, meta) in group {
+                        guard !Task.isCancelled, let meta else { continue }
+                        await MainActor.run {
+                            local.saveFavoriteMeta(postID: pid, meta: meta)
+                            if let idx = posts.firstIndex(where: { $0.id == pid }) {
+                                posts[idx].author = meta.author
+                                posts[idx].authorUID = meta.authorUID
+                                posts[idx].avatarURL = meta.avatarURL
+                                posts[idx].timeText = meta.timeText
+                                if posts[idx].category.isEmpty { posts[idx].category = meta.category }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1995,5 +2100,79 @@ struct LayoutSizeSettingsView: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 10 * settings.layout)
+    }
+}
+
+// MARK: - 板块排序与隐藏
+/// 首页顶栏板块拖拽排序 + 开关隐藏（「全部」常驻不可隐藏）。
+/// 只影响首页顶栏展示，发帖分类选择不受影响。
+struct CategoryManageView: View {
+    @EnvironmentObject var settings: AppSettings
+    @State private var items: [Category] = []
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(items) { c in
+                    HStack {
+                        Text(c.rawValue)
+                            .font(settings.font(15))
+                        Spacer()
+                        if c == .all {
+                            Text("默认常驻")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        } else {
+                            Toggle("", isOn: Binding(
+                                get: { !settings.hiddenCategorySet.contains(c) },
+                                set: { settings.setCategory(c, hidden: !$0) }
+                            ))
+                            .labelsHidden()
+                            .tint(settings.accent)
+                        }
+                    }
+                }
+                .onMove { from, to in
+                    items.move(fromOffsets: from, toOffset: to)
+                    settings.saveCategoryOrder(items)
+                }
+            } header: {
+                Text("按住右侧三条杠拖动排序，关闭开关即可隐藏板块")
+            }
+
+            Section {
+                Button("恢复默认排序与显示", role: .destructive) {
+                    settings.resetCategories()
+                    items = settings.orderedCategories
+                }
+            }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle("板块排序与隐藏")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .onAppear { items = settings.orderedCategories }
+    }
+}
+
+// MARK: - 首页悬浮按钮设置
+struct HomeFloatingButtonsSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+    var body: some View {
+        Form {
+            Section {
+                Toggle("显示刷新按钮", isOn: $settings.showRefreshButton)
+                Toggle("显示排序按钮", isOn: $settings.showSortButton)
+                Toggle("显示发帖按钮", isOn: $settings.showNewPostButton)
+            } header: {
+                Text("首页右下角悬浮按钮")
+            } footer: {
+                Text("关闭后对应的悬浮按钮将在首页隐藏；下拉刷新仍可正常使用。")
+            }
+        }
+        .tint(settings.accent)
+        .navigationTitle("首页悬浮按钮")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
     }
 }

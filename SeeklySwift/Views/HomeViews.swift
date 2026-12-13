@@ -185,7 +185,11 @@ struct HomeView: View {
                 }
 
                 // floating buttons: refresh + sort (icon only) + new post
+                // 三个按钮可在「我的 → 首页悬浮按钮」分别隐藏，
+                // 全部关闭时整组不渲染、不留空白占位。
+                if settings.showRefreshButton || settings.showSortButton || settings.showNewPostButton {
                 VStack(alignment: .trailing, spacing: 12) {
+                    if settings.showRefreshButton {
                     Button {
                         chrome.expand()
                         withAnimation(.easeInOut(duration: 0.35)) {
@@ -205,6 +209,8 @@ struct HomeView: View {
                     .glassCapsule(radius: 26)
                     .disabled(vm.refreshing)
                     .accessibilityLabel("刷新")
+                    }
+                    if settings.showSortButton {
                     HStack(spacing: 8) {
                         if showSortLabel {
                             Text(vm.sort.rawValue)
@@ -239,15 +245,19 @@ struct HomeView: View {
                         .glassCapsule(radius: 26)
                         .accessibilityLabel("排序：\(vm.sort.rawValue)")
                     }
+                    }
+                    if settings.showNewPostButton {
                     Button { showEditor = true } label: {
                         Image(systemName: "square.and.pencil").font(.system(size: 18, weight: .medium))
                             .frame(width: 52, height: 52)
                     }
                     .glassCapsule(radius: 26)
+                    }
                 }
                 .foregroundColor(.primary)
                 .padding(.trailing, 16)
                 .padding(.bottom, 104 - 20 * chrome.bottomProgress)
+                }
             }
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
@@ -276,6 +286,14 @@ struct HomeView: View {
                 vm.sort = SortMode(rawValue: settings.sortRaw) ?? .newPost
                 if vm.posts.isEmpty { await vm.load() }
             }
+            // 当前选中板块被隐藏后自动切回第一个可见板块，
+            // 不停留在已隐藏板块上。
+            .onChange(of: settings.visibleCategories) { _, visible in
+                if !visible.contains(vm.category), let first = visible.first {
+                    vm.category = first
+                    Task { await vm.load() }
+                }
+            }
           }
         }
     }
@@ -288,7 +306,7 @@ struct HomeView: View {
         return HStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(Category.allCases) { c in
+                    ForEach(settings.visibleCategories) { c in
                         Button {
                             vm.category = c
                             chrome.expand()

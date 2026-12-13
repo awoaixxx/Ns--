@@ -420,6 +420,29 @@ struct PostRow: View {
             guard showAuthor else { return }
             Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
         }
+        // 长按 Peek & Pop：浮出主楼正文预览卡片 + 快捷操作；
+        // 普通点按仍直接进帖子，不与列表点击/左滑返回冲突。
+        .contextMenu {
+            Button {
+                onOpen?()
+            } label: {
+                Label("打开帖子", systemImage: "arrow.up.right.square")
+            }
+            Button {
+                UIPasteboard.general.string = "\(NSConfig.base)/post-\(post.id)-1"
+            } label: {
+                Label("复制帖子链接", systemImage: "link")
+            }
+            Button {
+                UIPasteboard.general.string = "\(post.id)"
+            } label: {
+                Label("复制帖子 ID", systemImage: "number")
+            }
+        } preview: {
+            PostLongPressPreviewView(summary: post)
+                .environmentObject(settings)
+                .environmentObject(local)
+        }
     }
     private var metaRest: String {
         let rest = [post.timeText, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1844,6 +1867,86 @@ struct ImageLightboxView: View {
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             if toast == msg { toast = nil }
+        }
+    }
+}
+
+// MARK: - 帖子长按预览（Peek & Pop）
+/// 首帧立即显示标题与作者信息，异步拉取主楼正文前 8 个块渲染。
+struct PostLongPressPreviewView: View {
+    let summary: PostSummary
+    @EnvironmentObject var settings: AppSettings
+    @State private var detail: PostDetail?
+    @State private var loading = true
+    @State private var failed = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(detail?.title.isEmpty == false ? detail!.title : summary.title)
+                    .font(settings.font(18, weight: .bold))
+                    .foregroundColor(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    AvatarView(
+                        uid: detail?.authorUID ?? summary.authorUID,
+                        pageURL: detail?.avatarURL ?? summary.avatarURL,
+                        size: 28,
+                        name: detail?.author.isEmpty == false ? detail!.author : summary.author
+                    )
+                    Text(detail?.author.isEmpty == false ? detail!.author : summary.author)
+                        .font(settings.font(13, weight: .semibold))
+                        .foregroundColor(.primary)
+                    let timeStr = detail?.timeText.isEmpty == false ? detail!.timeText : summary.timeText
+                    if !timeStr.isEmpty {
+                        Text("· \(timeStr)")
+                            .font(settings.font(12))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                if let d = detail {
+                    if d.blocks.isEmpty {
+                        Text("暂无正文内容")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        BlocksView(blocks: Array(d.blocks.prefix(8)))
+                    }
+                } else if loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载帖子内容…")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 24)
+                } else if failed {
+                    Text("预览加载失败，点按直接打开帖子")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 24)
+                }
+            }
+            .padding(16)
+        }
+        .frame(width: 340, height: 420)
+        .background(Color(.systemBackground))
+        .task(id: summary.id) {
+            loading = true
+            failed = false
+            do {
+                detail = try await PostRepository().detail(id: summary.id, page: 1)
+            } catch {
+                failed = true
+            }
+            loading = false
         }
     }
 }

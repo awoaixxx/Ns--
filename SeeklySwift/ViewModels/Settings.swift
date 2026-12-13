@@ -67,6 +67,60 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.keywords") var keywordsText = ""
     @AppStorage("set.sort") var sortRaw = SortMode.newPost.rawValue
 
+    // MARK: 首页板块排序与隐藏
+    /// 逗号分隔的 Category.rawValue 顺序；空字符串表示默认顺序
+    @AppStorage("set.categoryOrder") var categoryOrderRaw = ""
+    /// 逗号分隔的已隐藏 Category.rawValue（「全部」不可隐藏）
+    @AppStorage("set.hiddenCategories") var hiddenCategoriesRaw = ""
+
+    /// 按用户自定义顺序排列的全部板块（兼容未来新增枚举项）
+    var orderedCategories: [Category] {
+        let saved = categoryOrderRaw
+            .split(separator: ",")
+            .compactMap { Category(rawValue: String($0)) }
+        var seen = Set<Category>()
+        var result: [Category] = []
+        for c in saved where seen.insert(c).inserted { result.append(c) }
+        for c in Category.allCases where seen.insert(c).inserted { result.append(c) }
+        return result
+    }
+
+    var hiddenCategorySet: Set<Category> {
+        let items = hiddenCategoriesRaw
+            .split(separator: ",")
+            .compactMap { Category(rawValue: String($0)) }
+            .filter { $0 != .all } // 「全部」强制保留可见
+        return Set(items)
+    }
+
+    /// 首页顶栏实际展示的板块列表（保证至少保留「全部」）
+    var visibleCategories: [Category] {
+        let hidden = hiddenCategorySet
+        let list = orderedCategories.filter { !hidden.contains($0) }
+        return list.isEmpty ? [.all] : list
+    }
+
+    func saveCategoryOrder(_ list: [Category]) {
+        categoryOrderRaw = list.map(\.rawValue).joined(separator: ",")
+    }
+
+    func setCategory(_ c: Category, hidden: Bool) {
+        guard c != .all else { return }
+        var set = hiddenCategorySet
+        if hidden { set.insert(c) } else { set.remove(c) }
+        hiddenCategoriesRaw = set.map(\.rawValue).joined(separator: ",")
+    }
+
+    func resetCategories() {
+        categoryOrderRaw = ""
+        hiddenCategoriesRaw = ""
+    }
+
+    // MARK: 首页悬浮按钮显示控制
+    @AppStorage("set.fab.showRefresh") var showRefreshButton = true
+    @AppStorage("set.fab.showSort") var showSortButton = true
+    @AppStorage("set.fab.showNewPost") var showNewPostButton = true
+
     // MARK: 顶栏与底栏外观 & 缩回/固定
     /// 玻璃样式：liquid_regular / liquid_clear / frosted_blur / solid_tint
     @AppStorage("set.chrome.style") var chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
@@ -189,11 +243,24 @@ final class AppSettings: ObservableObject {
     }
 }
 
+/// 收藏帖作者/时间元信息：收藏接口只回 post_id/title/rank，
+/// 作者头像、用户名、发帖时间靠本地缓存回填（浏览历史命中
+/// 或后台拉详情补齐后持久化），无缓存不显示占位假数据。
+struct FavoritePostMeta: Codable, Hashable {
+    var author: String
+    var authorUID: Int?
+    var avatarURL: String?
+    var timeText: String
+    var category: String
+}
+
 // MARK: - Local persistence: history / read / search keywords / stickers
 @MainActor
 final class LocalStore: ObservableObject {
     static let shared = LocalStore()
     @Published var history: [PostSummary] = []
+    /// 收藏元信息持久化缓存（postID -> 作者/时间），重启后仍可回填。
+    @Published var favoriteMetaCache: [Int: FavoritePostMeta] = [:]
     @Published var readIDs: Set<Int> = []
     /// 已读顺序（旧→新），readIDs 只保留最近 2000 条防无上限增长。
     private var readOrder: [Int] = []
@@ -214,6 +281,30 @@ final class LocalStore: ObservableObject {
         readIDs = Set(readOrder)
         searchKeywords = d.stringArray(forKey: "local.searchKw") ?? []
         if let s = d.stringArray(forKey: "local.stickers"), !s.isEmpty { stickers = s }
+        if let data = d.data(forKey: "local.favMeta"),
+           let map = try? JSONDecoder().decode([Int: FavoritePostMeta].self, from: data) {
+            favoriteMetaCache = map
+        }
+    }
+    /// 收藏元信息本地命中：先查持久化缓存，再查浏览历史。
+    func cachedMeta(for postID: Int) -> FavoritePostMeta? {
+        if let hit = favoriteMetaCache[postID], !hit.author.isEmpty { return hit }
+        if let h = history.first(where: { $0.id == postID }), !h.author.isEmpty {
+            return FavoritePostMeta(
+                author: h.author,
+                authorUID: h.authorUID,
+                avatarURL: h.avatarURL,
+                timeText: h.timeText,
+                category: h.category
+            )
+        }
+        return nil
+    }
+    func saveFavoriteMeta(postID: Int, meta: FavoritePostMeta) {
+        favoriteMetaCache[postID] = meta
+        if let data = try? JSONEncoder().encode(favoriteMetaCache) {
+            UserDefaults.standard.set(data, forKey: "local.favMeta")
+        }
     }
     func recordView(_ p: PostSummary) {
         history.removeAll { $0.id == p.id }
@@ -228,6 +319,14 @@ final class LocalStore: ObservableObject {
         let d = UserDefaults.standard
         if let data = try? JSONEncoder().encode(history) { d.set(data, forKey: "local.history") }
         d.set(readOrder, forKey: "local.read")
+        // 顺手沉淀收藏元信息：之后收藏该帖进收藏列表可直接
+        // 回填作者/时间，不必再后台拉详情。无变化不重复写盘。
+        if !p.author.isEmpty {
+            let meta = FavoritePostMeta(author: p.author, authorUID: p.authorUID,
+                                        avatarURL: p.avatarURL, timeText: p.timeText,
+                                        category: p.category)
+            if favoriteMetaCache[p.id] != meta { saveFavoriteMeta(postID: p.id, meta: meta) }
+        }
     }
     func clearHistory() {
         history = []; UserDefaults.standard.removeObject(forKey: "local.history")
