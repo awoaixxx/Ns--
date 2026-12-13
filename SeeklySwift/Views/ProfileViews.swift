@@ -2196,9 +2196,12 @@ struct LevelProgressView: View {
 
     @State private var coin: Int?
     @State private var level: Int?
-    @State private var postEarned: Int = 0
-    @State private var commentEarned: Int = 0
-    @State private var freeFeedUsed: Int = 0
+    /// 官方 /api/progress/today 真实已用数与上限（1.1.37）；
+    /// dailyLoaded 前不展示，避免假 0。
+    @State private var progressData = DailyProgressData(
+        postBonusCount: 0, maxPostBonusCount: 4,
+        commentBonusCount: 0, maxCommentBonusCount: 20,
+        freeLikeUsed: 0, maxFreeLike: 3)
     @State private var loading = false
     @State private var dailyLoaded = false
     @State private var dailyError: String?
@@ -2250,29 +2253,32 @@ struct LevelProgressView: View {
                 }
 
                 if dailyLoaded {
-                    // 2. 今日发帖可得鸡腿
+                    // 2. 今日发帖可得鸡腿（上限用服务端返回值）
                     progressBlock(
                         title: "今日发帖可得鸡腿",
-                        progress: Double(postEarned) / 4.0,
-                        left: "已得 \(postEarned)",
-                        center: "\(postEarned) / 4",
-                        right: "上限 4"
+                        progress: Double(progressData.postBonusCount)
+                            / Double(max(1, progressData.maxPostBonusCount)),
+                        left: "已得 \(progressData.postBonusCount)",
+                        center: "\(progressData.postBonusCount) / \(progressData.maxPostBonusCount)",
+                        right: "上限 \(progressData.maxPostBonusCount)"
                     )
                     // 3. 今日评论可得鸡腿
                     progressBlock(
                         title: "今日评论可得鸡腿",
-                        progress: Double(commentEarned) / 20.0,
-                        left: "已得 \(commentEarned)",
-                        center: "\(commentEarned) / 20",
-                        right: "上限 20"
+                        progress: Double(progressData.commentBonusCount)
+                            / Double(max(1, progressData.maxCommentBonusCount)),
+                        left: "已得 \(progressData.commentBonusCount)",
+                        center: "\(progressData.commentBonusCount) / \(progressData.maxCommentBonusCount)",
+                        right: "上限 \(progressData.maxCommentBonusCount)"
                     )
                     // 4. 今日免费投喂鸡腿
                     progressBlock(
                         title: "今日免费投喂鸡腿",
-                        progress: Double(freeFeedUsed) / 3.0,
-                        left: "已投 \(freeFeedUsed)",
-                        center: "\(freeFeedUsed) / 3",
-                        right: "共 3"
+                        progress: Double(progressData.freeLikeUsed)
+                            / Double(max(1, progressData.maxFreeLike)),
+                        left: "已投 \(progressData.freeLikeUsed)",
+                        center: "\(progressData.freeLikeUsed) / \(progressData.maxFreeLike)",
+                        right: "共 \(progressData.maxFreeLike)"
                     )
                 } else if let dailyError {
                     VStack(alignment: .leading, spacing: 10) {
@@ -2356,12 +2362,9 @@ struct LevelProgressView: View {
                 level = lv
             }
         }
-        // 北京时间当日鸡腿流水统计（纯服务端，无本地计数）
+        // 官方 /api/progress/today 实时进度（1.1.37，不再翻流水）
         do {
-            let daily = try await ActionRepository().todayProgress()
-            postEarned = daily.postEarned
-            commentEarned = daily.commentEarned
-            freeFeedUsed = daily.freeFeedUsed
+            progressData = try await ActionRepository().todayProgress()
             dailyLoaded = true
             dailyError = nil
         } catch {

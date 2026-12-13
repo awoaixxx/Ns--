@@ -604,12 +604,20 @@ actor ImageLoader {
     static let shared = ImageLoader()
     /// 内存缓存上限：最多 200 张 / 约 64MB（按像素字节数计 cost），
     /// NSCache 在内存压力下也会自动淘汰（P2）。
-    private let memory: NSCache<NSString, UIImage> = {
+    /// NSCache 本身线程安全，nonisolated 暴露供同步读缓存：
+    /// RemoteImageView 首帧直接命中，避免滚动复现时闪转圈
+    /// 与高度塌陷（1.1.37 滑到底跳回一楼修复）。
+    nonisolated let memory: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 200
         c.totalCostLimit = 64 * 1024 * 1024
         return c
     }()
+
+    /// 同步读取内存缓存（key 与 image(url:maxPixel:) 一致）。
+    nonisolated func cachedSync(url: String, maxPixel: CGFloat) -> UIImage? {
+        memory.object(forKey: "\(url)|\(Int(maxPixel))" as NSString)
+    }
     private var inflight: [String: Task<UIImage?, Never>] = [:]
     private var running = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []

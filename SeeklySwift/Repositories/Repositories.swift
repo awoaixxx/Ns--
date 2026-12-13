@@ -562,6 +562,16 @@ struct PostRepository {
     }
 }
 
+/// 官方 /api/progress/today 返回的今日进度（已用数 + 当日上限）。
+struct DailyProgressData: Equatable {
+    var postBonusCount: Int
+    var maxPostBonusCount: Int
+    var commentBonusCount: Int
+    var maxCommentBonusCount: Int
+    var freeLikeUsed: Int
+    var maxFreeLike: Int
+}
+
 struct ActionRepository {
     private func post(_ path: String, _ body: [String: Any], referer: String? = nil,
                       csrf: Bool = false) async throws -> Any {
@@ -680,67 +690,33 @@ struct ActionRepository {
         return (records, jsonInt(d, ["total"]) ?? records.count)
     }
 
-    /// 今日鸡腿进度（北京时间自然日，纯服务端）：发帖/评论
-    /// 奖励与免费投喂次数全部聚合真实鸡腿流水
-    /// /api/account/credit/page-N，无任何本地计数。
-    struct DailyCreditProgress {
-        var postEarned: Int = 0
-        var commentEarned: Int = 0
-        var freeFeedUsed: Int = 0
-    }
-
-    func todayProgress() async throws -> DailyCreditProgress {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-        let startOfToday = cal.startOfDay(for: Date())
-
-        var result = DailyCreditProgress()
-        // 最多翻 5 页，遇到早于今日 00:00 的记录即停止。
-        for page in 1...5 {
-            let (records, _) = try await creditRecords(page: page)
-            if records.isEmpty { break }
-            var reachedYesterday = false
-            for r in records {
-                // 时间解析不了的记录不计入今日，避免把旧流水
-                // 误算成今日进度（不编造数值）。
-                guard let d = parseNSDate(r.rawTime) else { continue }
-                if d < startOfToday {
-                    reachedYesterday = true
-                    break
-                }
-                let reason = r.reason.lowercased()
-                if r.diff > 0 {
-                    if reason.contains("评论") || reason.contains("回复")
-                        || reason.contains("comment") || reason.contains("reply") {
-                        result.commentEarned += r.diff
-                    } else if reason.contains("发帖") || reason.contains("主题")
-                        || reason.contains("新帖") || reason.contains("post") {
-                        result.postEarned += r.diff
-                    }
-                }
-                // 免费投喂（1.1.36 纯服务端）：我投出的记录
-                // diff <= 0（免费额度内 0、超额为负；别人投
-                // 给我 diff > 0 不误计），排除内版/私有/签到/
-                // 抽奖/发帖/评论等非投喂理由，命中投喂类
-                // 关键词计 1 次，最终 min(3, …)。
-                let isFeeOrOther = reason.contains("内版") || reason.contains("内板")
-                    || reason.contains("私有") || reason.contains("私密")
-                    || reason.contains("签到") || reason.contains("抽奖")
-                    || reason.contains("发帖") || reason.contains("评论")
-                let isFeedReason = reason.contains("投喂") || reason.contains("加鸡腿")
-                    || reason.contains("鸡腿") || reason.contains("打赏")
-                    || reason.contains("赞赏") || reason.contains("赠送")
-                    || reason.contains("award") || reason.contains("chicken")
-                if r.diff <= 0 && isFeedReason && !isFeeOrOther {
-                    result.freeFeedUsed += 1
-                }
-            }
-            if reachedYesterday || records.count < 20 { break }
+    /// 官方今日进度接口：GET /api/progress/today（对照开源
+    /// 客户端 chentyke/iNod 核实），直接返回发帖/评论/免费
+    /// 投喂的真实已用数与当日上限，不再翻鸡腿流水猜文案
+    /// （1.1.37）。等级/余额仍走 getInfo。
+    func todayProgress() async throws -> DailyProgressData {
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/progress/today",
+            extra: ["Referer": NSConfig.base + "/credit"])
+        try checkSuccess(obj)
+        let root = obj as? [String: Any] ?? [:]
+        // 兼容字段在顶层或包裹在 data 字典内两种形态
+        let d = (root["data"] as? [String: Any]) ?? root
+        guard let postUsed = jsonInt(d, ["postBonusCount", "post_bonus_count"]),
+              let commentUsed = jsonInt(d, ["commentBonusCount", "comment_bonus_count"]),
+              let freeUsed = jsonInt(d, ["freeLikeUsed", "free_like_used"]) else {
+            throw NSErr.msg("今日进度返回字段缺失")
         }
-        result.postEarned = min(4, result.postEarned)
-        result.commentEarned = min(20, result.commentEarned)
-        result.freeFeedUsed = min(3, result.freeFeedUsed)
-        return result
+        let postMax = max(1, jsonInt(d, ["maxPostBonusCount", "max_post_bonus_count"]) ?? 4)
+        let commentMax = max(1, jsonInt(d, ["maxCommentBonusCount", "max_comment_bonus_count"]) ?? 20)
+        let freeMax = max(1, jsonInt(d, ["maxFreeLike", "max_free_like"]) ?? 3)
+        return DailyProgressData(
+            postBonusCount: max(0, postUsed),
+            maxPostBonusCount: postMax,
+            commentBonusCount: max(0, commentUsed),
+            maxCommentBonusCount: commentMax,
+            freeLikeUsed: max(0, freeUsed),
+            maxFreeLike: freeMax)
     }
 
 

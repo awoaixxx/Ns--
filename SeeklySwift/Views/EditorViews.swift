@@ -780,12 +780,30 @@ struct EditorSheet: View {
             .sheet(isPresented: $showNodeImageAuth) {
                 NodeImageAuthSheet { showPhotoPicker = true }
             }
-            .sheet(isPresented: $showVoteCreator) {
-                VoteCreateSheet { voteID in
-                    controller.insert("\nnsapp://vote?id=\(voteID)\n",
-                                      binding: $text)
+            // 发起投票方案 A：居中液态毛玻璃浮窗（替代 Form
+            // sheet，1.1.37），创建逻辑不变。
+            .overlay {
+                if showVoteCreator {
+                    VoteCreateModalView(
+                        onCancel: {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showVoteCreator = false
+                            }
+                        },
+                        onInsert: { voteID in
+                            controller.insert(
+                                "\nnsapp://vote?id=\(voteID)\n",
+                                binding: $text)
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showVoteCreator = false
+                            }
+                        }
+                    )
+                    .zIndex(60)
                 }
             }
+            .animation(.spring(response: 0.3, dampingFraction: 0.86),
+                       value: showVoteCreator)
             .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
@@ -1447,14 +1465,16 @@ private enum NodeImageAuthScripts {
     """
 }
 
-/// 发起投票弹窗：配置标题/选项/多选/公开，创建成功后回调
-/// 投票 ID，由编辑器插入 nsapp://vote?id= 到正文光标处。
-/// 创建失败在弹窗内显示真实错误，不插入无效链接。
-struct VoteCreateSheet: View {
+/// 方案 A：屏幕居中液态毛玻璃「发起投票」浮窗（与发起抽奖
+/// 浮窗同源，替代 1.1.36 的 Form sheet）。配置标题/2–10 个
+/// 选项/多选/公开，创建成功回调投票 ID 由编辑器插入
+/// nsapp://vote?id=；失败在浮窗内显示真实错误，不插入
+/// 无效链接；提交中不可关闭。
+struct VoteCreateModalView: View {
+    var onCancel: () -> Void
     var onInsert: (_ voteID: Int) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var settings: AppSettings
 
+    @EnvironmentObject var settings: AppSettings
     @State private var title = ""
     @State private var options: [String] = ["", ""]
     @State private var multiple = false
@@ -1475,66 +1495,263 @@ struct VoteCreateSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("投票主题") {
-                    TextField("例如：大家目前主力用哪家 VPS？", text: $title)
+        ZStack {
+            // 暗色背景遮罩（点击空白区域可关闭，提交中不可关）
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    if !submitting { onCancel() }
                 }
 
-                Section {
-                    ForEach(options.indices, id: \.self) { idx in
-                        HStack(spacing: 8) {
-                            TextField("选项 \(idx + 1)", text: $options[idx])
-                            if options.count > 2 {
-                                Button(role: .destructive) {
-                                    options.remove(at: idx)
+            // 可滚动居中：键盘弹出缩小安全区后浮窗上移，
+            // 内容超出可滚，输入与「创建并插入」不被键盘遮挡
+            // （与抽奖浮窗同处理）。
+            GeometryReader { geo in
+                ScrollView(.vertical, showsIndicators: false) {
+                    card
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: geo.size.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture { if !submitting { onCancel() } }
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+        }
+        .transition(.opacity)
+    }
+
+    private var card: some View {
+        VStack(spacing: 14) {
+                // 顶栏：渐变徽标 + 标题/副标题 + 圆形关闭按钮
+                HStack(spacing: 10) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            LinearGradient(colors: [settings.accent, .red],
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("发起投票")
+                            .font(settings.font(17, weight: .bold))
+                        Text("创建后不可修改，自动插入正文")
+                            .font(settings.font(11))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        if !submitting { onCancel() }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Color.primary.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(submitting)
+                    .accessibilityLabel("关闭")
+                }
+
+                // 中间内容区可滚动（最多 10 个选项也不会撑爆浮窗或裁切底部按钮）
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        // 1. 投票主题卡
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("投票主题")
+                                .font(settings.font(11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .padding(.leading, 4)
+                            TextField("例如：大家目前主力用哪家 VPS？", text: $title)
+                                .font(settings.font(14, weight: .medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(Color(.systemBackground).opacity(0.9),
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .padding(10)
+                        .background(Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        // 2. 投票选项卡
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("投票选项")
+                                    .font(settings.font(11, weight: .semibold))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text(verbatim: "\(options.count) / 10")
+                                    .font(settings.font(11))
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .padding(.horizontal, 4)
+
+                            ForEach(options.indices, id: \.self) { idx in
+                                HStack(spacing: 8) {
+                                    Text(verbatim: "\(idx + 1)")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(settings.accent)
+                                        .frame(width: 22, height: 22)
+                                        .background(settings.accent.opacity(0.16), in: Circle())
+
+                                    TextField("选项 \(idx + 1)", text: $options[idx])
+                                        .font(settings.font(13.5))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 8)
+                                        .background(Color(.systemBackground).opacity(0.9),
+                                                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                                    if options.count > 2 {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.18)) {
+                                                options.remove(at: idx)
+                                            }
+                                        } label: {
+                                            Image(systemName: "minus")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(.red)
+                                                .frame(width: 24, height: 24)
+                                                .background(Color.red.opacity(0.12), in: Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("删除选项 \(idx + 1)")
+                                    }
+                                }
+                            }
+
+                            if options.count < 10 {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        options.append("")
+                                    }
                                 } label: {
-                                    Image(systemName: "minus.circle.fill")
-                                        .foregroundColor(.red.opacity(0.8))
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 11, weight: .bold))
+                                        Text("添加选项")
+                                            .font(settings.font(12, weight: .semibold))
+                                    }
+                                    .foregroundColor(settings.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                            .foregroundColor(settings.accent.opacity(0.5))
+                                    )
                                 }
                                 .buttonStyle(.plain)
+                                .padding(.top, 2)
                             }
                         }
-                    }
-                    if options.count < 10 {
-                        Button {
-                            options.append("")
-                        } label: {
-                            Label("添加选项", systemImage: "plus.circle")
+                        .padding(10)
+                        .background(Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        // 3. 双列规则开关卡
+                        HStack(spacing: 8) {
+                            ruleToggleCard(
+                                title: "允许多选",
+                                subtitle: multiple ? "可投多项" : "仅限单选",
+                                isOn: $multiple
+                            )
+                            ruleToggleCard(
+                                title: "公开投票人",
+                                subtitle: isPublic ? "可见名单" : "匿名投票",
+                                isOn: $isPublic
+                            )
+                        }
+
+                        if let error {
+                            Text(error)
+                                .font(settings.font(12))
+                                .foregroundColor(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
                         }
                     }
-                } header: {
-                    Text("投票选项（至少 2 项，最多 10 项）")
                 }
+                .frame(maxHeight: 420)
 
-                Section {
-                    Toggle("允许多选", isOn: $multiple)
-                    Toggle("公开投票人（可查看谁投了哪项）", isOn: $isPublic)
-                } footer: {
-                    Text("投票创建后不可修改。点击「创建并插入」后，将自动在正文光标处插入投票链接（nsapp://vote?id=...）。")
-                }
-
-                if let error {
-                    Section {
-                        Text(error).font(.footnote).foregroundColor(.red)
+                // 底部双按钮
+                HStack(spacing: 10) {
+                    Button {
+                        if !submitting { onCancel() }
+                    } label: {
+                        Text("取消")
+                            .font(settings.font(15, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color.primary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                }
-            }
-            .navigationTitle("发起投票")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(submitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(submitting ? "创建中…" : "创建并插入") {
+                    .buttonStyle(.plain)
+                    .disabled(submitting)
+
+                    Button {
                         Task { await submit() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if submitting {
+                                ProgressView().tint(.white).scaleEffect(0.85)
+                            }
+                            Text(submitting ? "创建中…" : "创建并插入")
+                                .font(settings.font(15, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            canSubmit ? settings.accent : settings.accent.opacity(0.42),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
                     }
+                    .buttonStyle(.plain)
                     .disabled(!canSubmit)
                 }
             }
+            .padding(18)
+            .frame(maxWidth: 344)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(Color.white.opacity(0.28), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.22), radius: 28, y: 12)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+            // 卡片本体点击不穿透到遮罩关闭
+            .onTapGesture {}
+    }
+
+    private func ruleToggleCard(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(settings.font(12, weight: .semibold))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(settings.font(10))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 2)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(settings.accent)
+                .scaleEffect(0.82, anchor: .trailing)
         }
-        .presentationDetents([.medium, .large])
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
 
     private func submit() async {
@@ -1549,7 +1766,6 @@ struct VoteCreateSheet: View {
                 isPublic: isPublic
             )
             onInsert(voteID)
-            dismiss()
         } catch {
             self.error = error.localizedDescription
         }

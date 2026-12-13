@@ -525,7 +525,10 @@ struct PostDetailView: View {
             topBar
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // 外层普通 VStack：主楼永远不被懒加载卸载重建，
+                    // 滑到底部不再因主楼图片高度塌陷跳回一楼
+                    // （1.1.37）；仅评论列表在 content 内懒加载。
+                    VStack(alignment: .leading, spacing: 0) {
                         if pullRefreshing && vm.detail != nil {
                             HStack(spacing: 8) {
                                 ProgressView()
@@ -920,6 +923,8 @@ struct PostDetailView: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         Divider()
 
+        // 仅对评论列表使用 LazyVStack，主楼与底部按钮保持稳定高度
+        LazyVStack(alignment: .leading, spacing: 0) {
         ForEach(vm.commentTree(pageMode: settings.commentMode != "scroll")) { c in
             CommentRow(comment: c, postID: d.id,
                        onChanged: {
@@ -946,6 +951,7 @@ struct PostDetailView: View {
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
             Divider().padding(.leading, 16)
+        }
         }
         if settings.commentMode == "scroll" {
             if vm.loadedPages < d.totalPages {

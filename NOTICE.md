@@ -995,3 +995,48 @@ SOFTWARE.
   以真机为准。
 - 沙箱被 Cloudflare 挡，投票接口签名/响应与流水
   真实 reason 措辞验证不了，未真机测过，以真机为准。
+
+## 1.1.37 记录（2026-12-13）
+
+- 按 sry 两份文档（当前版 1.1.36，1.1.29–1.1.36
+  改动不回滚）三项：
+- 发起投票方案 A 居中液态毛玻璃浮窗
+  VoteCreateModalView，替代 1.1.36 的 Form sheet，
+  EditorSheet overlay 居中弹出（最大宽 344、圆角 26、
+  点遮罩/✕/取消收起）；渐变徽标标题栏、投票主题卡、
+  选项卡（2–10 项、编号徽章、删除/虚线添加）、允许多选/
+  公开投票人双列开关卡、取消/创建并插入双按钮；创建
+  逻辑不变（POST /api/vote/info + x-dynamic-sign，
+  成功插入 nsapp://vote?id= 独立成行，失败浮窗内真实
+  错误不插入无效链接，提交中不可关闭）。适配：浮窗外层
+  沿用抽奖浮窗的可滚动居中（GeometryReader + ScrollView
+  + scrollDismissesKeyboard），键盘弹出不遮挡输入与
+  「创建并插入」；卡片本体点击不穿透遮罩。
+- 今日进度改接官方 GET /api/progress/today（对照开源
+  客户端 chentyke/iNod，MIT，核实字段
+  postBonusCount/maxPostBonusCount、
+  commentBonusCount/maxCommentBonusCount、
+  freeLikeUsed/maxFreeLike），不再翻鸡腿流水猜文案，
+  1.1.36 的流水聚合 DailyCreditProgress 删除；兼容字段
+  顶层或 data 包裹、snake_case 兜底，上限缺失兜底
+  4/20/3，字段缺失报错。LevelProgressView 消费
+  DailyProgressData，上限用服务端返回值；等级/余额仍
+  getInfo（PostRepository.user）；dailyLoaded 前不展示
+  不假 0，失败显示原因 + 重试，绑定 session.currentID
+  切号自动重拉（适配：保留现版 coin/level 未知加载中、
+  不兜底假 Lv0/0 与底栏留白，文档 ProfileRepository
+  在现版为 PostRepository.user(uid:)）。
+- 修帖子滑到底部跳回一楼，三处协同：①ImageLoader 的
+  memory 改 nonisolated 并暴露 cachedSync 同步读内存
+  缓存（key 与 image(url:maxPixel:) 一致）；②
+  RemoteImageView 新增 init 首帧同步命中缓存预填
+  image/loadedURL，全局 sizeCache 记住图片尺寸，未出图
+  占位高度复用缓存尺寸（长图折叠/展开、声明宽高、
+  声明小图与私聊关折叠规则与 isLongImage 一致），
+  load() 已加载同图直接返回、仅 URL 真改变才清图；
+  ③PostDetailView 外层 LazyVStack 改普通 VStack 主楼
+  不被卸载重建，仅评论列表包独立 LazyVStack。长图
+  方形折叠/图片预览/楼中楼/连续滚动与翻页不变。
+- 沙箱被 Cloudflare 挡，/api/progress/today 与投票
+  接口真实响应、滑到底修复的真机手感验证不了，未真机
+  测过，以真机为准。

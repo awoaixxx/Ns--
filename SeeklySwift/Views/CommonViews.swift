@@ -246,9 +246,12 @@ struct RemoteImageView: View {
     /// 长图方形折叠只用于帖子正文/评论；私聊气泡等窄容器关掉，
     /// 保持原 maxHeight 封顶显示。
     var allowLongImageFold: Bool = true
+    /// 全局图片尺寸缓存：图片被内存压力回收后占位高度仍保持
+    /// 原尺寸，不塌陷成 120pt 引发滚动跳动（1.1.37）。
+    @MainActor private static var sizeCache: [String: CGSize] = [:]
     @State private var image: UIImage?
     @State private var failed = false
-    @State private var loadedURL = ""
+    @State private var loadedURL: String
     @State private var retryTick = 0
     @State private var showPreview = false
     @State private var containerWidth: CGFloat = 0
@@ -257,6 +260,28 @@ struct RemoteImageView: View {
     @State private var expandedLongImage = false
     /// 方形折叠预览最大边长。
     private let longImageSquareCap: CGFloat = 360
+
+    init(url: String, maxHeight: CGFloat = 420, sticker: Bool = false,
+         declaredWidth: Double? = nil, declaredHeight: Double? = nil,
+         allowLongImageFold: Bool = true) {
+        self.url = url
+        self.maxHeight = maxHeight
+        self.sticker = sticker
+        self.declaredWidth = declaredWidth
+        self.declaredHeight = declaredHeight
+        self.allowLongImageFold = allowLongImageFold
+        // 首帧同步命中内存缓存：滚动复现时直接出图，不闪转圈、
+        // 不塌陷高度（1.1.37 滑到底跳回一楼修复）。
+        let abs = url.hasPrefix("http") ? url
+            : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
+        if let cached = ImageLoader.shared.cachedSync(url: abs, maxPixel: 2400) {
+            _image = State(initialValue: cached)
+            _loadedURL = State(initialValue: url)
+        } else {
+            _image = State(initialValue: nil)
+            _loadedURL = State(initialValue: "")
+        }
+    }
     var body: some View {
         Group {
             if let image, loadedURL == url {
@@ -432,19 +457,56 @@ struct RemoteImageView: View {
         return CGSize(width: width, height: h)
     }
     private var displayHeight: CGFloat {
-        guard let image, loadedURL == url else { return sticker ? 65 : 120 }
         let width = containerWidth > 0
             ? containerWidth : UIScreen.main.bounds.width - 32
-        return resolvedSize(for: image, maxWidth: width).height
+        if let image, loadedURL == url {
+            return resolvedSize(for: image, maxWidth: width).height
+        }
+        // 未出图时优先复用尺寸缓存高度，杜绝 360→120 塌陷；
+        // 长图折叠/展开与声明小图排除规则与 isLongImage 一致。
+        if let cachedSize = Self.sizeCache[absoluteURL], !sticker {
+            let ratio = max(cachedSize.height, 1) / max(cachedSize.width, 1)
+            var w = min(width, max(cachedSize.width, 1))
+            if let dw = declaredWidth, dw > 0 { w = min(width, CGFloat(dw)) }
+            else if let dh = declaredHeight, dh > 0 {
+                w = min(width, CGFloat(dh) / ratio)
+            }
+            let fullH = w * ratio
+            let declaredSmall = (declaredHeight ?? 0) > 0
+                && (declaredHeight ?? 0) <= 60
+            if allowLongImageFold, !declaredSmall, ratio >= 1.5,
+               fullH > min(w, longImageSquareCap) * 1.15 {
+                return expandedLongImage ? fullH : min(w, longImageSquareCap)
+            }
+            return min(fullH, maxHeight)
+        }
+        return sticker ? 65 : 120
     }
     private func load() async {
-        // 换 URL 先重置状态，不闪上一张图/旧失败态，长图展开态一并清。
+        // 已加载同一张图绝不再置 nil，避免重闪转圈与滚动跳动
+        // （1.1.37）；仅 URL 真的改变时才重置，不闪上一张图。
+        if image != nil, loadedURL == url {
+            if let image { Self.sizeCache[absoluteURL] = image.size }
+            return
+        }
         let requested = url
-        image = nil; failed = false; loadedURL = ""; expandedLongImage = false
-        // maxPixel 1200→2400：避免超长测评图下采样过狠小字发虚，
+        if loadedURL != requested {
+            image = nil; loadedURL = ""; expandedLongImage = false
+        }
+        failed = false
+        // 首帧未命中时再同步查一次内存缓存（可能刚被别处加载）。
+        if let cached = ImageLoader.shared.cachedSync(
+            url: absoluteURL, maxPixel: 2400) {
+            Self.sizeCache[absoluteURL] = cached.size
+            image = cached
+            loadedURL = requested
+            return
+        }
+        // maxPixel 2400：避免超长测评图下采样过狠小字发虚，
         // 普通小图不会被放大。
         let result = await ImageLoader.shared.image(url: absoluteURL, maxPixel: 2400)
         guard !Task.isCancelled, requested == url else { return }
+        if let result { Self.sizeCache[absoluteURL] = result.size }
         image = result
         loadedURL = requested
         failed = result == nil
