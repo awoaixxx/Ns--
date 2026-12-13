@@ -530,22 +530,13 @@ struct BlocksView: View {
                                  color: done ? .secondary : .primary)
                     }.padding(.leading, 6)
                 case .details(let title):
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(title, systemImage: "chevron.right.circle")
-                            .font(settings.font(16, weight: .semibold))
-                        richView(richText(b), size: 15, color: .secondary)
-                            .padding(.leading, 14)
+                    CollapsibleDetailsBlock(title: title) {
+                        containerBody(b, size: 15, color: .secondary)
                     }
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.secondary.opacity(0.07)).cornerRadius(8)
-                case .callout(let type):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(type).font(settings.font(14, weight: .bold)).foregroundColor(.orange)
-                        richView(richText(b), size: 15)
+                case .callout(let rawMeta):
+                    CalloutBlockView(rawMeta: rawMeta) {
+                        containerBody(b, size: 15)
                     }
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.08)).cornerRadius(8)
-                    .overlay(Rectangle().fill(Color.orange).frame(width: 3), alignment: .leading)
                 }
             }
         }
@@ -588,6 +579,207 @@ struct BlocksView: View {
     /// 邮箱（@ 前是字母数字/./%）、行内代码、已有链接里的 @ 不误伤。
     private func richText(_ b: ContentBlock) -> AttributedString {
         RichTextStyle.attributed(b.text, mentions: b.mentions)
+    }
+    /// 折叠/Callout 正文：解析层把图片编码成 Markdown 图片行，
+    /// 这里拆行出图（点击预览与正文图一致），文本段走富文本
+    /// （@/链接行为与正文一致）。
+    @ViewBuilder
+    private func containerBody(_ b: ContentBlock, size: CGFloat,
+                               color: Color = .primary) -> some View {
+        let segments = Self.bodySegments(b.text)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
+                switch seg {
+                case .text(let t):
+                    richView(RichTextStyle.attributed(t, mentions: b.mentions),
+                             size: size, color: color)
+                case .image(let u):
+                    let low = u.lowercased()
+                    RemoteImageView(url: u,
+                                    sticker: low.contains("/sticker/")
+                                        || low.contains("/emoji/"))
+                }
+            }
+        }
+    }
+    private enum BodySegment {
+        case text(String)
+        case image(String)
+    }
+    private static func bodySegments(_ text: String) -> [BodySegment] {
+        var out: [BodySegment] = []
+        var buf: [String] = []
+        func flush() {
+            let t = buf.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { out.append(.text(t)) }
+            buf = []
+        }
+        for line in text.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("!["), let mid = t.range(of: "]("), t.hasSuffix(")") {
+                let u = String(t[mid.upperBound..<t.index(before: t.endIndex)])
+                    .trimmingCharacters(in: .whitespaces)
+                if !u.isEmpty {
+                    flush()
+                    out.append(.image(u))
+                    continue
+                }
+            }
+            buf.append(line)
+        }
+        flush()
+        return out
+    }
+}
+
+// MARK: - 折叠块与 Callout 提示框（post-255160 五色规范）
+// 折叠状态是块内 @State，块 id 每次解析新生成，状态不串帖、
+// 刷新后回默认（details 收起，Callout 按 +/- 决定）。
+private struct CollapsibleDetailsBlock<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    @EnvironmentObject var settings: AppSettings
+    @State private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    Text(title)
+                        .font(settings.font(15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.leading)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider().padding(.horizontal, 12)
+                content()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+private struct CalloutBlockView<Content: View>: View {
+    let rawMeta: String
+    @ViewBuilder let content: () -> Content
+    @EnvironmentObject var settings: AppSettings
+    @State private var isExpanded: Bool
+
+    private let kind: String
+    private let displayTitle: String
+    private let collapsible: Bool
+
+    init(rawMeta: String, @ViewBuilder content: @escaping () -> Content) {
+        self.rawMeta = rawMeta
+        self.content = content
+
+        // meta 编码：NOTE / NOTE-（默认收起）/ NOTE+（默认展开
+        // 可折叠）/ NOTE+|自定义标题，解析层与 Markdown 预览共用。
+        let parts = rawMeta.split(separator: "|", maxSplits: 1).map(String.init)
+        var head = parts.first ?? "NOTE"
+        var fold: Character? = nil
+        if head.hasSuffix("+") || head.hasSuffix("-") {
+            fold = head.removeLast()
+        }
+        let upper = head.trimmingCharacters(in: .whitespaces).uppercased()
+        self.kind = upper
+        self.collapsible = (fold != nil)
+        self._isExpanded = State(initialValue: fold != "-")
+
+        if parts.count > 1, !parts[1].isEmpty {
+            self.displayTitle = parts[1]
+        } else {
+            switch upper {
+            case "NOTE": self.displayTitle = "Note"
+            case "TIP": self.displayTitle = "Tip"
+            case "IMPORTANT": self.displayTitle = "Important"
+            case "WARNING": self.displayTitle = "Warning"
+            case "CAUTION": self.displayTitle = "Caution"
+            default: self.displayTitle = upper.isEmpty ? "Note" : upper
+            }
+        }
+    }
+
+    private var accentColor: Color {
+        switch kind {
+        case "NOTE": return Color(red: 9/255, green: 105/255, blue: 218/255)
+        case "TIP": return Color(red: 26/255, green: 127/255, blue: 55/255)
+        case "IMPORTANT": return Color(red: 130/255, green: 80/255, blue: 223/255)
+        case "WARNING": return Color(red: 154/255, green: 103/255, blue: 0/255)
+        case "CAUTION": return Color(red: 207/255, green: 34/255, blue: 46/255)
+        default: return .orange
+        }
+    }
+
+    private var iconName: String {
+        switch kind {
+        case "NOTE": return "info.circle"
+        case "TIP": return "lightbulb"
+        case "IMPORTANT": return "exclamationmark.bubble"
+        case "WARNING": return "exclamationmark.triangle"
+        case "CAUTION": return "exclamationmark.octagon"
+        default: return "info.circle"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if collapsible {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+                } label: {
+                    headerRow
+                }
+                .buttonStyle(.plain)
+            } else {
+                headerRow
+            }
+            if isExpanded {
+                content()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(accentColor.opacity(0.06))
+        .overlay(Rectangle().fill(accentColor).frame(width: 4), alignment: .leading)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(accentColor)
+            Text(displayTitle)
+                .font(settings.font(14, weight: .bold))
+                .foregroundColor(accentColor)
+            Spacer()
+            if collapsible {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(accentColor.opacity(0.8))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -1352,17 +1544,27 @@ enum MarkdownRender {
             }
             if t == ":::" { continue }
             if t.hasPrefix("> [!"), let close = t.range(of: "]") {
-                let type = String(t[t.index(t.startIndex, offsetBy: 4)..<close.lowerBound])
+                // > [!NOTE] / > [!NOTE]- 默认收起 / > [!NOTE]+ 默认展开
+                // 可折叠 / > [!CAUTION] 自定义标题，编码与解析层一致。
+                let rawType = String(t[t.index(t.startIndex, offsetBy: 4)..<close.lowerBound])
+                    .uppercased()
+                let after = String(t[close.upperBound...])
+                var foldFlag = ""
+                var titlePart = after
+                if after.hasPrefix("+") || after.hasPrefix("-") {
+                    foldFlag = String(after.prefix(1))
+                    titlePart = String(after.dropFirst())
+                }
+                let customTitle = titlePart.trimmingCharacters(in: .whitespaces)
+                let meta = customTitle.isEmpty ? "\(rawType)\(foldFlag)"
+                    : "\(rawType)\(foldFlag)|\(customTitle)"
                 var body: [String] = []
-                let rest = String(t[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "+- "))
-                if !rest.isEmpty { body.append(rest) }
                 while i < lines.count {
                     let lt = lines[i].trimmingCharacters(in: .whitespaces)
                     guard lt.hasPrefix(">") else { break }
                     body.append(String(lt.dropFirst()).trimmingCharacters(in: .whitespaces)); i += 1
                 }
-                out.append(ContentBlock(kind: .callout(type), text: body.joined(separator: "\n")))
+                out.append(ContentBlock(kind: .callout(meta), text: body.joined(separator: "\n")))
                 continue
             }
             if t.hasPrefix("$$") {
@@ -1376,7 +1578,9 @@ enum MarkdownRender {
                 }
                 continue
             }
-            if t.hasPrefix("#### ") { out.append(ContentBlock(kind: .heading(4), text: String(t.dropFirst(5)))) }
+            if t.hasPrefix("###### ") { out.append(ContentBlock(kind: .heading(6), text: String(t.dropFirst(7)))) }
+            else if t.hasPrefix("##### ") { out.append(ContentBlock(kind: .heading(5), text: String(t.dropFirst(6)))) }
+            else if t.hasPrefix("#### ") { out.append(ContentBlock(kind: .heading(4), text: String(t.dropFirst(5)))) }
             else if t.hasPrefix("### ") { out.append(ContentBlock(kind: .heading(3), text: String(t.dropFirst(4)))) }
             else if t.hasPrefix("## ") { out.append(ContentBlock(kind: .heading(2), text: String(t.dropFirst(3)))) }
             else if t.hasPrefix("# ") { out.append(ContentBlock(kind: .heading(1), text: String(t.dropFirst(2)))) }
@@ -1384,8 +1588,18 @@ enum MarkdownRender {
             else if t.hasPrefix("- [x] ") || t.hasPrefix("- [X] ") {
                 out.append(ContentBlock(kind: .taskItem(true), text: String(t.dropFirst(6))))
             }
-            else if t.hasPrefix("> ") || t == ">" {
-                out.append(ContentBlock(kind: .quote, text: t == ">" ? "" : String(t.dropFirst(2))))
+            else if t.hasPrefix(">") {
+                // 嵌套引用 >> / >>>：剥全部行首 >，层级以 › 标记。
+                var rest = t
+                var level = 0
+                while rest.hasPrefix(">") {
+                    level += 1
+                    rest = String(rest.dropFirst())
+                    if rest.hasPrefix(" ") { rest = String(rest.dropFirst()) }
+                }
+                let marker = level > 1
+                    ? String(repeating: "› ", count: level - 1) : ""
+                out.append(ContentBlock(kind: .quote, text: marker + rest))
             }
             else if t == "---" || t == "***" { out.append(ContentBlock(kind: .divider, text: "")) }
             else if t.hasPrefix("- ") || t.hasPrefix("* ") { out.append(ContentBlock(kind: .listItem, text: "• " + String(t.dropFirst(2)))) }

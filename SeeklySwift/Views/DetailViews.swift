@@ -387,6 +387,11 @@ struct PostDetailView: View {
     @StateObject private var vm: DetailViewModel
     @State private var showEditPost = false
     @State private var showLotterySheet = false
+    /// 评论「重新编辑」/「回复某楼」弹窗提升到详情根视图：
+    /// 原先挂在 LazyVStack 内的 CommentRow 上，键盘弹出改安全区
+    /// 触发行重建，编辑器第一响应者被打断，键盘闪退、界面闪烁。
+    @State private var editingComment: CommentItem?
+    @State private var replyingComment: CommentItem?
     @State private var highlightedFloor: Int? = nil
     @State private var didJumpToInitialFloor = false
     @State private var pendingReaction: ReactionConfirm?
@@ -566,6 +571,28 @@ struct PostDetailView: View {
                         await vm.refreshLatest(
                             pageMode: settings.commentMode != "scroll")
                     }
+                }
+            }
+        }
+        .sheet(item: $editingComment) { c in
+            EditorSheet(mode: .edit(commentID: c.id, initial: c.rawText)) {
+                Task {
+                    await vm.refreshLatest(
+                        pageMode: settings.commentMode != "scroll")
+                }
+            }
+        }
+        .sheet(item: $replyingComment) { c in
+            // 回复某楼预填 @作者 [#楼层](链接) 前缀（站点/NS Connect
+            // 的回复格式），发出去才形成楼中楼关系。
+            EditorSheet(mode: .reply(
+                postID: summary.id,
+                initial: "@\(c.author) [#\(c.floor)](/post-\(summary.id)-\((max(c.floor, 1) - 1) / 10 + 1)#\(c.floor)) ",
+                expandFormats: false
+            )) {
+                Task {
+                    await vm.refreshLatest(
+                        pageMode: settings.commentMode != "scroll")
                 }
             }
         }
@@ -758,6 +785,8 @@ struct PostDetailView: View {
                                    pageMode: settings.commentMode != "scroll")
                            }
                        },
+                       onEdit: { editingComment = $0 },
+                       onReplyComment: { replyingComment = $0 },
                        onMention: { target = .mention(uid: $0, name: $1) },
                        onPost: { target = .post(pid: $0) },
                        onReacted: { cid, kind, remove, current in
@@ -981,6 +1010,10 @@ struct CommentRow: View {
     /// toast 上抛给详情页非模态 banner，避免与 ReactionBar
     /// 确认 alert 冲突丢提示（本行不再自带 toast alert）。
     var onToast: ((String) -> Void)? = nil
+    /// 重新编辑/回复某楼上抛详情根视图弹 sheet（脱离 LazyVStack，
+    /// 防键盘弹出时行重建打断第一响应者）。
+    var onEdit: ((CommentItem) -> Void)? = nil
+    var onReplyComment: ((CommentItem) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -994,14 +1027,14 @@ struct CommentRow: View {
     @EnvironmentObject var session: SessionStore
     @State private var showLogin = false
     @State private var expanded: Bool
-    @State private var showEdit = false
-    @State private var showReply = false
     @State private var showShare = false
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
          onPost: ((Int) -> Void)? = nil,
          onReacted: ((Int, ReactionKind, Bool, Int?) -> Void)? = nil,
          onToast: ((String) -> Void)? = nil,
+         onEdit: ((CommentItem) -> Void)? = nil,
+         onReplyComment: ((CommentItem) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil,
          highlightedFloor: Int? = nil,
          autoExpandForFloor: Int? = nil) {
@@ -1010,6 +1043,8 @@ struct CommentRow: View {
         self.onPost = onPost
         self.onReacted = onReacted
         self.onToast = onToast
+        self.onEdit = onEdit
+        self.onReplyComment = onReplyComment
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         self.highlightedFloor = highlightedFloor
         self.autoExpandForFloor = autoExpandForFloor
@@ -1076,11 +1111,11 @@ struct CommentRow: View {
                 Spacer()
                 Button { showShare = true } label: { Image(systemName: "arrowshape.turn.up.right") }
                 Menu {
-                    Button { showReply = true } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
+                    Button { onReplyComment?(comment) } label: { Label("回复", systemImage: "arrowshape.turn.up.left") }
                     // 重新编辑只对自己的评论显示。
                     if let authorUID = comment.authorUID,
                        authorUID == session.currentUser?.uid {
-                        Button { showEdit = true } label: { Label("重新编辑", systemImage: "pencil") }
+                        Button { onEdit?(comment) } label: { Label("重新编辑", systemImage: "pencil") }
                     }
                     Button {
                         UIPasteboard.general.string = comment.rawText; onToast?("已复制")
@@ -1129,7 +1164,7 @@ struct CommentRow: View {
                 fontSize: 14,
                 isLoggedIn: session.isLoggedIn || session.currentUser != nil,
                 trailingLabel: settings.t("回复"),
-                onTrailingTap: { showReply = true },
+                onTrailingTap: { onReplyComment?(comment) },
                 onRequireLogin: { showLogin = true },
                 onReacted: { kind, remove, current in
                     if let cid = comment.commentID {
@@ -1153,6 +1188,8 @@ struct CommentRow: View {
                                            onChanged: onChanged,
                                            onMention: onMention, onPost: onPost,
                                            onReacted: onReacted, onToast: onToast,
+                                           onEdit: onEdit,
+                                           onReplyComment: onReplyComment,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID,
@@ -1189,16 +1226,6 @@ struct CommentRow: View {
                 : Color.clear
         )
         .animation(.easeOut(duration: 0.35), value: highlightedFloor)
-        .sheet(isPresented: $showEdit) {
-            EditorSheet(mode: .edit(commentID: comment.id, initial: comment.rawText)) { onChanged() }
-        }
-        .sheet(isPresented: $showReply) {
-            // 回复某楼预填 @作者 [#楼层](链接) 前缀（站点/NS Connect
-            // 的回复格式），发出去才形成楼中楼关系。
-            EditorSheet(mode: .reply(postID: postID,
-                                     initial: "@\(comment.author) [#\(comment.floor)](/post-\(postID)-\((max(comment.floor, 1) - 1) / 10 + 1)#\(comment.floor)) ",
-                                     expandFormats: false)) { onChanged() }
-        }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: ["\(comment.author)：\(comment.rawText)\n\(NSConfig.base)/post-\(postID)-1"])
         }
@@ -1510,11 +1537,36 @@ private enum PostPDFExporter {
         func absolute(_ u: String) -> String {
             u.hasPrefix("http") ? u : (u.hasPrefix("//") ? "https:" + u : NSConfig.base + u)
         }
+        /// 正文文本里的 Markdown 图片行 URL（折叠/Callout 内图片编码）。
+        func markdownImageURLs(in text: String) -> [String] {
+            text.components(separatedBy: "\n").compactMap { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                guard t.hasPrefix("!["), let mid = t.range(of: "]("),
+                      t.hasSuffix(")") else { return nil }
+                let u = String(t[mid.upperBound..<t.index(before: t.endIndex)])
+                    .trimmingCharacters(in: .whitespaces)
+                return u.isEmpty ? nil : u
+            }
+        }
+        func textWithoutMarkdownImages(_ text: String) -> String {
+            text.components(separatedBy: "\n").filter { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return !(t.hasPrefix("![") && t.contains("](") && t.hasSuffix(")"))
+            }.joined(separator: "\n")
+        }
         var imageURLs = Set<String>()
         func collect(_ blocks: [ContentBlock]) {
             for b in blocks {
                 if let u = b.imageURL { imageURLs.insert(absolute(u)) }
-                if case .tabs(let tabs) = b.kind { for t in tabs { collect(t.blocks) } }
+                // 折叠/Callout 正文里的图片以 Markdown 图片行编码，一并收集。
+                switch b.kind {
+                case .details, .callout:
+                    for u in markdownImageURLs(in: b.text) { imageURLs.insert(absolute(u)) }
+                case .tabs(let tabs):
+                    for t in tabs { collect(t.blocks) }
+                default:
+                    break
+                }
             }
         }
         collect(detail.blocks)
@@ -1638,6 +1690,19 @@ private enum PostPDFExporter {
                 y += spacing
             }
 
+            func drawImage(url rawU: String, sticker: Bool, indent: CGFloat) {
+                guard let img = images[absolute(rawU)] else { return }
+                let maxImgW = min(contentW - indent, sticker ? 65 : contentW - indent)
+                let maxImgH: CGFloat = sticker ? 65 : 340
+                let ratio = min(maxImgW / max(img.size.width, 1),
+                                maxImgH / max(img.size.height, 1), 1)
+                let drawW = max(24, img.size.width * ratio)
+                let drawH = max(24, img.size.height * ratio)
+                ensureSpace(drawH + 10)
+                img.draw(in: CGRect(x: margin + indent, y: y, width: drawW, height: drawH))
+                y += drawH + 10
+            }
+
             func drawBlocks(_ blocks: [ContentBlock], indent: CGFloat = 0) {
                 for b in blocks {
                     switch b.kind {
@@ -1653,15 +1718,29 @@ private enum PostPDFExporter {
                     case .quote:
                         drawText(b.text, font: .systemFont(ofSize: 12), color: .secondaryLabel,
                                  indent: indent, spacingAfter: 8, leftBar: .systemOrange)
-                    case .callout(let type):
-                        drawText("[\(type)] \(b.text)", font: .systemFont(ofSize: 12),
+                    case .callout(let meta):
+                        // meta 形如 NOTE / NOTE- / NOTE+|自定义标题，PDF 只印标题。
+                        let headParts = meta.split(separator: "|", maxSplits: 1).map(String.init)
+                        var head = headParts.first ?? "NOTE"
+                        if head.hasSuffix("+") || head.hasSuffix("-") { head.removeLast() }
+                        let calloutTitle = headParts.count > 1 && !headParts[1].isEmpty
+                            ? headParts[1] : head
+                        drawText("[\(calloutTitle)] \(textWithoutMarkdownImages(b.text))",
+                                 font: .systemFont(ofSize: 12),
                                  indent: indent, spacingAfter: 8,
                                  background: UIColor.systemOrange.withAlphaComponent(0.08),
                                  leftBar: .systemOrange)
+                        for u in markdownImageURLs(in: b.text) {
+                            drawImage(url: u, sticker: false, indent: indent)
+                        }
                     case .details(let title):
-                        drawText("\(title)\n\(b.text)", font: .systemFont(ofSize: 12),
+                        drawText("\(title)\n\(textWithoutMarkdownImages(b.text))",
+                                 font: .systemFont(ofSize: 12),
                                  color: .secondaryLabel, indent: indent, spacingAfter: 8,
                                  background: UIColor.secondarySystemBackground)
+                        for u in markdownImageURLs(in: b.text) {
+                            drawImage(url: u, sticker: false, indent: indent)
+                        }
                     case .tabs(let tabs):
                         for tab in tabs {
                             drawText("【\(tab.title)】", font: .boldSystemFont(ofSize: 12),
@@ -1671,16 +1750,9 @@ private enum PostPDFExporter {
                     case .divider:
                         drawDivider(spacing: 8)
                     case .image:
-                        guard let rawU = b.imageURL, let img = images[absolute(rawU)] else { continue }
-                        let maxImgW = min(contentW - indent, b.sticker ? 65 : contentW - indent)
-                        let maxImgH: CGFloat = b.sticker ? 65 : 340
-                        let ratio = min(maxImgW / max(img.size.width, 1),
-                                        maxImgH / max(img.size.height, 1), 1)
-                        let drawW = max(24, img.size.width * ratio)
-                        let drawH = max(24, img.size.height * ratio)
-                        ensureSpace(drawH + 10)
-                        img.draw(in: CGRect(x: margin + indent, y: y, width: drawW, height: drawH))
-                        y += drawH + 10
+                        if let rawU = b.imageURL {
+                            drawImage(url: rawU, sticker: b.sticker, indent: indent)
+                        }
                     }
                 }
             }

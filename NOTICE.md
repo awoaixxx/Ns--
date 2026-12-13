@@ -796,3 +796,42 @@ SOFTWARE.
   NodeImage、分类/可见等级、编辑回填保留；@ 可手动
   输入，提及按钮按文档移除。
 - 视觉与编辑效果沙箱验证不了，以真机为准。
+
+## 1.1.32 记录（2026-12-13）
+
+- 按 sry 文档（基线 ddbe86d v1.1.28，当前版 1.1.31
+  底栏正圆/横幅紧凑/一键抽奖/刷新胶囊/收藏去头像/
+  顶栏完全隐藏/编辑栏重构不回滚）四项：
+- 修「重新编辑」键盘闪退/界面闪烁：评论编辑与回复某楼
+  弹窗从 LazyVStack 内的 CommentRow 提升到 PostDetailView
+  根视图（editingComment/replyingComment sheet(item:)），
+  回调上抛、子楼递归透传；保存后 refreshLatest 不变。
+- 编辑栏：折叠模板改官方 ::: details 带空格写法（覆盖
+  1.1.31 的 :::details，点击展开详细内容/这里是被隐藏
+  的内容，选区落在正文）；标题/引用点击递增嵌套
+  （cycleLinePrefix，标题 # 1–6 级、引用 > 1–3 级，
+  到上限再点清除）；补齐 5 种 Callout「提示框」菜单
+  （NOTE/TIP/IMPORTANT/WARNING/CAUTION 含自定义标题，
+  及 - 默认收起 / + 默认展开可折叠）。1.1.31 按当时
+  文档移除提示，本版按新文档加回 Callout；公式/@提及
+  按钮等其他已移除项未加回。适配：展开网格加提示框
+  后仍 4×3 共 12 项，预览（回复模式）/粗斜体（发帖
+  模式）移常驻底栏横向行末尾。
+- 解析层：blockKids 补 details；div/details/blockquote
+  识别 Callout（data-callout/data-callout-type、
+  callout-*/markdown-alert-*/alert-* 类名，details 的
+  open 决定 +/-，标题取 callout-title/markdown-alert-
+  title/summary）；普通 <details> 取 summary 为标题。
+  适配补强：正文图片以 Markdown 图片行编码进块内、
+  渲染层拆行出图，文末图片兜底去重识别该编码，
+  图片不外泄到帖子底部、折叠收起不露图；@/链接
+  经 inlineText 保留，行为与正文一致。
+- 渲染层：details 可点击折叠/展开（chevron 旋转）；
+  Callout 5 色（NOTE 蓝/TIP 绿/IMPORTANT 紫/WARNING
+  黄/CAUTION 红）+ 图标 + 自定义标题，+/- 可折叠
+  （- 默认收起、+ 默认展开）；Markdown 预览同步解析
+  +/- 与自定义标题，并补 #####/###### 标题与 >>/>>>
+  嵌套引用预览；PDF 导出 Callout 只印标题、折叠/
+  Callout 内图片一并收集绘制。折叠状态块内 @State，
+  不串帖。
+- 沙箱验证不了真机效果，以真机为准。

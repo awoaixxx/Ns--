@@ -92,6 +92,80 @@ final class EditorController: ObservableObject {
         }
         tv.becomeFirstResponder()
     }
+    /// 多级行首前缀递增（标题 `#` 1–6 级、嵌套引用 `>` 1–3 级）：
+    /// 每次点击增加一级，达到上限后再点一次清除前缀回到普通正文。
+    /// 旧 linePrefix 第二次点击就整段删掉，标题/引用没法递增嵌套。
+    func cycleLinePrefix(symbol: Character, maxLevel: Int, placeholder: String,
+                         binding: Binding<String>) {
+        let symStr = String(symbol)
+        guard let tv = textView else {
+            binding.wrappedValue += "\n\(symStr) \(placeholder)"
+            return
+        }
+        let ns = tv.text as NSString
+        var range = tv.selectedRange
+        if range.location == NSNotFound { range = NSRange(location: ns.length, length: 0) }
+        let lineRange = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: 0))
+        let line = ns.substring(with: lineRange)
+
+        // 统计当前行首连续 symbol 数量及紧随的单个空格
+        var level = 0
+        var idx = line.startIndex
+        while idx < line.endIndex && line[idx] == symbol {
+            level += 1
+            idx = line.index(after: idx)
+        }
+        var existingPrefixLen = level
+        if level > 0, idx < line.endIndex, line[idx] == " " {
+            existingPrefixLen += 1
+        }
+
+        if level == 0 {
+            let newPrefix = "\(symStr) "
+            let newPrefixLen = (newPrefix as NSString).length
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let ins = newPrefix + placeholder
+                let new = ns.replacingCharacters(
+                    in: NSRange(location: lineRange.location, length: 0), with: ins)
+                tv.text = new
+                binding.wrappedValue = new
+                tv.selectedRange = NSRange(
+                    location: lineRange.location + newPrefixLen,
+                    length: (placeholder as NSString).length)
+            } else {
+                let new = ns.replacingCharacters(
+                    in: NSRange(location: lineRange.location, length: 0), with: newPrefix)
+                tv.text = new
+                binding.wrappedValue = new
+                tv.selectedRange = NSRange(
+                    location: range.location + newPrefixLen,
+                    length: range.length)
+            }
+        } else if level < maxLevel {
+            let newPrefix = String(repeating: symStr, count: level + 1) + " "
+            let newPrefixLen = (newPrefix as NSString).length
+            let new = ns.replacingCharacters(
+                in: NSRange(location: lineRange.location, length: existingPrefixLen),
+                with: newPrefix)
+            tv.text = new
+            binding.wrappedValue = new
+            let delta = newPrefixLen - existingPrefixLen
+            tv.selectedRange = NSRange(
+                location: max(lineRange.location, range.location + delta),
+                length: range.length)
+        } else {
+            // 达到最大层级后再次点击：清除前缀
+            let new = ns.replacingCharacters(
+                in: NSRange(location: lineRange.location, length: existingPrefixLen),
+                with: "")
+            tv.text = new
+            binding.wrappedValue = new
+            tv.selectedRange = NSRange(
+                location: max(lineRange.location, range.location - existingPrefixLen),
+                length: range.length)
+        }
+        tv.becomeFirstResponder()
+    }
     func insert(_ s: String, binding: Binding<String>, selectRange: NSRange? = nil) {
         guard let tv = textView else { binding.wrappedValue += s; return }
         let ns = tv.text as NSString
@@ -151,10 +225,10 @@ struct MarkdownToolbar: View {
                     spacing: 8
                 ) {
                     gridTool("textformat.size", "标题") {
-                        controller.linePrefix("## ", placeholder: "标题", binding: $text)
+                        controller.cycleLinePrefix(symbol: "#", maxLevel: 6, placeholder: "标题", binding: $text)
                     }
                     gridTool("text.quote", "引用") {
-                        controller.linePrefix("> ", placeholder: "引用文字", binding: $text)
+                        controller.cycleLinePrefix(symbol: ">", maxLevel: 3, placeholder: "引用文字", binding: $text)
                     }
                     gridTool("curlybraces", "代码块") {
                         controller.insert("\n```\n代码\n```\n", binding: $text,
@@ -183,10 +257,12 @@ struct MarkdownToolbar: View {
                         )
                     }
                     gridTool("rectangle.compress.vertical", "折叠") {
+                        // NodeSeek 必须带空格 ::: details，去空格服务端
+                        // 不识别成 <details>（本版文档覆盖 1.1.31 模板）。
                         controller.insert(
-                            "\n:::details 点击展开\n折叠内容\n:::\n",
+                            "\n::: details 点击展开详细内容\n这里是被隐藏的内容\n:::\n",
                             binding: $text,
-                            selectRange: NSRange(location: 17, length: 4)
+                            selectRange: NSRange(location: 22, length: 9)
                         )
                     }
                     gridTool("rectangle.split.2x1", "Tabs") {
@@ -196,15 +272,54 @@ struct MarkdownToolbar: View {
                             selectRange: NSRange(location: 24, length: 3)
                         )
                     }
+                    // Callout 提示框（post-255160 实测 5 种 + +/- 折叠）：
+                    // 1.1.31 按当时文档移除提示，本版文档补齐菜单与渲染。
+                    Menu {
+                        Button("NOTE（注意 · 蓝）") {
+                            controller.insert("\n> [!NOTE]\n> 注意内容\n", binding: $text,
+                                              selectRange: NSRange(location: 13, length: 4))
+                        }
+                        Button("TIP（提示 · 绿）") {
+                            controller.insert("\n> [!TIP]\n> 提示内容\n", binding: $text,
+                                              selectRange: NSRange(location: 12, length: 4))
+                        }
+                        Button("IMPORTANT（重要 · 紫）") {
+                            controller.insert("\n> [!IMPORTANT]\n> 重要内容\n", binding: $text,
+                                              selectRange: NSRange(location: 18, length: 4))
+                        }
+                        Button("WARNING（警告 · 黄）") {
+                            controller.insert("\n> [!WARNING]\n> 警告内容\n", binding: $text,
+                                              selectRange: NSRange(location: 16, length: 4))
+                        }
+                        Button("CAUTION（警示 · 红）") {
+                            controller.insert("\n> [!CAUTION] 自定义标题\n> 警示内容\n", binding: $text,
+                                              selectRange: NSRange(location: 22, length: 4))
+                        }
+                        Divider()
+                        Button("默认收起（-）") {
+                            controller.insert("\n> [!NOTE]-\n> 默认折叠内容\n", binding: $text,
+                                              selectRange: NSRange(location: 14, length: 6))
+                        }
+                        Button("默认展开可折叠（+）") {
+                            controller.insert("\n> [!WARNING]+\n> 默认展开可折叠内容\n", binding: $text,
+                                              selectRange: NSRange(location: 17, length: 9))
+                        }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.bubble")
+                                .font(.system(size: 16, weight: .medium))
+                            Text("提示框")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .foregroundColor(.primary)
+                        .background(Color.primary.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                     gridTool("minus", "分割线") {
                         controller.insert("\n---\n", binding: $text)
-                    }
-                    if showPreviewButton {
-                        gridTool("eye", "预览") { onPreview() }
-                    } else {
-                        gridTool("bold.italic.underline", "粗斜体") {
-                            controller.wrap("***", "***", placeholder: "重点文字", binding: $text)
-                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -233,6 +348,15 @@ struct MarkdownToolbar: View {
                         }
                         quickTool("chevron.left.forwardslash.chevron.right", label: "代码") {
                             controller.wrap("`", "`", placeholder: "code", binding: $text)
+                        }
+                        // 预览（回复模式）/粗斜体（发帖模式）移常驻栏末尾，
+                        // 展开网格加提示框后仍整齐 4×3 共 12 项。
+                        if showPreviewButton {
+                            quickTool("eye", label: "预览") { onPreview() }
+                        } else {
+                            quickTool("bold.italic.underline", label: "粗斜体") {
+                                controller.wrap("***", "***", placeholder: "重点文字", binding: $text)
+                            }
                         }
                     }
                     .padding(.leading, 8)

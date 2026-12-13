@@ -390,7 +390,7 @@ enum HTMLParse {
         /// 直接文本先发，顺序不乱、段落不丢。
         func emitMixed(_ child: Element) {
             let blockKids = child.children().contains {
-                ["p","div","section","article","table","pre","ul","ol","blockquote","h1","h2","h3","h4","h5","h6"]
+                ["p","div","section","article","table","pre","ul","ol","blockquote","details","h1","h2","h3","h4","h5","h6"]
                     .contains($0.tagName().lowercased())
             }
             if blockKids {
@@ -417,6 +417,80 @@ enum HTMLParse {
                 return code == "27" ? "\u{1B}" : ""
             }
             return e.getChildNodes().map(rawCodeText).joined()
+        }
+        /// 折叠/Callout 容器正文：文本保留链接/@（inlineText 转
+        /// Markdown），图片以 Markdown 图片行编码进正文，渲染层
+        /// 拆行出图——否则图片会被文末兜底追加到帖子底部，
+        /// 折叠收起时也露在外面。标题/summary 不进正文。
+        func containerBodyText(_ el: Element) -> String {
+            func imageLines(in e: Element) -> [String] {
+                sel(e, "img").compactMap { img in
+                    guard let s = imgSrc(img), !s.contains("/avatar/") else { return nil }
+                    return "![图片](\(s))"
+                }
+            }
+            func parts(of container: Element) -> [String] {
+                var out: [String] = []
+                for kid in container.children() {
+                    let tag = kid.tagName().lowercased()
+                    let c = ((try? kid.className()) ?? "").lowercased()
+                    if tag == "summary" || c.contains("callout-title")
+                        || c.contains("markdown-alert-title") { continue }
+                    if tag == "img" {
+                        if let s = imgSrc(kid), !s.contains("/avatar/") {
+                            out.append("![图片](\(s))")
+                        }
+                        continue
+                    }
+                    let t = inlineText(kid)
+                    if !t.isEmpty { out.append(t) }
+                    out.append(contentsOf: imageLines(in: kid))
+                }
+                return out
+            }
+            if let contentEl = try? el.select(".callout-content").first() {
+                let ps = parts(of: contentEl)
+                if !ps.isEmpty { return ps.joined(separator: "\n") }
+                let t = inlineText(contentEl)
+                let imgs = imageLines(in: contentEl)
+                return ([t] + imgs).filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+            let ps = parts(of: el)
+            if !ps.isEmpty { return ps.joined(separator: "\n") }
+            // 裸文本节点（无子元素正文）：ownText 不含 summary/标题子元素文本。
+            let own = ((try? el.ownText()) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let imgs = imageLines(in: el)
+            return ([own] + imgs).filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        /// Callout 元信息：类型 + 折叠标记（details 的 open 决定
+        /// +/-）+ 自定义标题，编码 "NOTE" / "NOTE-" / "NOTE+|标题"，
+        /// 与 MarkdownRender 的 > [!NOTE]+ 标题 编码一致，渲染共用。
+        func extractCalloutMeta(from el: Element, isDetails: Bool) -> String? {
+            let cls = ((try? el.className()) ?? "").lowercased()
+            let dataType = (((try? el.attr("data-callout")) ?? "")
+                .isEmpty ? ((try? el.attr("data-callout-type")) ?? "")
+                : ((try? el.attr("data-callout")) ?? ""))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var type = dataType.uppercased()
+            if type.isEmpty {
+                for candidate in ["note", "tip", "important", "warning", "caution"] {
+                    if cls.contains("callout-\(candidate)")
+                        || cls.contains("markdown-alert-\(candidate)")
+                        || cls.contains("alert-\(candidate)") {
+                        type = candidate.uppercased()
+                        break
+                    }
+                }
+            }
+            guard !type.isEmpty else { return nil }
+            type = String(type.split(separator: " ").first ?? "")
+            let foldFlag = isDetails ? (el.hasAttr("open") ? "+" : "-") : ""
+            let titleEl = (try? el.select(".callout-title, .markdown-alert-title, > summary").first())
+            let customTitle = titleEl.map { text($0) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return customTitle.isEmpty ? "\(type)\(foldFlag)"
+                : "\(type)\(foldFlag)|\(customTitle)"
         }
         func walk(_ node: Element) {
             for child in node.children() {
@@ -447,8 +521,24 @@ enum HTMLParse {
                         } else {
                             emitMixed(child)
                         }
+                    } else if let calloutMeta = extractCalloutMeta(from: child, isDetails: false) {
+                        let body = containerBodyText(child)
+                        if !body.isEmpty { add(.callout(calloutMeta), body, from: child) }
                     } else {
                         emitMixed(child)
+                    }
+                case "details":
+                    // 可折叠 Callout 服务端渲染成 <details class="callout-…">，
+                    // 普通折叠是 <details><summary>标题</summary>正文</details>。
+                    if let calloutMeta = extractCalloutMeta(from: child, isDetails: true) {
+                        let body = containerBodyText(child)
+                        if !body.isEmpty { add(.callout(calloutMeta), body, from: child) }
+                    } else {
+                        let summaryEl = try? child.select("> summary").first()
+                        let summaryTitle = summaryEl.map { text($0) }?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        add(.details(summaryTitle.isEmpty ? "点击展开" : summaryTitle),
+                            containerBodyText(child), from: child)
                     }
                 case "p", "section", "article":
                     emitMixed(child)
@@ -470,9 +560,14 @@ enum HTMLParse {
                         add(.code, raw)
                     }
                 case "blockquote":
-                    let q = inlineText(child)
-                    if !q.isEmpty { add(.quote, q, from: child) }
-                    for img in sel(child, "img") { addImage(img) }
+                    if let calloutMeta = extractCalloutMeta(from: child, isDetails: false) {
+                        let body = containerBodyText(child)
+                        if !body.isEmpty { add(.callout(calloutMeta), body, from: child) }
+                    } else {
+                        let q = inlineText(child)
+                        if !q.isEmpty { add(.quote, q, from: child) }
+                        for img in sel(child, "img") { addImage(img) }
+                    }
                 case "img":
                     addImage(child)
                 case "ul", "ol":
@@ -519,6 +614,19 @@ enum HTMLParse {
                 if let u = b.imageURL { urls.insert(u) }
                 if case .tabs(let tabs) = b.kind {
                     for t in tabs { urls.formUnion(collectImageURLs(t.blocks)) }
+                }
+                // 折叠/Callout 正文里编码的 Markdown 图片行已在块内
+                // 渲染，兜底不能再追加到正文底部重复/外泄。
+                switch b.kind {
+                case .details, .callout:
+                    for line in b.text.components(separatedBy: "\n") {
+                        let t = line.trimmingCharacters(in: .whitespaces)
+                        if t.hasPrefix("!["), let mid = t.range(of: "]("), t.hasSuffix(")") {
+                            urls.insert(String(t[mid.upperBound..<t.index(before: t.endIndex)]))
+                        }
+                    }
+                default:
+                    break
                 }
             }
             return urls
