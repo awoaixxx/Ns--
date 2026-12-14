@@ -555,6 +555,103 @@ struct PostRepository {
             extra: ["Referer": "\(NSConfig.base)/setting", "Origin": NSConfig.base])
         try checkSuccess(obj)
     }
+    /// 论坛管理记录：GET /api/admin/ruling/page-N（每页固定条数，最多 100 页）。
+    /// 任意已登录账号可读，未登录时服务端可能返回 500。
+    func rulingRecords(page: Int) async throws -> (records: [RulingRecord], total: Int) {
+        let p = min(100, max(1, page))
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/admin/ruling/page-\(p)",
+            extra: ["Referer": NSConfig.base + "/ruling"]
+        )
+        try checkSuccess(obj)
+        let root = obj as? [String: Any] ?? [:]
+        let rows = (root["data"] as? [[String: Any]])
+            ?? ((root["data"] as? [String: Any])?["list"] as? [[String: Any]])
+            ?? []
+        let total = jsonInt(root, ["total", "count"])
+            ?? jsonInt(root["data"] as? [String: Any] ?? [:], ["total", "count"])
+            ?? rows.count
+
+        let records: [RulingRecord] = rows.enumerated().map { idx, row in
+            // 站点部分记录的处罚详情在 request 字段里，为 JSON 字符串再套一层对象
+            let reqDict: [String: Any] = {
+                if let dict = row["request"] as? [String: Any] { return dict }
+                if let rawStr = row["request"] as? String,
+                   let data = rawStr.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    return parsed
+                }
+                return [:]
+            }()
+
+            let recID = jsonStr(row, ["id", "ruling_id"])
+                ?? jsonInt(row, ["id", "ruling_id"]).map(String.init)
+                ?? "\(p)-\(idx)"
+
+            let targetUID = jsonInt(row, ["member_id", "target_id", "user_id", "uid"])
+                ?? jsonInt(reqDict, ["member_id", "target_id", "user_id", "uid"])
+            let targetName = jsonStr(row, ["member_name", "target_name", "username", "user_name"])
+                ?? jsonStr(reqDict, ["member_name", "target_name", "username"])
+                ?? (targetUID.map { "用户 #\($0)" } ?? "未知用户")
+
+            let adminName = jsonStr(row, ["admin_name", "operator_name", "mod_name", "handler"])
+                ?? jsonStr(reqDict, ["admin_name", "operator_name"])
+                ?? "管理员"
+
+            let postID = jsonInt(row, ["post_id", "postId", "discussion_id"])
+                ?? jsonInt(reqDict, ["post_id", "postId", "discussion_id"])
+            let commentID = jsonInt(row, ["comment_id", "commentId"])
+                ?? jsonInt(reqDict, ["comment_id", "commentId"])
+
+            let reason = jsonStr(row, ["reason", "remark", "note", "message", "description"])
+                ?? jsonStr(reqDict, ["reason", "remark", "note", "message"])
+                ?? ""
+
+            let actionSummary = Self.formatRulingAction(row: row, req: reqDict)
+
+            let rawTime = jsonStr(row, ["created_at", "createdAt", "time", "updated_at"]) ?? ""
+            let timeText = rawTime.isEmpty ? "" : englishRelative(rawTime)
+
+            return RulingRecord(
+                id: recID,
+                targetUID: targetUID,
+                targetName: targetName,
+                adminName: adminName,
+                actionSummary: actionSummary,
+                reason: reason,
+                postID: postID,
+                commentID: commentID,
+                timeText: timeText,
+                rawTime: rawTime
+            )
+        }
+        return (records, total)
+    }
+
+    /// 将管理记录中的操作类型与嵌套 request 字段整理为易读摘要
+    private static func formatRulingAction(row: [String: Any], req: [String: Any]) -> String {
+        var parts: [String] = []
+        let rawAction = jsonStr(row, ["action", "type", "op", "operation", "ruling_type"])
+            ?? jsonStr(req, ["action", "type", "op", "operation"])
+        if let rawAction, !rawAction.isEmpty {
+            parts.append(rawAction)
+        }
+        if let credit = jsonInt(req, ["credit", "coin", "amount", "deduct", "score"]), credit != 0 {
+            parts.append("鸡腿 \(credit > 0 ? "+\(credit)" : "\(credit)")")
+        }
+        if let days = jsonInt(req, ["days", "ban_days", "mute_days", "duration"]), days > 0 {
+            parts.append("\(days) 天")
+        }
+        if let category = jsonStr(req, ["category", "to_category", "target_category"]), !category.isEmpty {
+            parts.append("移至 \(category)")
+        }
+        if parts.isEmpty, let rawReq = row["request"] as? String, !rawReq.isEmpty {
+            let trimmed = rawReq.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.hasPrefix("{") { parts.append(trimmed) }
+        }
+        return parts.isEmpty ? "管理处理" : parts.joined(separator: " · ")
+    }
+
 }
 
 /// 官方 /api/progress/today 返回的今日进度（已用数 + 当日上限）。
@@ -683,103 +780,6 @@ struct ActionRepository {
                                 rawTime: rawTime)
         }
         return (records, jsonInt(d, ["total"]) ?? records.count)
-    }
-
-    /// 论坛管理记录：GET /api/admin/ruling/page-N（每页固定条数，最多 100 页）。
-    /// 任意已登录账号可读，未登录时服务端可能返回 500。
-    func rulingRecords(page: Int) async throws -> (records: [RulingRecord], total: Int) {
-        let p = min(100, max(1, page))
-        let obj = try await HTTPClient.shared.requestJSON(
-            "/api/admin/ruling/page-\(p)",
-            extra: ["Referer": NSConfig.base + "/ruling"]
-        )
-        try checkSuccess(obj)
-        let root = obj as? [String: Any] ?? [:]
-        let rows = (root["data"] as? [[String: Any]])
-            ?? ((root["data"] as? [String: Any])?["list"] as? [[String: Any]])
-            ?? []
-        let total = jsonInt(root, ["total", "count"])
-            ?? jsonInt(root["data"] as? [String: Any] ?? [:], ["total", "count"])
-            ?? rows.count
-
-        let records: [RulingRecord] = rows.enumerated().map { idx, row in
-            // 站点部分记录的处罚详情在 request 字段里，为 JSON 字符串再套一层对象
-            let reqDict: [String: Any] = {
-                if let dict = row["request"] as? [String: Any] { return dict }
-                if let rawStr = row["request"] as? String,
-                   let data = rawStr.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    return parsed
-                }
-                return [:]
-            }()
-
-            let recID = jsonStr(row, ["id", "ruling_id"])
-                ?? jsonInt(row, ["id", "ruling_id"]).map(String.init)
-                ?? "\(p)-\(idx)"
-
-            let targetUID = jsonInt(row, ["member_id", "target_id", "user_id", "uid"])
-                ?? jsonInt(reqDict, ["member_id", "target_id", "user_id", "uid"])
-            let targetName = jsonStr(row, ["member_name", "target_name", "username", "user_name"])
-                ?? jsonStr(reqDict, ["member_name", "target_name", "username"])
-                ?? (targetUID.map { "用户 #\($0)" } ?? "未知用户")
-
-            let adminName = jsonStr(row, ["admin_name", "operator_name", "mod_name", "handler"])
-                ?? jsonStr(reqDict, ["admin_name", "operator_name"])
-                ?? "管理员"
-
-            let postID = jsonInt(row, ["post_id", "postId", "discussion_id"])
-                ?? jsonInt(reqDict, ["post_id", "postId", "discussion_id"])
-            let commentID = jsonInt(row, ["comment_id", "commentId"])
-                ?? jsonInt(reqDict, ["comment_id", "commentId"])
-
-            let reason = jsonStr(row, ["reason", "remark", "note", "message", "description"])
-                ?? jsonStr(reqDict, ["reason", "remark", "note", "message"])
-                ?? ""
-
-            let actionSummary = Self.formatRulingAction(row: row, req: reqDict)
-
-            let rawTime = jsonStr(row, ["created_at", "createdAt", "time", "updated_at"]) ?? ""
-            let timeText = rawTime.isEmpty ? "" : englishRelative(rawTime)
-
-            return RulingRecord(
-                id: recID,
-                targetUID: targetUID,
-                targetName: targetName,
-                adminName: adminName,
-                actionSummary: actionSummary,
-                reason: reason,
-                postID: postID,
-                commentID: commentID,
-                timeText: timeText,
-                rawTime: rawTime
-            )
-        }
-        return (records, total)
-    }
-
-    /// 将管理记录中的操作类型与嵌套 request 字段整理为易读摘要
-    private static func formatRulingAction(row: [String: Any], req: [String: Any]) -> String {
-        var parts: [String] = []
-        let rawAction = jsonStr(row, ["action", "type", "op", "operation", "ruling_type"])
-            ?? jsonStr(req, ["action", "type", "op", "operation"])
-        if let rawAction, !rawAction.isEmpty {
-            parts.append(rawAction)
-        }
-        if let credit = jsonInt(req, ["credit", "coin", "amount", "deduct", "score"]), credit != 0 {
-            parts.append("鸡腿 \(credit > 0 ? "+\(credit)" : "\(credit)")")
-        }
-        if let days = jsonInt(req, ["days", "ban_days", "mute_days", "duration"]), days > 0 {
-            parts.append("\(days) 天")
-        }
-        if let category = jsonStr(req, ["category", "to_category", "target_category"]), !category.isEmpty {
-            parts.append("移至 \(category)")
-        }
-        if parts.isEmpty, let rawReq = row["request"] as? String, !rawReq.isEmpty {
-            let trimmed = rawReq.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.hasPrefix("{") { parts.append(trimmed) }
-        }
-        return parts.isEmpty ? "管理处理" : parts.joined(separator: " · ")
     }
 
     /// 官方今日进度接口：GET /api/progress/today（对照开源
