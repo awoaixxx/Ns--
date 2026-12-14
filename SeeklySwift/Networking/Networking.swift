@@ -618,6 +618,40 @@ actor ImageLoader {
     nonisolated func cachedSync(url: String, maxPixel: CGFloat) -> UIImage? {
         memory.object(forKey: "\(url)|\(Int(maxPixel))" as NSString)
     }
+
+    /// 统一生成头像缓存 key（同步读与异步加载共用）。
+    nonisolated static func avatarCacheKey(uid: Int?, pageURL: String?) -> String? {
+        let candidates = avatarCandidates(uid: uid, pageURL: pageURL)
+        guard !candidates.isEmpty else { return nil }
+        if let uid { return "avatar-uid-\(uid)" }
+        let hash = SHA256.hash(data: Data(candidates[0].utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return "avatar-url-\(hash)"
+    }
+
+    /// 同步读取头像内存缓存：AvatarView 首帧直接命中，
+    /// 不闪默认人像（1.5 头像提速文档）。
+    nonisolated func cachedAvatarSync(uid: Int?, pageURL: String?) -> UIImage? {
+        guard let key = Self.avatarCacheKey(uid: uid, pageURL: pageURL) else { return nil }
+        return memory.object(forKey: key as NSString)
+    }
+
+    /// 后台预加载正文/Tabs 图片（maxPixel 与 RemoteImageView
+    /// 一致 2400，确保命中同一内存缓存 key）。
+    func prefetchImages(_ urls: [String], maxPixel: CGFloat = 2400) {
+        var seen = Set<String>()
+        for raw in urls {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let abs = trimmed.hasPrefix("http") ? trimmed
+                : (trimmed.hasPrefix("//") ? "https:" + trimmed : NSConfig.base + trimmed)
+            guard seen.insert(abs).inserted else { continue }
+            if cachedSync(url: abs, maxPixel: maxPixel) != nil { continue }
+            Task.detached(priority: .utility) {
+                _ = await ImageLoader.shared.image(url: abs, maxPixel: maxPixel)
+            }
+        }
+    }
     private var inflight: [String: Task<UIImage?, Never>] = [:]
     private var running = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -680,11 +714,15 @@ actor ImageLoader {
         return d
     }()
 
-    /// 并发上限 6。release 把槽位直接转交队首 waiter（不先减后加），
-    /// waiter 醒来不再 running += 1，避免 actor 重入时新请求抢先
-    /// 占槽、waiter 又叠加计数突破上限（P2）。
+    /// 正文大图并发上限 8，头像独立并发上限 12，互不阻塞
+    /// （1.5 头像提速文档）。release 把槽位直接转交队首
+    /// waiter（不先减后加），waiter 醒来不再 += 1，避免
+    /// actor 重入时新请求抢先占槽突破上限（P2）。
+    private var avatarRunning = 0
+    private var avatarWaiters: [CheckedContinuation<Void, Never>] = []
+
     private func acquire() async {
-        if running < 6 { running += 1; return }
+        if running < 8 { running += 1; return }
         await withCheckedContinuation { waiters.append($0) }
         // 槽位已由 release 转交，running 计数不变。
     }
@@ -693,6 +731,18 @@ actor ImageLoader {
             waiters.removeFirst().resume()  // 槽位转交，running 不变
         } else {
             running = max(0, running - 1)
+        }
+    }
+
+    private func acquireAvatar() async {
+        if avatarRunning < 12 { avatarRunning += 1; return }
+        await withCheckedContinuation { avatarWaiters.append($0) }
+    }
+    private func releaseAvatar() {
+        if !avatarWaiters.isEmpty {
+            avatarWaiters.removeFirst().resume()
+        } else {
+            avatarRunning = max(0, avatarRunning - 1)
         }
     }
 
@@ -708,14 +758,15 @@ actor ImageLoader {
     // a relaunch renders from disk without re-downloading.
     func avatar(uid: Int?, pageURL: String?, maxPixel: CGFloat = 160) async -> UIImage? {
         let candidates = avatarCandidates(uid: uid, pageURL: pageURL)
-        guard !candidates.isEmpty else { return nil }
-        let key = uid.map { "avatar-uid-\($0)" }
-            ?? "avatar-url-" + SHA256.hash(data: Data(candidates[0].utf8)).map { String(format: "%02x", $0) }.joined()
+        guard !candidates.isEmpty,
+              let key = Self.avatarCacheKey(uid: uid, pageURL: pageURL) else { return nil }
         scheduleDiskCleanupIfNeeded()
         if let m = cached(key) { return m }
         if let t = inflight[key] { return await t.value }
+        let targetMaxPixel = max(256, maxPixel)
+        let dir = diskDir
         let task = Task<UIImage?, Never> {
-            await self.loadAvatar(key: key, candidates: candidates, maxPixel: max(256, maxPixel))
+            await self.loadAvatar(key: key, candidates: candidates, maxPixel: targetMaxPixel, dir: dir)
         }
         inflight[key] = task
         let result = await task.value
@@ -723,49 +774,75 @@ actor ImageLoader {
         return result
     }
 
-    /// Fire-and-forget warm-up for visible rows; deduped via inflight/memory.
+    /// 预取列表头像：前 12 条高优（首屏优先），其余低优，
+    /// 上限 24 条，避免预取抢占首屏可见头像（1.5 文档）。
     func prefetchAvatars(_ items: [(uid: Int?, pageURL: String?)]) {
-        for item in items {
-            Task { _ = await self.avatar(uid: item.uid, pageURL: item.pageURL) }
+        for (idx, item) in items.prefix(24).enumerated() {
+            if cachedAvatarSync(uid: item.uid, pageURL: item.pageURL) != nil { continue }
+            let prio: TaskPriority = idx < 12 ? .userInitiated : .utility
+            Task.detached(priority: prio) {
+                _ = await ImageLoader.shared.avatar(uid: item.uid, pageURL: item.pageURL)
+            }
         }
     }
 
-    private func loadAvatar(key: String, candidates: [String], maxPixel: CGFloat) async -> UIImage? {
-        let file = diskDir.appendingPathComponent(
+    private func loadAvatar(key: String, candidates: [String], maxPixel: CGFloat, dir: URL) async -> UIImage? {
+        let file = dir.appendingPathComponent(
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
-        if let data = try? Data(contentsOf: file) {
-            if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true),
+
+        // 1. 磁盘读取与解码脱离 actor 并行执行，避免冷启动
+        // 首屏头像在 actor 上排单队串行读盘解码。
+        let diskImage: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            if Self.isImageData(data),
+               let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true),
                img.size.width >= 8 {
-                store(img, key: key); return img
+                return img
             }
             try? FileManager.default.removeItem(at: file)   // corrupt/HTML cache: drop, refetch
+            return nil
+        }.value
+
+        if let diskImage {
+            store(diskImage, key: key)
+            return diskImage
         }
+
+        // 2. 磁盘未命中走独立头像网络通道；失败不缓存。
         for url in candidates {
-            if let data = await fetchImageData(url),
-               let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true), img.size.width >= 8 {
-                try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
-                // SVG default avatars are cached as rendered PNG so a
-                // relaunch shows them instantly without re-rendering.
-                let toCache = Self.isSVG(data) ? (img.pngData() ?? data) : data
-                try? toCache.write(to: file, options: .atomic)
-                scheduleDiskCleanupIfNeeded(afterWrite: true)
-                store(img, key: key)
-                return img
+            if let data = await fetchAvatarData(url) {
+                let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                    guard let img = await Self.decode(data, maxPixel: maxPixel, forceSquare: true),
+                          img.size.width >= 8 else { return nil }
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    // SVG default avatars are cached as rendered PNG so a
+                    // relaunch shows them instantly without re-rendering.
+                    let toCache = Self.isSVG(data) ? (img.pngData() ?? data) : data
+                    try? toCache.write(to: file, options: .atomic)
+                    return img
+                }.value
+                if let decoded {
+                    scheduleDiskCleanupIfNeeded(afterWrite: true)
+                    store(decoded, key: key)
+                    return decoded
+                }
             }
             // candidate failed (404 / CF HTML / not an image): try next, cache nothing
         }
         return nil
     }
 
-    /// One candidate, up to 2 attempts. Returns data only if it really is an
-    /// image (magic bytes), never a Cloudflare challenge page.
-    private func fetchImageData(_ url: String) async -> Data? {
+    /// 头像专用请求：独立 12 并发槽位，404/403/410 立即切
+    /// 下一个候选 URL，不空等重试（1.5 头像提速文档）。
+    /// 返回数据仅当真的是图片（magic bytes），绝不缓存
+    /// Cloudflare 挑战页。
+    private func fetchAvatarData(_ url: String) async -> Data? {
         guard let u = URL(string: url) else { return nil }
-        await acquire()
-        defer { release() }
+        await acquireAvatar()
+        defer { releaseAvatar() }
         for attempt in 0..<2 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
-            var req = URLRequest(url: u, timeoutInterval: 15)
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
+            var req = URLRequest(url: u, timeoutInterval: 10)
             req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
             req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
@@ -775,10 +852,13 @@ actor ImageLoader {
                 let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
                 if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               Self.isImageData(data) {
+            guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200, Self.isImageData(data) {
                 return data
+            }
+            if code == 404 || code == 403 || code == 410 {
+                return nil
             }
         }
         return nil
@@ -891,25 +971,28 @@ actor ImageLoader {
     }
 }
 
-/// Avatar candidates: canonical /avatar/{uid}.png first (built from UID, always current),
-/// then the real src scraped from the page (external/Gravatar avatars live there).
+/// Avatar candidates: page HTML 已给出的真实 src 优先
+/// （带版本/哈希的精确地址，少一次无效请求），
+/// /avatar/{uid}.png 兜底（1.5 头像提速文档）。
 func avatarCandidates(uid: Int?, pageURL: String?) -> [String] {
     var out: [String] = []
-    if let uid { out.append("\(NSConfig.base)/avatar/\(uid).png") }
     if let p0 = pageURL, !p0.isEmpty {
         var p = p0.replacingOccurrences(of: "&amp;", with: "&")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if p.hasPrefix("http://") { p = "https://" + p.dropFirst(7) }   // ATS: upgrade
         let abs = p.hasPrefix("https://") ? p : (p.hasPrefix("//") ? "https:" + p : NSConfig.base + (p.hasPrefix("/") ? p : "/" + p))
-        if !out.contains(abs) { out.append(abs) }
         // Gravatar: ask for a bigger render than the scraped thumbnail size
         if abs.contains("gravatar.com"), !abs.contains("s=") {
             out.append(abs + (abs.contains("?") ? "&" : "?") + "s=256")
         }
+        if !out.contains(abs) { out.append(abs) }
+    }
+    if let uid {
+        let fallback = "\(NSConfig.base)/avatar/\(uid).png"
+        if !out.contains(fallback) { out.append(fallback) }
     }
     return out
 }
-
 
 // MARK: - SVG rendering (avatars + inline badges/diagrams)
 // NS Connect renders these with SVGKit; we render with an offscreen

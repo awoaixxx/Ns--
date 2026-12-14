@@ -127,15 +127,36 @@ struct AvatarView: View {
     @State private var retryTick = 0
     @State private var loadFailed = false
     private var identity: String { "\(uid ?? 0)|\(pageURL ?? "")" }
+
+    init(uid: Int?, pageURL: String?, size: CGFloat = 44, name: String = "") {
+        self.uid = uid
+        self.pageURL = pageURL
+        self.size = size
+        self.name = name
+        // 首帧同步命中内存缓存：滚动复用/复现直接出图，
+        // 不闪默认人像（1.5 头像提速文档）。
+        let key = "\(uid ?? 0)|\(pageURL ?? "")"
+        if let cached = ImageLoader.shared.cachedAvatarSync(uid: uid, pageURL: pageURL) {
+            _image = State(initialValue: cached)
+            _loadedKey = State(initialValue: key)
+        } else {
+            _image = State(initialValue: nil)
+            _loadedKey = State(initialValue: "")
+        }
+    }
+
     private var defaultColor: Color {
         let palette: [Color] = [.orange, .blue, .green, .purple, .pink, .teal, .indigo, .brown]
         let seed = uid ?? name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
         return palette[abs(seed) % palette.count]
     }
     var body: some View {
+        // 复用时 State 可能还是旧身份，同步缓存优先兜底首帧。
+        let resolvedImage = (loadedKey == identity ? image : nil)
+            ?? ImageLoader.shared.cachedAvatarSync(uid: uid, pageURL: pageURL)
         Group {
-            if let image, loadedKey == identity {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let resolvedImage {
+                Image(uiImage: resolvedImage).resizable().scaledToFill()
             } else {
                 // Locally generated default avatar (deterministic colour
                 // from uid/name + silhouette) while loading / on failure —
@@ -155,6 +176,10 @@ struct AvatarView: View {
         .clipShape(Circle())
         .task(id: "\(identity)#\(retryTick)") {
             let key = identity
+            if let cached = ImageLoader.shared.cachedAvatarSync(uid: uid, pageURL: pageURL) {
+                image = cached; loadedKey = key; loadFailed = false
+                return
+            }
             if loadedKey != key { image = nil; loadFailed = false }
             if let img = await ImageLoader.shared.avatar(uid: uid, pageURL: pageURL,
                                                          maxPixel: size * 3) {
@@ -311,8 +336,12 @@ struct RemoteImageView: View {
         }
     }
     var body: some View {
+        // 切 Tab/复现时同步查内存缓存首帧出图，不等 .task
+        // 异步调度闪转圈（1.5 Tabs 预加载文档）。
+        let displayImage = (loadedURL == url ? image : nil)
+            ?? ImageLoader.shared.cachedSync(url: absoluteURL, maxPixel: 2400)
         Group {
-            if let image, loadedURL == url {
+            if let image = displayImage {
                 // 普通图不放大：照 NS Connect scaledSize scale=min(1,…)
                 // 显示宽不超过原图宽（声明宽优先），小图不再撑满整宽；
                 // 大图整宽、高上限 420 等比缩小。SVG 徽章按原始宽高比
@@ -543,6 +572,10 @@ struct RemoteImageView: View {
         if let image, loadedURL == url {
             return resolvedSize(for: image, maxWidth: width).height
         }
+        if let cached = ImageLoader.shared.cachedSync(
+            url: absoluteURL, maxPixel: 2400) {
+            return resolvedSize(for: cached, maxWidth: width).height
+        }
         // 未出图时优先复用尺寸缓存高度，杜绝 360→120 塌陷；
         // 长图折叠/展开与声明小图排除规则与 isLongImage 一致。
         if let cachedSize = Self.sizeCache[absoluteURL], !sticker {
@@ -754,11 +787,15 @@ struct RoleBadge: View {
     var text: String
 
     private enum Tone {
-        case critical   // 骗子
-        case banned     // 违规禁止、禁言、封禁
-        case staff      // 服主、管理、版主
-        case retired    // 管理(退休)
-        case neutral    // Dev、交易中介等
+        case critical   // 骗子（强红底白字）
+        case banned     // 违规禁止、临时禁言、封禁（红字浅红底）
+        case inactive   // 已停用、管理(退休)（灰字浅灰底）
+        case staff      // 服主、管理、版主（粉字浅粉底）
+        case detective  // 侦探（靛蓝）
+        case dev        // Dev（蓝色）
+        case escrow     // 交易中介（青绿）
+        case community  // 活跃、博主、频道主（橙色）
+        case custom     // 商家名及其他未来新增标签（柔和品红兜底）
     }
 
     private var tone: Tone {
@@ -766,35 +803,53 @@ struct RoleBadge: View {
             .replacingOccurrences(of: "（", with: "(")
             .replacingOccurrences(of: "）", with: ")")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = normalized.lowercased()
+
         if normalized.contains("骗子") { return .critical }
         if normalized.contains("违规") || normalized.contains("禁止")
             || normalized.contains("禁言") || normalized.contains("封禁") {
             return .banned
         }
-        if normalized.contains("退休") { return .retired }
+        if normalized.contains("停用") || normalized.contains("退休") {
+            return .inactive
+        }
         if normalized == "服主" || normalized == "管理" || normalized.contains("版主") {
             return .staff
         }
-        return .neutral
+        if normalized.contains("侦探") { return .detective }
+        if lower == "dev" { return .dev }
+        if normalized.contains("中介") { return .escrow }
+        if normalized == "活跃" || normalized.contains("博主") || normalized.contains("频道主") {
+            return .community
+        }
+        return .custom
     }
 
     private var fgColor: Color {
         switch tone {
-        case .critical: return .white
-        case .banned:   return .red
-        case .staff:    return .pink
-        case .retired:  return .secondary
-        case .neutral:  return .pink
+        case .critical:  return .white
+        case .banned:    return .red
+        case .inactive:  return .secondary
+        case .staff:     return .pink
+        case .detective: return .indigo
+        case .dev:       return .blue
+        case .escrow:    return .teal
+        case .community: return .orange
+        case .custom:    return .pink
         }
     }
 
     private var bgColor: Color {
         switch tone {
-        case .critical: return .red
-        case .banned:   return Color.red.opacity(0.14)
-        case .staff:    return Color.pink.opacity(0.14)
-        case .retired:  return Color.secondary.opacity(0.14)
-        case .neutral:  return Color.pink.opacity(0.14)
+        case .critical:  return .red
+        case .banned:    return Color.red.opacity(0.14)
+        case .inactive:  return Color.secondary.opacity(0.14)
+        case .staff:     return Color.pink.opacity(0.14)
+        case .detective: return Color.indigo.opacity(0.14)
+        case .dev:       return Color.blue.opacity(0.14)
+        case .escrow:    return Color.teal.opacity(0.14)
+        case .community: return Color.orange.opacity(0.14)
+        case .custom:    return Color.pink.opacity(0.14)
         }
     }
 
@@ -810,7 +865,7 @@ struct RoleBadge: View {
     }
 }
 
-/// 特殊标签一排（紧跟等级天数后显示；违规禁止/骗子优先置前，其余保持粉色）。
+/// 特殊标签一排（紧跟等级天数后显示；高危警示标签置前，其余保持原语义顺序）。
 struct RoleBadges: View {
     var roles: [String]
 
@@ -821,8 +876,10 @@ struct RoleBadges: View {
     private func priority(_ text: String) -> Int {
         if text.contains("骗子") { return 0 }
         if text.contains("违规") || text.contains("禁止") || text.contains("禁言") || text.contains("封禁") { return 1 }
-        if text == "服主" || text == "管理" { return 2 }
-        return 3
+        if text.contains("停用") { return 2 }
+        if text == "服主" || text == "管理" || text.contains("版主") { return 3 }
+        if text.contains("中介") || text.contains("侦探") || text.lowercased() == "dev" { return 4 }
+        return 5
     }
 
     var body: some View {
@@ -1160,6 +1217,37 @@ private struct MagicTabsView: View {
         min(max(selected, 0), max(tabs.count - 1, 0))
     }
 
+    /// 递归提取块集合内全部图片 URL（图片块、嵌套 tabs，
+    /// 以及折叠/Callout/表格/段落文本里的 Markdown 图片）。
+    private static func collectImageURLs(in blocks: [ContentBlock]) -> [String] {
+        var urls: [String] = []
+        for b in blocks {
+            if case .image = b.kind, let u = b.imageURL, !u.isEmpty {
+                urls.append(u)
+            }
+            if case .tabs(let subTabs) = b.kind {
+                for t in subTabs { urls.append(contentsOf: collectImageURLs(in: t.blocks)) }
+            }
+            if !b.text.isEmpty, b.text.contains("![") {
+                let pattern = #"!\[[^\]]*\]\(([^)\s]+)"#
+                if let re = try? NSRegularExpression(pattern: pattern) {
+                    let ns = b.text as NSString
+                    for m in re.matches(in: b.text, range: NSRange(location: 0, length: ns.length)) {
+                        if m.numberOfRanges > 1 {
+                            urls.append(ns.substring(with: m.range(at: 1)))
+                        }
+                    }
+                }
+            }
+        }
+        return urls
+    }
+
+    /// 预加载键：全部 Tab 图片集合变化时重新触发。
+    private var preloadKey: String {
+        tabs.flatMap { Self.collectImageURLs(in: $0.blocks) }.joined(separator: "|")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1167,7 +1255,7 @@ private struct MagicTabsView: View {
                     ForEach(tabs.indices, id: \.self) { i in
                         let active = i == clampedSelected
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) { selected = i }
+                            withAnimation(.easeInOut(duration: 0.18)) { selected = i }
                         } label: {
                             Text(tabs[i].title)
                                 .font(.system(size: 13.5, weight: active ? .semibold : .regular))
@@ -1184,7 +1272,20 @@ private struct MagicTabsView: View {
             if tabs.indices.contains(clampedSelected) {
                 BlocksView(blocks: tabs[clampedSelected].blocks,
                            onMention: onMention, onPost: onPost)
+                    .id(clampedSelected)
             }
+        }
+        .task(id: preloadKey) {
+            // 打开帖子即后台预加载未选中 Tab 的全部图片
+            // （当前 Tab 由视图自身优先加载），切 Tab 首帧
+            // 命中内存缓存秒出图（1.5 Tabs 预加载文档）。
+            // 内存缓存有 64MB 上限自动淘汰，不爆内存。
+            var urls: [String] = []
+            for (idx, tab) in tabs.enumerated() where idx != clampedSelected {
+                urls.append(contentsOf: Self.collectImageURLs(in: tab.blocks))
+            }
+            guard !urls.isEmpty else { return }
+            await ImageLoader.shared.prefetchImages(urls, maxPixel: 2400)
         }
         .onChange(of: tabs.count) { _, count in
             if selected >= count { selected = max(0, count - 1) }

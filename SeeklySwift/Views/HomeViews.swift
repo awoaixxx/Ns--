@@ -526,7 +526,7 @@ private struct CategoryFeedPage: View {
                 }
             }
             .onChange(of: st.posts.count) { _, _ in
-                let items = st.posts.prefix(40).map {
+                let items = st.posts.prefix(20).map {
                     (uid: $0.authorUID, pageURL: $0.avatarURL)
                 }
                 Task { await ImageLoader.shared.prefetchAvatars(items) }
