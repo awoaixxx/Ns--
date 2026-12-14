@@ -1756,6 +1756,16 @@ SOFTWARE.
   下一候选不白等重试；avatarCandidates 优先
   页面真实 src、/avatar/{uid}.png 兜底。双缓存/
   默认 SVG 渲染缓存/失败不缓存重现重试不变。
+- 帖子列表与头像同步同出（sry 文档，同版叠加）：
+  HomeVM.load 推给 UI 前预热置顶+首屏前 12 条
+  头像进内存缓存（0.55s 硬超时，超时放行不卡
+  列表、下载后台继续补齐），翻页追加预热前
+  8 条（0.25s）；头像专用 12 并发 URLSession
+  突破 shared 单域名 6 路限制；首屏后条目后台
+  预取改由 load 统一触发，修复刷新/切排序条数
+  不变时原 onChange of count 预取不触发，并删
+  除该冗余 onChange。预热后复查 generation/
+  token/取消，竞态不串数据；双缓存逻辑不变。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能与切 Tab 出图速度，未真机测过，

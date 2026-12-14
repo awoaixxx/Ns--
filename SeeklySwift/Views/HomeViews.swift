@@ -86,8 +86,29 @@ final class HomeViewModel: ObservableObject {
                 guard self.generation == gen,
                       self.loadTokens[targetCat] == nextToken,
                       !Task.isCancelled else { return false }
-                var st = self.state(for: targetCat)
+
                 let list = result.posts
+                if reset {
+                    // 列表上屏前先预热置顶 + 首屏前 12 条头像
+                    // （上限 0.55s），让首屏文字与头像同一帧
+                    // 一起出来（1.5 同步同出文档）。
+                    let firstScreen = (result.pinned + Array(list.prefix(12))).map {
+                        (uid: $0.authorUID, pageURL: $0.avatarURL)
+                    }
+                    await ImageLoader.shared.warmUpAvatars(firstScreen, timeout: 0.55)
+                } else {
+                    // 翻页追加时短暂预热新页前 8 条（上限 0.25s）
+                    let nextBatch = list.prefix(8).map {
+                        (uid: $0.authorUID, pageURL: $0.avatarURL)
+                    }
+                    await ImageLoader.shared.warmUpAvatars(nextBatch, timeout: 0.25)
+                }
+
+                guard self.generation == gen,
+                      self.loadTokens[targetCat] == nextToken,
+                      !Task.isCancelled else { return false }
+
+                var st = self.state(for: targetCat)
                 if reset {
                     st.posts = list
                     st.pinned = result.pinned
@@ -101,6 +122,16 @@ final class HomeViewModel: ObservableObject {
                 st.loadedOnce = true
                 st.loadedSort = requestSort
                 self.feeds[targetCat] = st
+
+                // 首屏之后的条目后台继续预取（刷新/切排序
+                // 前后条数相同时也会触发，修复原 onChange
+                // of count 不触发的问题）。
+                let rest = list.dropFirst(12).prefix(16).map {
+                    (uid: $0.authorUID, pageURL: $0.avatarURL)
+                }
+                if !rest.isEmpty {
+                    Task { await ImageLoader.shared.prefetchAvatars(rest) }
+                }
                 return true
             } catch {
                 guard self.generation == gen,
@@ -524,12 +555,6 @@ private struct CategoryFeedPage: View {
                 withAnimation(.easeInOut(duration: 0.35)) {
                     proxy.scrollTo("home-top", anchor: .top)
                 }
-            }
-            .onChange(of: st.posts.count) { _, _ in
-                let items = st.posts.prefix(20).map {
-                    (uid: $0.authorUID, pageURL: $0.avatarURL)
-                }
-                Task { await ImageLoader.shared.prefetchAvatars(items) }
             }
         }
     }

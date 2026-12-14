@@ -721,6 +721,18 @@ actor ImageLoader {
     private var avatarRunning = 0
     private var avatarWaiters: [CheckedContinuation<Void, Never>] = []
 
+    /// 头像专用 Session：单域名并发放宽至 12（突破
+    /// URLSession.shared 默认 6 路限制），让首屏
+    /// 10~12 个头像真正一次并行拉回（1.5 同步同出文档）。
+    private static let avatarSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 15
+        cfg.urlCache = nil // 已有自管磁盘/内存缓存，避免重复占磁盘
+        return URLSession(configuration: cfg)
+    }()
+
     private func acquire() async {
         if running < 8 { running += 1; return }
         await withCheckedContinuation { waiters.append($0) }
@@ -783,6 +795,47 @@ actor ImageLoader {
             Task.detached(priority: prio) {
                 _ = await ImageLoader.shared.avatar(uid: item.uid, pageURL: item.pageURL)
             }
+        }
+    }
+
+    /// 首屏头像同步预热：等待传入头像全部进入内存缓存，
+    /// 或到达 timeout 后立即返回（1.5 同步同出文档）。
+    /// 磁盘命中场景通常 20~40ms 完成；弱网/慢图床触发
+    /// 超时后不阻塞列表展示，已发起的下载任务继续在
+    /// inflight 中完成并写入缓存。
+    func warmUpAvatars(
+        _ items: [(uid: Int?, pageURL: String?)],
+        timeout: TimeInterval = 0.55
+    ) async {
+        // 去重并跳过已在内存缓存中的头像
+        var seen = Set<String>()
+        var pending: [(uid: Int?, pageURL: String?)] = []
+        for item in items {
+            guard let key = Self.avatarCacheKey(uid: item.uid, pageURL: item.pageURL),
+                  seen.insert(key).inserted else { continue }
+            if memory.object(forKey: key as NSString) != nil { continue }
+            pending.append(item)
+        }
+        guard !pending.isEmpty else { return }
+
+        // 独立启动下载任务（超时放行时不取消，避免浪费
+        // 已经下了一半的头像）
+        let tasks = pending.map { item in
+            Task.detached(priority: .userInitiated) {
+                _ = await ImageLoader.shared.avatar(uid: item.uid, pageURL: item.pageURL)
+            }
+        }
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for t in tasks { _ = await t.value }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.05, timeout) * 1_000_000_000))
+            }
+            // 任意一方先完成即放行（全部完成 或 超时）
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 
@@ -852,7 +905,7 @@ actor ImageLoader {
                 let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
                 if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             }
-            guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
+            guard let (data, resp) = try? await Self.avatarSession.data(for: req) else { continue }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 200, Self.isImageData(data) {
                 return data
