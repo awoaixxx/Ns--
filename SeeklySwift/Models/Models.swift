@@ -272,6 +272,20 @@ struct BlockedMember: Identifiable, Hashable {
     var displayName: String { sanitizedDisplayName(name, uid: id) }
 }
 
+/// 论坛公开管理记录单条数据（GET /api/admin/ruling/page-N）
+struct RulingRecord: Identifiable, Hashable {
+    var id: String
+    var targetUID: Int?
+    var targetName: String
+    var adminName: String
+    var actionSummary: String
+    var reason: String
+    var postID: Int?
+    var commentID: Int?
+    var timeText: String
+    var rawTime: String
+}
+
 /// seek.li 邮箱（邮箱宫格）：邮箱与邮件，接口见 Repositories.SeekMailRepository。
 struct SeekMailbox: Identifiable, Hashable {
     var id: Int64

@@ -608,6 +608,16 @@ struct ProfileView: View {
                 )
             }.buttonStyle(.plain)
             rowDivider
+            NavigationLink { RulingRecordsView() } label: {
+                rowLabel(
+                    "管理记录",
+                    icon: "shield.lefthalf.filled",
+                    color: .indigo,
+                    subtitle: "查看论坛公开管理与处罚记录",
+                    chevron: true
+                )
+            }.buttonStyle(.plain)
+            rowDivider
             navRow("清理图片缓存（含头像）", icon: "trash", color: .gray) {
                 Task { await ImageLoader.shared.clearDisk(); showToast("图片与头像缓存已清理") }
             }
@@ -1093,6 +1103,243 @@ struct KeywordBlockSettingsView: View {
             inputText = ""
             inputFocused = false
         }
+    }
+}
+
+// MARK: - 论坛管理记录
+struct RulingRecordsView: View {
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @State private var records: [RulingRecord] = []
+    @State private var page = 1
+    @State private var total = 0
+    @State private var loading = false
+    @State private var ended = false
+    @State private var error: String?
+    @State private var filterText = ""
+    @State private var showWebFallback = false
+
+    private let rulingWebURL = URL(string: NSConfig.base + "/ruling")!
+
+    private var filteredRecords: [RulingRecord] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return records }
+        return records.filter {
+            $0.targetName.localizedCaseInsensitiveContains(q)
+                || $0.adminName.localizedCaseInsensitiveContains(q)
+                || $0.actionSummary.localizedCaseInsensitiveContains(q)
+                || $0.reason.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if !session.isLoggedIn {
+                VStack(spacing: 14) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 38))
+                        .foregroundColor(.secondary)
+                    Text("查看管理记录需要先登录 NodeSeek 账号")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    NavigationLink {
+                        SiteWebPageView(title: "管理记录", url: rulingWebURL)
+                    } label: {
+                        Text("打开网页版查看")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(settings.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    if let error, records.isEmpty {
+                        VStack(spacing: 10) {
+                            Text(error)
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 12) {
+                                Button("重试") {
+                                    Task { await load(reset: true) }
+                                }
+                                .buttonStyle(.bordered)
+                                Button("打开网页版") {
+                                    showWebFallback = true
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(settings.accent)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                    }
+
+                    ForEach(filteredRecords) { item in
+                        rulingRow(item)
+                            .onAppear {
+                                if item.id == records.last?.id {
+                                    Task { await loadMore() }
+                                }
+                            }
+                    }
+
+                    if loading {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                        .listRowSeparator(.hidden)
+                    } else if ended && !records.isEmpty {
+                        Text(total > 0 ? "已加载 \(records.count) / \(total) 条" : "没有更多记录了")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .listRowSeparator(.hidden)
+                    }
+                }
+                .listStyle(.plain)
+                .searchable(text: $filterText, placement: .navigationBarDrawer(displayMode: .automatic),
+                            prompt: "筛选用户名、操作或原因")
+                .refreshable { await load(reset: true) }
+                .task {
+                    if records.isEmpty { await load(reset: true) }
+                }
+            }
+        }
+        .appPageBackground()
+        .navigationTitle("管理记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .glassBackButton()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showWebFallback = true
+                } label: {
+                    Text("网页版")
+                        .font(.system(size: 14))
+                }
+            }
+        }
+        .navigationDestination(isPresented: $showWebFallback) {
+            SiteWebPageView(title: "管理记录（网页版）", url: rulingWebURL)
+        }
+    }
+
+    @ViewBuilder
+    private func rulingRow(_ item: RulingRecord) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                if let uid = item.targetUID, uid > 0 {
+                    NavigationLink {
+                        UserProfileView(uid: uid, name: item.targetName)
+                    } label: {
+                        HStack(spacing: 6) {
+                            AvatarView(uid: uid, pageURL: nil, size: 26, name: item.targetName)
+                            Text(item.targetName)
+                                .font(settings.font(14.5, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(item.targetName)
+                        .font(settings.font(14.5, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if !item.timeText.isEmpty {
+                    Text(item.timeText)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(item.actionSummary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.indigo)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.indigo.opacity(0.11), in: Capsule())
+
+                Text("处理人：\(item.adminName)")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+
+            if !item.reason.isEmpty {
+                Text(item.reason)
+                    .font(settings.font(13.5))
+                    .foregroundColor(.primary.opacity(0.88))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let postID = item.postID, postID > 0 {
+                NavigationLink {
+                    PostDetailView(summary: PostSummary(
+                        id: postID,
+                        title: "帖子 #\(postID)",
+                        author: item.targetName,
+                        authorUID: item.targetUID,
+                        avatarURL: nil,
+                        level: nil,
+                        timeText: item.timeText,
+                        category: "",
+                        views: 0,
+                        comments: 0
+                    ))
+                } label: {
+                    Label("查看关联帖子 #\(postID)", systemImage: "doc.text")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(settings.accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func load(reset: Bool) async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        let targetPage = reset ? 1 : page + 1
+        do {
+            let res = try await PostRepository().rulingRecords(page: targetPage)
+            error = nil
+            total = res.total
+            if reset {
+                records = res.records
+                page = 1
+                ended = res.records.isEmpty || (res.total > 0 && res.records.count >= res.total)
+            } else {
+                let existing = Set(records.map(\.id))
+                let appended = res.records.filter { !existing.contains($0.id) }
+                records.append(contentsOf: appended)
+                page = targetPage
+                ended = appended.isEmpty || targetPage >= 100
+                    || (res.total > 0 && records.count >= res.total)
+            }
+        } catch {
+            self.error = "加载管理记录失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func loadMore() async {
+        guard !ended, !loading, page < 100 else { return }
+        await load(reset: false)
     }
 }
 

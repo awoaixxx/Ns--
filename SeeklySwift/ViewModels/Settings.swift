@@ -328,6 +328,7 @@ final class AppSettings: ObservableObject {
         // 浅色与护眼系
         ChromeColorPreset(id: "system",   name: "随系统",   hex: "",        previewColor: Color(.systemBackground)),
         ChromeColorPreset(id: "white",    name: "纯白",     hex: "#FFFFFF", previewColor: .white),
+        ChromeColorPreset(id: "softwhite", name: "柔和白",   hex: "#F8F8FA", previewColor: Color(red: 0.973, green: 0.973, blue: 0.980)),
         ChromeColorPreset(id: "mist",     name: "浅雾灰",   hex: "#F2F3F5", previewColor: Color(red: 0.949, green: 0.953, blue: 0.961)),
         ChromeColorPreset(id: "iosgray",  name: "苹果浅灰", hex: "#F2F2F7", previewColor: Color(red: 0.949, green: 0.949, blue: 0.969)),
         ChromeColorPreset(id: "paper",    name: "护眼米纸", hex: "#F6F1E7", previewColor: Color(red: 0.965, green: 0.945, blue: 0.906)),
