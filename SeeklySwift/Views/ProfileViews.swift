@@ -1110,18 +1110,17 @@ struct KeywordBlockSettingsView: View {
 struct RulingRecordsView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorScheme) private var colorScheme
     @State private var records: [RulingRecord] = []
     @State private var page = 1
-    @State private var totalPages = 100
+    @State private var total = 0
     @State private var loading = false
+    @State private var ended = false
     @State private var error: String?
     @State private var filterText = ""
     @State private var showWebFallback = false
 
-    private var rulingWebURL: URL {
-        URL(string: "\(NSConfig.base)/ruling#/p-\(page)")!
-    }
+    private let rulingWebURL = URL(string: NSConfig.base + "/ruling")!
 
     private var filteredRecords: [RulingRecord] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1131,7 +1130,12 @@ struct RulingRecordsView: View {
                 || $0.targetName.localizedCaseInsensitiveContains(q)
                 || $0.adminName.localizedCaseInsensitiveContains(q)
                 || $0.actionSummary.localizedCaseInsensitiveContains(q)
+                || $0.reason.localizedCaseInsensitiveContains(q)
         }
+    }
+
+    private var cardBackground: Color {
+        colorScheme == .dark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground)
     }
 
     var body: some View {
@@ -1159,12 +1163,7 @@ struct RulingRecordsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        // 顶部分页栏（仿官网 1 2 3 4 5 .. 100）
-                        paginatorBar
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-
+                    LazyVStack(spacing: 10) {
                         if let error, records.isEmpty {
                             VStack(spacing: 10) {
                                 Text(error)
@@ -1172,62 +1171,71 @@ struct RulingRecordsView: View {
                                     .foregroundColor(.secondary)
                                     .multilineTextAlignment(.center)
                                 HStack(spacing: 12) {
-                                    Button("重试") { Task { await loadPage(page) } }
-                                        .buttonStyle(.bordered)
-                                    Button("打开网页版") { showWebFallback = true }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(settings.accent)
+                                    Button("重试") {
+                                        Task { await load(reset: true) }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Button("打开网页版") {
+                                        showWebFallback = true
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(settings.accent)
                                 }
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 32)
-                        } else if loading && records.isEmpty {
+                            .padding(.vertical, 36)
+                        }
+
+                        if let error, !records.isEmpty {
+                            HStack(spacing: 10) {
+                                Text(error)
+                                    .font(.footnote)
+                                    .foregroundColor(.red)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                Button("重试") { Task { await load(reset: true) } }
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .padding(.horizontal, 2)
+                        }
+
+                        if filteredRecords.isEmpty && !records.isEmpty {
+                            Text("没有匹配「\(filterText)」的记录")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 24)
+                        }
+
+                        ForEach(filteredRecords) { item in
+                            rulingCard(item)
+                                .onAppear {
+                                    if item.id == records.last?.id {
+                                        Task { await loadMore() }
+                                    }
+                                }
+                        }
+
+                        if loading {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 48)
-                        } else {
-                            if let error, !records.isEmpty {
-                                HStack(spacing: 10) {
-                                    Text(error)
-                                        .font(.footnote)
-                                        .foregroundColor(.red)
-                                        .lineLimit(2)
-                                    Spacer(minLength: 4)
-                                    Button("重试") { Task { await loadPage(page) } }
-                                        .font(.footnote.weight(.semibold))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                            }
-
-                            Section(header: tableHeader) {
-                                if filteredRecords.isEmpty && !records.isEmpty {
-                                    Text("本页没有匹配「\(filterText)」的记录")
-                                        .font(.footnote)
-                                        .foregroundColor(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                        .padding(.vertical, 24)
-                                }
-                                ForEach(filteredRecords) { item in
-                                    rulingTableRow(item)
-                                    Divider()
-                                        .overlay(Color.primary.opacity(0.08))
-                                }
-                            }
-
-                            if !records.isEmpty {
-                                paginatorBar
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 14)
-                            }
+                                .padding(.vertical, 16)
+                        } else if ended && !records.isEmpty {
+                            Text(total > 0 ? "已加载 \(records.count) / \(total) 条" : "没有更多记录了")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                 }
                 .searchable(text: $filterText, placement: .navigationBarDrawer(displayMode: .automatic),
-                            prompt: "筛选 ID、用户名、动作或管理员")
-                .refreshable { await loadPage(page) }
+                            prompt: "筛选 ID、用户名、原因或管理员")
+                .refreshable { await load(reset: true) }
                 .task {
-                    if records.isEmpty { await loadPage(1) }
+                    if records.isEmpty { await load(reset: true) }
                 }
             }
         }
@@ -1251,216 +1259,254 @@ struct RulingRecordsView: View {
         }
     }
 
-    // MARK: - 表格列宽定义（与官网四列对齐）
-    private let idColWidth: CGFloat = 52
-    private let targetColWidth: CGFloat = 84
-    private let adminColWidth: CGFloat = 64
-
-    private var tableHeader: some View {
-        VStack(spacing: 0) {
-            Divider().overlay(Color.primary.opacity(0.12))
-            HStack(spacing: 6) {
-                Text("ID")
-                    .frame(width: idColWidth, alignment: .center)
-                Text("关联对象")
-                    .frame(width: targetColWidth, alignment: .center)
-                Text("动作")
-                    .frame(maxWidth: .infinity, alignment: .center)
-                Text("管理员")
-                    .frame(width: adminColWidth, alignment: .center)
-            }
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundColor(.primary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 10)
-            .background(settings.resolvedPageBackground(dark: scheme == .dark).opacity(0.96))
-            Divider().overlay(Color.primary.opacity(0.15))
-        }
-    }
-
+    // MARK: - 列表卡片 UI
     @ViewBuilder
-    private func rulingTableRow(_ item: RulingRecord) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            // 1. ID 列
-            Text(item.id)
-                .font(.system(size: 12.5).monospacedDigit())
-                .foregroundColor(.primary.opacity(0.85))
-                .frame(width: idColWidth, alignment: .center)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+    private func rulingCard(_ item: RulingRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rulingCardHeader(item)
 
-            // 2. 关联对象列（用户名可进主页；帖子/评论可进详情）
-            targetCell(item)
-                .frame(width: targetColWidth, alignment: .center)
-
-            // 3. 动作列（多行完整显示，不截断）
-            VStack(spacing: 4) {
-                ForEach(Array(item.actionLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 13))
-                        .foregroundColor(.primary.opacity(0.88))
-                        .multilineTextAlignment(.center)
+            // 2. 处罚理由（存在时以柔和引用条呈现）
+            if !item.reason.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.secondary.opacity(0.35))
+                        .frame(width: 2.5)
+                    Text("原因：\(item.reason)")
+                        .font(settings.font(13.5))
+                        .foregroundColor(.primary.opacity(0.86))
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.vertical, 2)
             }
-            .frame(maxWidth: .infinity, alignment: .center)
 
-            // 4. 管理员列
-            Text(item.adminName)
-                .font(.system(size: 12.5))
-                .foregroundColor(.primary.opacity(0.85))
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
-                .frame(width: adminColWidth, alignment: .center)
+            // 3. 动作胶囊流式换行展示（语义配色，清晰易扫读）
+            RulingFlowLayout(spacing: 6) {
+                ForEach(item.actions) { act in
+                    actionBadge(act)
+                }
+            }
+
+            Divider()
+                .overlay(Color.primary.opacity(0.06))
+
+            rulingCardFooter(item)
+
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 0.5)
+        )
     }
 
     @ViewBuilder
-    private func targetCell(_ item: RulingRecord) -> some View {
-        VStack(spacing: 3) {
+    private func rulingCardHeader(_ item: RulingRecord) -> some View {
+        // 1. 顶栏：被处理对象 + 记录 ID / 时间
+        HStack(alignment: .center, spacing: 8) {
             if let uid = item.targetUID, uid > 0 {
                 NavigationLink {
                     UserProfileView(uid: uid, name: item.targetName)
                 } label: {
-                    Text(item.targetName)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(.primary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        AvatarView(uid: uid, pageURL: nil, size: 28, name: item.targetName)
+                        Text(item.targetName)
+                            .font(settings.font(15, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                    }
                 }
                 .buttonStyle(.plain)
             } else {
                 Text(item.targetName)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(settings.font(15, weight: .semibold))
                     .foregroundColor(.primary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
             }
+
+            targetTypeTag(item)
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 5) {
+                Text("#\(item.id)")
+            .font(.system(size: 11.5).monospacedDigit())
+            .foregroundColor(.secondary.opacity(0.8))
+        if !item.timeText.isEmpty {
+            Text("·")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary.opacity(0.5))
+            Text(item.timeText)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+        }
+    }
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func rulingCardFooter(_ item: RulingRecord) -> some View {
+        // 4. 底栏：管理员 + 关联帖子跳转
+        HStack(alignment: .center) {
+            HStack(spacing: 4) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                Text(item.adminName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
 
             if let postID = item.postID, postID > 0 {
-                NavigationLink {
-                    PostDetailView(summary: PostSummary(
-                        id: postID,
-                        title: "帖子 #\(postID)",
-                        author: item.targetName,
-                        authorUID: item.targetUID,
-                        avatarURL: nil,
-                        level: nil,
-                        timeText: item.timeText,
-                        category: "",
-                        views: 0,
-                        comments: 0
-                    ))
-                } label: {
-                    let suffix: String = {
-                        if item.targetType == .comment, let floor = item.floor {
-                            return "的 评论 #\(floor)"
-                        }
-                        return "的 帖子"
-                    }()
-                    Text(suffix)
-                        .font(.system(size: 12))
-                        .foregroundColor(settings.accent)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    // MARK: - 官网风格分页器（< 1 2 3 4 5 .. 100 >）
-    private var visiblePageNumbers: [Int] {
-        let maxP = max(1, totalPages)
-        if maxP <= 6 { return Array(1...maxP) }
-        if page <= 3 { return [1, 2, 3, 4, 5] }
-        if page >= maxP - 2 { return Array((maxP - 4)...maxP) }
-        return [page - 2, page - 1, page, page + 1, page + 2]
-    }
-
-    private var paginatorBar: some View {
-        HStack(spacing: 6) {
-            Button {
-                Task { await loadPage(max(1, page - 1)) }
-            } label: {
-                Image(systemName: "arrowtriangle.left.fill")
-                    .font(.system(size: 11))
-                    .foregroundColor(page > 1 ? .secondary : .secondary.opacity(0.3))
-                    .frame(width: 26, height: 26)
-            }
-            .disabled(page <= 1 || loading)
-
-            if let first = visiblePageNumbers.first, first > 1 {
-                pageButton(1)
-                if first > 2 {
-                    Text("..").font(.caption).foregroundColor(.secondary)
-                }
-            }
-
-            ForEach(visiblePageNumbers, id: \.self) { p in
-                pageButton(p)
-            }
-
-            if let last = visiblePageNumbers.last, last < totalPages {
-                if last < totalPages - 1 {
-                    Text("..").font(.caption).foregroundColor(.secondary)
-                }
-                pageButton(totalPages)
-            }
-
-            Button {
-                Task { await loadPage(min(totalPages, page + 1)) }
-            } label: {
-                Image(systemName: "arrowtriangle.right.fill")
-                    .font(.system(size: 11))
-                    .foregroundColor(page < totalPages ? .secondary : .secondary.opacity(0.3))
-                    .frame(width: 26, height: 26)
-            }
-            .disabled(page >= totalPages || loading)
-
-            Spacer()
-
-            if loading {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        }
-    }
-
-    private func pageButton(_ p: Int) -> some View {
-        let selected = (p == page)
-        return Button {
-            guard p != page else { return }
-            Task { await loadPage(p) }
+        NavigationLink {
+            PostDetailView(summary: PostSummary(
+                id: postID,
+                title: "帖子 #\(postID)",
+                author: item.targetName,
+                authorUID: item.targetUID,
+                avatarURL: nil,
+                level: nil,
+                timeText: item.timeText,
+                category: "",
+                views: 0,
+                comments: 0
+            ))
         } label: {
-            Text("\(p)")
-                .font(.system(size: 13, weight: selected ? .semibold : .regular).monospacedDigit())
-                .foregroundColor(selected ? .primary : .secondary)
-                .padding(.horizontal, 7)
-                .frame(minWidth: 26, minHeight: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(selected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1)
-                )
+            HStack(spacing: 3) {
+                let label = (item.targetType == .comment && item.floor != nil)
+                    ? "查看帖子 #\(postID) · #\(item.floor!)楼"
+                    : "查看关联帖子 #\(postID)"
+                Text(label)
+                    .font(.system(size: 12.5, weight: .medium))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundColor(settings.accent)
         }
         .buttonStyle(.plain)
-        .disabled(loading)
+    }
+        }
     }
 
-    private func loadPage(_ targetPage: Int) async {
+    @ViewBuilder
+    private func targetTypeTag(_ item: RulingRecord) -> some View {
+        let text: String = {
+            switch item.targetType {
+            case .user: return "账号"
+            case .post: return "帖子"
+            case .comment: return item.floor.map { "#\($0)楼" } ?? "评论"
+            }
+        }()
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.11), in: Capsule())
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private func actionBadge(_ action: RulingActionItem) -> some View {
+        let color: Color = {
+            switch action.tone {
+            case .danger:   return .red
+            case .warning:  return .orange
+            case .info:     return .blue
+            case .positive: return .green
+            }
+        }()
+        Text(action.text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .fixedSize()
+    }
+
+    // MARK: - 分页加载
+    private func load(reset: Bool) async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        let clamped = min(100, max(1, targetPage))
+        let targetPage = reset ? 1 : page + 1
+        guard targetPage <= 100 else {
+            ended = true
+            return
+        }
         do {
-            let res = try await PostRepository().rulingRecords(page: clamped)
+            let res = try await PostRepository().rulingRecords(page: targetPage)
             error = nil
-            page = clamped
-            totalPages = res.totalPages
-            records = res.records
+            total = res.total
+            if reset {
+                records = res.records
+                page = 1
+                ended = res.records.isEmpty || (res.total > 0 && res.records.count >= res.total)
+            } else {
+                let existing = Set(records.map(\.id))
+                let appended = res.records.filter { !existing.contains($0.id) }
+                records.append(contentsOf: appended)
+                page = targetPage
+                ended = appended.isEmpty || targetPage >= 100 || (res.total > 0 && records.count >= res.total)
+            }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard !ended, !loading else { return }
+        await load(reset: false)
+    }
+}
+
+/// 轻量流式换行布局（iOS 16+ 原生 Layout，用于管理动作胶囊自动换行）
+private struct RulingFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

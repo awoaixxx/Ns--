@@ -982,6 +982,7 @@ struct PostDetailView: View {
                         if let lv = d.level ?? summary.level {
                             LevelBadge(level: lv, joinedDays: d.authorJoinedDays)
                         }
+                        RoleBadges(roles: d.authorRoles)
                         Spacer(minLength: 4)
                         // 关注/屏蔽与用户名同行靠右平齐；自己的帖子不显示。
                         if !isSelfOP && !opName.isEmpty {
@@ -996,11 +997,6 @@ struct PostDetailView: View {
                                 },
                                 onBlockTap: { handleBlockTap(uid: opUID, name: opName) }
                             )
-                        }
-                    }
-                    if !d.authorRoles.isEmpty {
-                        HStack(spacing: 5) {
-                            RoleBadges(roles: d.authorRoles)
                         }
                     }
                     Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
@@ -1626,17 +1622,14 @@ struct CommentRow: View {
                             Text(comment.author)
                                 .font(settings.font(15, weight: .semibold))
                                 .foregroundColor(.primary)
+                                .lineLimit(1)
                                 .padding(.vertical, 2).contentShape(Rectangle())
                         }
                         if comment.isOP { OPBadge() }
                         if let lv = comment.level {
                             LevelBadge(level: lv, joinedDays: comment.joinedDays)
                         }
-                    }
-                    if !comment.roles.isEmpty {
-                        HStack(spacing: 5) {
-                            RoleBadges(roles: comment.roles)
-                        }
+                        RoleBadges(roles: comment.roles)
                     }
                     Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }

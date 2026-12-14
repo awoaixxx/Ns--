@@ -274,9 +274,23 @@ struct BlockedMember: Identifiable, Hashable {
 
 /// 管理记录关联对象类型
 enum RulingTargetType: Hashable {
-    case user      // 仅针对用户账号（post_id <= 0）
+    case user      // 针对用户账号（post_id <= 0）
     case post      // 针对主题帖（post_id > 0 且 floor_index 为空或 0）
-    case comment   // 针对具体评论楼层（post_id > 0 且 floor_index > 0）
+    case comment   // 针对评论楼层（post_id > 0 且 floor_index > 0）
+}
+
+/// 单条管理动作的语义分类（用于列表徽章与文字着色）
+enum RulingActionTone: Hashable {
+    case danger    // 禁言、隐藏全部内容、扣鸡腿
+    case warning   // 锁定修改、阅读权限调整、隐藏内容
+    case info      // 移动版块、改标题、置顶
+    case positive  // 加鸡腿、推荐阅读、解除禁言
+}
+
+struct RulingActionItem: Identifiable, Hashable {
+    var id: String { "\(tone)-\(text)" }
+    var text: String
+    var tone: RulingActionTone
 }
 
 /// 论坛公开管理记录单条数据（GET /api/admin/ruling/page-N）
@@ -286,17 +300,16 @@ struct RulingRecord: Identifiable, Hashable {
     var targetName: String
     var targetType: RulingTargetType
     var adminName: String
-    /// 与官网表格「动作」列一致的逐行文案（每项占一行）
-    var actionLines: [String]
+    var actions: [RulingActionItem]
     var reason: String
     var postID: Int?
     var floor: Int?
     var timeText: String
     var rawTime: String
 
-    /// 兼容检索与纯文本展示
+    /// 供搜索过滤使用
     var actionSummary: String {
-        actionLines.isEmpty ? "管理处理" : actionLines.joined(separator: "\n")
+        actions.map(\.text).joined(separator: " ")
     }
 }
 

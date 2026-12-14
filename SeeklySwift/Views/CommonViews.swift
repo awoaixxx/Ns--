@@ -754,8 +754,8 @@ struct RoleBadge: View {
     var text: String
 
     private enum Tone {
-        case critical   // 骗子、封禁
-        case banned     // 违规禁止、禁言
+        case critical   // 骗子
+        case banned     // 违规禁止、禁言、封禁
         case staff      // 服主、管理、版主
         case retired    // 管理(退休)
         case neutral    // Dev、交易中介等
@@ -800,7 +800,7 @@ struct RoleBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: tone == .critical || tone == .banned ? .semibold : .medium))
+            .font(.system(size: 11, weight: (tone == .critical || tone == .banned) ? .semibold : .medium))
             .foregroundColor(fgColor)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -810,7 +810,7 @@ struct RoleBadge: View {
     }
 }
 
-/// 特殊标签一排（违规禁止/骗子优先置前并高亮警示，其余保持粉色）。
+/// 特殊标签一排（紧跟等级天数后显示；违规禁止/骗子优先置前，其余保持粉色）。
 struct RoleBadges: View {
     var roles: [String]
 

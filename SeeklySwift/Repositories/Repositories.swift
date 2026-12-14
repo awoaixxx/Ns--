@@ -557,7 +557,7 @@ struct PostRepository {
     }
     /// 论坛管理记录：GET /api/admin/ruling/page-N（每页 20 条，最多 100 页）。
     /// 任意已登录账号可读，未登录时服务端可能返回 HTTP 500。
-    func rulingRecords(page: Int) async throws -> (records: [RulingRecord], total: Int, totalPages: Int) {
+    func rulingRecords(page: Int) async throws -> (records: [RulingRecord], total: Int) {
         let p = min(100, max(1, page))
         let obj = try await HTTPClient.shared.requestJSON(
             "/api/admin/ruling/page-\(p)",
@@ -571,11 +571,6 @@ struct PostRepository {
         let total = jsonInt(root, ["total", "count"])
             ?? jsonInt(root["data"] as? [String: Any] ?? [:], ["total", "count"])
             ?? rows.count
-        let totalPages: Int = {
-            guard total > 0 else { return max(1, p) }
-            let computed = (total + 19) / 20
-            return min(100, max(1, computed))
-        }()
 
         let records: [RulingRecord] = rows.enumerated().map { idx, row in
             // request 为 JSON 字符串，需二次解析为字典
@@ -615,12 +610,12 @@ struct PostRepository {
 
             let coinDict = reqDict["coin"] as? [String: Any] ?? [:]
             let stardustDict = reqDict["stardust"] as? [String: Any] ?? [:]
-            let reason = jsonStr(coinDict, ["reason"])
+            let reason = (jsonStr(coinDict, ["reason"])
                 ?? jsonStr(stardustDict, ["reason"])
                 ?? jsonStr(row, ["reason", "remark", "note", "message"])
-                ?? ""
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let actionLines = Self.formatRulingActionLines(req: reqDict, fallbackRow: row)
+            let actions = Self.parseRulingActions(req: reqDict, fallbackRow: row)
 
             let rawTime = jsonStr(row, ["created_at", "createdAt", "time", "updated_at"]) ?? ""
             let timeText = rawTime.isEmpty ? "" : englishRelative(rawTime)
@@ -631,7 +626,7 @@ struct PostRepository {
                 targetName: targetName,
                 targetType: targetType,
                 adminName: adminName,
-                actionLines: actionLines,
+                actions: actions,
                 reason: reason,
                 postID: postID,
                 floor: floor,
@@ -639,7 +634,7 @@ struct PostRepository {
                 rawTime: rawTime
             )
         }
-        return (records, total, totalPages)
+        return (records, total)
     }
 
     private static func rulingBool(_ dict: [String: Any], _ key: String) -> Bool? {
@@ -653,7 +648,6 @@ struct PostRepository {
         return nil
     }
 
-    /// 将版块 slug 转为官网中文名称
     private static func rulingBoardTitle(for slug: String) -> String {
         let extraMap: [String: String] = [
             "meaningless": "无意义",
@@ -679,85 +673,71 @@ struct PostRepository {
         return slug
     }
 
-    /// 按官网 formatAction 顺序生成「动作」列的逐行文案
-    private static func formatRulingActionLines(req: [String: Any], fallbackRow: [String: Any]) -> [String] {
-        var lines: [String] = []
+    /// 将嵌套 request 拆解为带语义分类的动作条目（供列表卡片直接渲染）
+    private static func parseRulingActions(req: [String: Any], fallbackRow: [String: Any]) -> [RulingActionItem] {
+        var items: [RulingActionItem] = []
 
-        // 1. 鸡腿变动（含原因）
         if let coin = req["coin"] as? [String: Any],
            let diff = jsonInt(coin, ["coin_diff", "diff", "amount"]) {
-            let reason = (jsonStr(coin, ["reason"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let signed = diff >= 0 ? "+\(diff)" : "\(diff)"
-            if !reason.isEmpty {
-                lines.append("因“\(reason)”被\(signed)鸡腿")
-            } else {
-                lines.append("被\(signed)鸡腿")
-            }
+            let tone: RulingActionTone = diff < 0 ? .danger : (diff > 0 ? .positive : .warning)
+            items.append(RulingActionItem(text: "鸡腿 \(signed)", tone: tone))
         }
 
-        // 2. 星辰变动
         if let stardust = req["stardust"] as? [String: Any],
            let diff = jsonInt(stardust, ["stardust_diff", "diff", "amount"]) {
-            let reason = (jsonStr(stardust, ["reason"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let signed = diff >= 0 ? "+\(diff)" : "\(diff)"
-            if !reason.isEmpty {
-                lines.append("因“\(reason)”被\(signed)星辰")
-            } else {
-                lines.append("被\(signed)星辰")
-            }
+            let tone: RulingActionTone = diff < 0 ? .danger : (diff > 0 ? .positive : .warning)
+            items.append(RulingActionItem(text: "星辰 \(signed)", tone: tone))
         }
 
-        // 3. 帖子属性修改（标题 / 移动版块 / 阅读权限 / 锁定 / 推荐）
         if let summary = req["postSummary"] as? [String: Any] {
             if let title = jsonStr(summary, ["title"]), !title.isEmpty {
-                lines.append("标题被改为「\(title)」")
+                items.append(RulingActionItem(text: "标题改为「\(title)」", tone: .info))
             }
             if let slug = jsonStr(summary, ["category"]), !slug.isEmpty {
-                lines.append("移动到 \(rulingBoardTitle(for: slug)) 版块")
+                items.append(RulingActionItem(text: "移至 \(rulingBoardTitle(for: slug)) 版块", tone: .info))
             }
             if let rank = jsonInt(summary, ["rank"]) {
-                lines.append("阅读权限被改为\(rank)")
+                items.append(RulingActionItem(text: "阅读权限改为 \(rank)", tone: .warning))
             }
             if let locked = rulingBool(summary, "locked") {
-                lines.append(locked ? "锁定修改" : "取消锁定修改")
+                items.append(RulingActionItem(text: locked ? "锁定修改" : "取消锁定修改", tone: locked ? .warning : .positive))
             }
             if let award = rulingBool(summary, "award") {
-                lines.append(award ? "设为推荐阅读" : "取消推荐阅读")
+                items.append(RulingActionItem(text: award ? "设为推荐阅读" : "取消推荐阅读", tone: award ? .positive : .info))
             }
         }
 
-        // 4. 隐藏内容 / 隐藏用户全部内容
         if let hide = req["hideComment"] as? [String: Any] {
             let hidden = rulingBool(hide, "status") ?? true
             let targetDict = req["target"] as? [String: Any] ?? [:]
             let wholeUser = jsonInt(targetDict, ["uid"]) != nil
             if hidden {
-                lines.append(wholeUser ? "用户被隐藏全部内容" : "内容被隐藏")
+                items.append(RulingActionItem(text: wholeUser ? "隐藏全部内容" : "内容被隐藏", tone: .danger))
             } else {
-                lines.append(wholeUser ? "用户被取消隐藏全部内容" : "取消隐藏内容")
+                items.append(RulingActionItem(text: wholeUser ? "取消隐藏全部内容" : "取消隐藏内容", tone: .positive))
             }
         }
 
-        // 5. 置顶评论
         if let pin = req["pinComment"] as? [String: Any] {
             let pinned = rulingBool(pin, "status") ?? true
-            lines.append(pinned ? "置顶评论" : "取消置顶评论")
+            items.append(RulingActionItem(text: pinned ? "置顶评论" : "取消置顶评论", tone: .info))
         }
 
-        // 6. 禁言 / 解禁
         if let suspend = req["suspend"] as? [String: Any] {
             let active = rulingBool(suspend, "status") ?? true
             if active, let days = jsonInt(suspend, ["value", "days"]), days > 0 {
-                lines.append("用户被禁言\(days)天")
+                items.append(RulingActionItem(text: "禁言 \(days) 天", tone: .danger))
             } else if !active {
-                lines.append("用户被解除禁言")
+                items.append(RulingActionItem(text: "解除禁言", tone: .positive))
             }
         }
 
-        if lines.isEmpty, let rawAction = jsonStr(fallbackRow, ["action", "type", "op"]), !rawAction.isEmpty {
-            lines.append(rawAction)
+        if items.isEmpty, let rawAction = jsonStr(fallbackRow, ["action", "type", "op"]), !rawAction.isEmpty {
+            items.append(RulingActionItem(text: rawAction, tone: .info))
         }
-        return lines.isEmpty ? ["管理处理"] : lines
+        return items.isEmpty ? [RulingActionItem(text: "管理处理", tone: .info)] : items
     }
 
 }
