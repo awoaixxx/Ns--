@@ -2146,12 +2146,11 @@ enum MarkdownRender {
     }
 }
 
-/// 原生 Markdown 表格与并排图渲染器（1.2）：
-/// - 2~3 列（尤其含并排图）：等宽铺满屏幕宽度，无需横向
-///   滚动即可并排对比；
-/// - 超过 3 列：自动切换横向滚动，避免列宽过窄挤乱文字；
-/// - 单元格内包含 ![...](url) 时直接渲染 RemoteImageView
-///   （支持长图方形折叠与点击全屏缩放）。
+/// 原生 Markdown 表格与并排图渲染器：
+/// - 2~4 列纯文字表格：按内容权重自适应铺满屏宽，首列窄标签不占冗余空间，
+///   所有单元格完整多行换行，不截断、不裁切末列；
+/// - 2~3 列含并排图表格：等宽铺满屏宽，方便横向对比；
+/// - 5 列及以上（或 4 列及以上含图）：横向滚动（显示滚动指示条）+ 按列内容算宽 + 多行完整显示。
 private struct MarkdownTableBlockView: View {
     let raw: String
     @EnvironmentObject var settings: AppSettings
@@ -2160,6 +2159,8 @@ private struct MarkdownTableBlockView: View {
         var rows: [[String]]
         var colCount: Int
         var hasImages: Bool
+        /// 每列的内容视觉宽度分值（中文 1.8，ASCII 1.0），用于自适应列宽分配
+        var colScores: [CGFloat]
     }
 
     private var parsed: TableData {
@@ -2185,7 +2186,31 @@ private struct MarkdownTableBlockView: View {
         let hasImages = normalized.contains { row in
             row.contains { !Self.extractImageURLs(from: $0).isEmpty }
         }
-        return TableData(rows: normalized, colCount: colCount, hasImages: hasImages)
+        var scores = Array(repeating: CGFloat(0), count: colCount)
+        for row in normalized {
+            for c in 0..<colCount {
+                let text = Self.stripImageMarkdown(from: row[c])
+                scores[c] = max(scores[c], Self.visualLength(of: text))
+            }
+        }
+        return TableData(rows: normalized, colCount: colCount,
+                         hasImages: hasImages, colScores: scores)
+    }
+
+    /// 是否自适应铺满屏宽（无需横向滚动）
+    private func shouldFitWidth(_ data: TableData) -> Bool {
+        if data.hasImages { return data.colCount <= 3 }
+        return data.colCount <= 4
+    }
+
+    /// 横向滚动模式下按内容计算单列宽度，避免短列过宽、长列过窄
+    private func scrollColumnWidths(for data: TableData) -> [CGFloat] {
+        if data.hasImages {
+            return Array(repeating: 140, count: data.colCount)
+        }
+        return data.colScores.map { score in
+            min(max(score * 9.5 + 24, 68), 156)
+        }
     }
 
     var body: some View {
@@ -2196,28 +2221,38 @@ private struct MarkdownTableBlockView: View {
                 .padding(10)
                 .background(Color.secondary.opacity(0.08))
                 .cornerRadius(8)
-        } else if data.colCount <= 3 {
-            tableContent(data, fixedColumnWidth: nil)
+        } else if shouldFitWidth(data) {
+            fitWidthTable(data)
         } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                tableContent(data, fixedColumnWidth: data.hasImages ? 140 : 112)
+            ScrollView(.horizontal, showsIndicators: true) {
+                scrollableTable(data, columnWidths: scrollColumnWidths(for: data))
             }
         }
     }
 
+    /// 铺满屏宽表格（2~4 列纯文字 / 2~3 列含图）
     @ViewBuilder
-    private func tableContent(_ data: TableData, fixedColumnWidth: CGFloat?) -> some View {
+    private func fitWidthTable(_ data: TableData) -> some View {
+        let minWidth: CGFloat = data.hasImages ? 80 : 52
+        let extraWeights: [CGFloat] = data.hasImages
+            ? Array(repeating: 1, count: data.colCount)
+            : data.colScores.map { max(0, min($0, 14) - 4.0) }
+
         VStack(spacing: 0) {
             ForEach(Array(data.rows.enumerated()), id: \.offset) { rIdx, row in
                 let isHeader = rIdx == 0 && data.rows.count > 1
                     && row.allSatisfy { Self.extractImageURLs(from: $0).isEmpty }
-                HStack(alignment: .top, spacing: 0) {
+                TableRowLayout(minColumnWidth: minWidth, extraWeights: extraWeights) {
                     ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
-                        cellView(cell, isHeader: isHeader, hasImages: data.hasImages)
-                            .frame(width: fixedColumnWidth)
-                            .frame(maxWidth: fixedColumnWidth ?? .infinity,
-                                   alignment: isHeader ? .center : .leading)
-                        if cIdx < row.count - 1 { Divider() }
+                        cellView(cell, isHeader: isHeader, hasImages: data.hasImages,
+                                 compact: data.colCount >= 4)
+                            .overlay(alignment: .trailing) {
+                                if cIdx < row.count - 1 {
+                                    Rectangle()
+                                        .fill(Color.secondary.opacity(0.18))
+                                        .frame(width: 0.5)
+                                }
+                            }
                     }
                 }
                 .background(isHeader ? Color.secondary.opacity(0.1) : Color.clear)
@@ -2232,19 +2267,49 @@ private struct MarkdownTableBlockView: View {
         )
     }
 
+    /// 横向滚动表格（5 列及以上 / 4 列及以上含图）
     @ViewBuilder
-    private func cellView(_ cell: String, isHeader: Bool, hasImages: Bool) -> some View {
+    private func scrollableTable(_ data: TableData, columnWidths: [CGFloat]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(data.rows.enumerated()), id: \.offset) { rIdx, row in
+                let isHeader = rIdx == 0 && data.rows.count > 1
+                    && row.allSatisfy { Self.extractImageURLs(from: $0).isEmpty }
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { cIdx, cell in
+                        let colW = columnWidths.indices.contains(cIdx) ? columnWidths[cIdx] : 112
+                        cellView(cell, isHeader: isHeader, hasImages: data.hasImages, compact: false)
+                            .frame(width: colW, alignment: isHeader ? .center : .leading)
+                        if cIdx < row.count - 1 { Divider() }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .background(isHeader ? Color.secondary.opacity(0.1) : Color.clear)
+                if rIdx < data.rows.count - 1 { Divider() }
+            }
+        }
+        .background(Color.secondary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.secondary.opacity(0.18), lineWidth: 0.7)
+        )
+    }
+
+    @ViewBuilder
+    private func cellView(_ cell: String, isHeader: Bool, hasImages: Bool,
+                          compact: Bool) -> some View {
         let imgURLs = Self.extractImageURLs(from: cell)
         let plainText = Self.stripImageMarkdown(from: cell)
         VStack(alignment: isHeader ? .center : .leading, spacing: 6) {
             if !plainText.isEmpty {
-                // 表格单元格走富文本渲染：删除线/加粗/斜体/
-                // 行内代码/下划线/高亮/链接不再原样输出符号。
+                // 表格单元格走富文本渲染，禁止单行省略，确保多行完整展示
                 Text(RichTextStyle.attributed(plainText))
                     .font(settings.font(isHeader ? 13 : 13.5,
                                         weight: isHeader ? .semibold : .regular))
                     .foregroundColor(isHeader ? .primary : .secondary)
                     .multilineTextAlignment(isHeader ? .center : .leading)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity,
                            alignment: isHeader ? .center : .leading)
             }
@@ -2252,8 +2317,17 @@ private struct MarkdownTableBlockView: View {
                 RemoteImageView(url: url, maxHeight: 220, allowLongImageFold: true)
             }
         }
-        .padding(.horizontal, hasImages ? 6 : 10)
+        .padding(.horizontal, hasImages ? 6 : (compact ? 7 : 10))
         .padding(.vertical, 8)
+    }
+
+    /// 估算文本视觉宽度（CJK 计 1.8，ASCII 计 1.0）
+    private static func visualLength(of text: String) -> CGFloat {
+        var total: CGFloat = 0
+        for scalar in text.unicodeScalars {
+            total += scalar.isASCII ? 1.0 : 1.8
+        }
+        return total
     }
 
     private static func isSeparatorRow(_ line: String) -> Bool {
@@ -2281,6 +2355,63 @@ private struct MarkdownTableBlockView: View {
         text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
                                   with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// 自适应比例表格行布局（iOS 16+ Layout 协议）：
+/// 每列先保底 minColumnWidth，剩余宽度按 extraWeights 比例分配；
+/// 行高取所有单元格完整换行后的最大值，彻底避免 GeometryReader 塌陷与单行省略。
+private struct TableRowLayout: Layout {
+    let minColumnWidth: CGFloat
+    let extraWeights: [CGFloat]
+
+    private func columnWidths(for totalWidth: CGFloat, count: Int) -> [CGFloat] {
+        guard count > 0 else { return [] }
+        let baseTotal = minColumnWidth * CGFloat(count)
+        if totalWidth <= baseTotal {
+            return Array(repeating: totalWidth / CGFloat(count), count: count)
+        }
+        let remaining = totalWidth - baseTotal
+        let weights = (0..<count).map { i in
+            extraWeights.indices.contains(i) ? max(0, extraWeights[i]) : 0
+        }
+        let weightSum = weights.reduce(0, +)
+        if weightSum <= 0 {
+            let each = totalWidth / CGFloat(count)
+            return Array(repeating: each, count: count)
+        }
+        return weights.map { w in
+            minColumnWidth + remaining * (w / weightSum)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let count = subviews.count
+        guard count > 0 else { return .zero }
+        let totalWidth = proposal.width ?? 340
+        let widths = columnWidths(for: totalWidth, count: count)
+        var maxHeight: CGFloat = 0
+        for i in 0..<count {
+            let size = subviews[i].sizeThatFits(ProposedViewSize(width: widths[i], height: nil))
+            maxHeight = max(maxHeight, size.height)
+        }
+        return CGSize(width: totalWidth, height: maxHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let count = subviews.count
+        guard count > 0 else { return }
+        let widths = columnWidths(for: bounds.width, count: count)
+        var x = bounds.minX
+        for i in 0..<count {
+            let w = widths[i]
+            subviews[i].place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: w, height: bounds.height)
+            )
+            x += w
+        }
     }
 }
 
