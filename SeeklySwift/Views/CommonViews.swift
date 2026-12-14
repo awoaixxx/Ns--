@@ -752,18 +752,81 @@ struct LevelBadge: View {
 }
 struct RoleBadge: View {
     var text: String
+
+    private enum Tone {
+        case critical   // 骗子、封禁
+        case banned     // 违规禁止、禁言
+        case staff      // 服主、管理、版主
+        case retired    // 管理(退休)
+        case neutral    // Dev、交易中介等
+    }
+
+    private var tone: Tone {
+        let normalized = text
+            .replacingOccurrences(of: "（", with: "(")
+            .replacingOccurrences(of: "）", with: ")")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.contains("骗子") { return .critical }
+        if normalized.contains("违规") || normalized.contains("禁止")
+            || normalized.contains("禁言") || normalized.contains("封禁") {
+            return .banned
+        }
+        if normalized.contains("退休") { return .retired }
+        if normalized == "服主" || normalized == "管理" || normalized.contains("版主") {
+            return .staff
+        }
+        return .neutral
+    }
+
+    private var fgColor: Color {
+        switch tone {
+        case .critical: return .white
+        case .banned:   return .red
+        case .staff:    return .pink
+        case .retired:  return .secondary
+        case .neutral:  return .pink
+        }
+    }
+
+    private var bgColor: Color {
+        switch tone {
+        case .critical: return .red
+        case .banned:   return Color.red.opacity(0.14)
+        case .staff:    return Color.pink.opacity(0.14)
+        case .retired:  return Color.secondary.opacity(0.14)
+        case .neutral:  return Color.pink.opacity(0.14)
+        }
+    }
+
     var body: some View {
-        Text(text).font(.system(size: 11, weight: .medium)).foregroundColor(.pink)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Color.pink.opacity(0.14)).cornerRadius(5)
+        Text(text)
+            .font(.system(size: 11, weight: tone == .critical || tone == .banned ? .semibold : .medium))
+            .foregroundColor(fgColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(bgColor)
+            .cornerRadius(5)
             .fixedSize()
     }
 }
-/// 特殊标签一排（中介/管理/版主等，粉色）。
+
+/// 特殊标签一排（违规禁止/骗子优先置前并高亮警示，其余保持粉色）。
 struct RoleBadges: View {
     var roles: [String]
+
+    private var sortedRoles: [String] {
+        roles.sorted { priority($0) < priority($1) }
+    }
+
+    private func priority(_ text: String) -> Int {
+        if text.contains("骗子") { return 0 }
+        if text.contains("违规") || text.contains("禁止") || text.contains("禁言") || text.contains("封禁") { return 1 }
+        if text == "服主" || text == "管理" { return 2 }
+        return 3
+    }
+
     var body: some View {
-        ForEach(roles, id: \.self) { RoleBadge(text: $0) }
+        ForEach(sortedRoles, id: \.self) { RoleBadge(text: $0) }
     }
 }
 

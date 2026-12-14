@@ -272,18 +272,32 @@ struct BlockedMember: Identifiable, Hashable {
     var displayName: String { sanitizedDisplayName(name, uid: id) }
 }
 
+/// 管理记录关联对象类型
+enum RulingTargetType: Hashable {
+    case user      // 仅针对用户账号（post_id <= 0）
+    case post      // 针对主题帖（post_id > 0 且 floor_index 为空或 0）
+    case comment   // 针对具体评论楼层（post_id > 0 且 floor_index > 0）
+}
+
 /// 论坛公开管理记录单条数据（GET /api/admin/ruling/page-N）
 struct RulingRecord: Identifiable, Hashable {
     var id: String
     var targetUID: Int?
     var targetName: String
+    var targetType: RulingTargetType
     var adminName: String
-    var actionSummary: String
+    /// 与官网表格「动作」列一致的逐行文案（每项占一行）
+    var actionLines: [String]
     var reason: String
     var postID: Int?
-    var commentID: Int?
+    var floor: Int?
     var timeText: String
     var rawTime: String
+
+    /// 兼容检索与纯文本展示
+    var actionSummary: String {
+        actionLines.isEmpty ? "管理处理" : actionLines.joined(separator: "\n")
+    }
 }
 
 /// seek.li 邮箱（邮箱宫格）：邮箱与邮件，接口见 Repositories.SeekMailRepository。
