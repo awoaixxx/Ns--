@@ -1070,6 +1070,29 @@ enum HTMLParse {
             let timeEl = sel(el, ".date-created time").first
             var time = text(timeEl)
             if time.isEmpty { time = (try? timeEl?.attr("title")) ?? "" }
+            // 最后编辑时间：优先 .date-updated time（文本或 title），
+            // 再退 .date-updated 纯文本，兜底 __config__ 编辑时间字段；
+            // 没有数据保持 nil，界面不显示、不伪造。
+            var editedRaw = ""
+            if let editTimeEl = sel(el, ".date-updated time").first {
+                editedRaw = text(editTimeEl)
+                if editedRaw.isEmpty { editedRaw = (try? editTimeEl.attr("title")) ?? "" }
+            } else if let editWrap = sel(el, ".date-updated").first {
+                editedRaw = text(editWrap)
+            }
+            if editedRaw.isEmpty,
+               let cfgEdited = cfgStr(cfg, ["editedAt", "edited_at", "updatedAt",
+                                            "updated_at", "editTime"]),
+               cfgEdited != time {
+                editedRaw = cfgEdited
+            }
+            let cleanedEdited = editedRaw
+                .replacingOccurrences(
+                    of: #"(?i)^\s*(edited|last\s*edited|编辑于|最后编辑)[:：\s]*"#,
+                    with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let editedTimeText: String? = cleanedEdited.isEmpty
+                ? nil : englishRelative(cleanedEdited)
             var sig: String?
             for child in el.children() where ((try? child.className()) ?? "").split(separator: " ").contains("signature") {
                 sig = inlineText(child); break
@@ -1082,7 +1105,8 @@ enum HTMLParse {
                 id: commentID.map(String.init) ?? "\(postID)-\(floor)-\(auid ?? 0)",
                 commentID: commentID, floor: floor, author: author, authorUID: auid,
                 avatarURL: avatarSrc(in: el), level: lv,
-                timeText: englishRelative(time), blocks: blks, signature: sig,
+                timeText: englishRelative(time), editedTimeText: editedTimeText,
+                blocks: blks, signature: sig,
                 roles: roleTags,
                 rawText: markdown ?? blks.map { $0.text }.joined(separator: "\n"))
             // 反应计数优先读 __config__（upvoteCount=点赞，
@@ -1121,7 +1145,8 @@ enum HTMLParse {
         }
 
         var opAuthor = ""; var opUID: Int?; var opAvatar: String?
-        var opLevel: Int?; var opTime = ""; var opBlocks: [ContentBlock] = []
+        var opLevel: Int?; var opTime = ""; var opEditedTime: String?
+        var opBlocks: [ContentBlock] = []
         var opRoles: [String] = []
         var mainCommentID: Int?
         var rawContent = ""
@@ -1130,7 +1155,8 @@ enum HTMLParse {
         if let bodyItem {
             let main = parseItem(bodyItem, fallbackFloor: 0)
             opAuthor = main.author; opUID = main.authorUID; opAvatar = main.avatarURL
-            opLevel = main.level; opTime = main.timeText; opBlocks = main.blocks
+            opLevel = main.level; opTime = main.timeText
+            opEditedTime = main.editedTimeText; opBlocks = main.blocks
             opRoles = main.roles
             mainCommentID = main.commentID; rawContent = main.rawText
             likes = main.likes; chicken = main.chicken; dislikes = main.dislikes
@@ -1212,6 +1238,7 @@ enum HTMLParse {
 
         var detail = PostDetail(id: postID, title: title, author: opAuthor, authorUID: opUID,
                                 avatarURL: opAvatar, level: opLevel, timeText: opTime,
+                                editedTimeText: opEditedTime,
                                 blocks: opBlocks, comments: comments,
                                 totalComments: totalComments, page: page, totalPages: totalPages)
         detail.likes = likes; detail.chicken = chicken; detail.dislikes = dislikes

@@ -74,6 +74,9 @@ final class HomeViewModel: ObservableObject {
         if reset { cur.page = 1; cur.ended = false }
         let requestPage = reset ? 1 : (targetPage ?? cur.page)
         let requestSort = sort
+        // 仅冷启动空列表首次加载才阻塞预热首屏头像（同帧同出）；
+        // 已有列表的下拉刷新/切排序/翻页不再等待，头像后台补齐。
+        let isColdLoad = reset && !cur.loadedOnce && cur.posts.isEmpty
         cur.loading = true
         cur.loadedSort = requestSort
         feeds[targetCat] = cur
@@ -88,25 +91,18 @@ final class HomeViewModel: ObservableObject {
                       !Task.isCancelled else { return false }
 
                 let list = result.posts
-                if reset {
-                    // 列表上屏前先预热置顶 + 首屏前 12 条头像
-                    // （上限 0.55s），让首屏文字与头像同一帧
-                    // 一起出来（1.5 同步同出文档）。
-                    let firstScreen = (result.pinned + Array(list.prefix(12))).map {
-                        (uid: $0.authorUID, pageURL: $0.avatarURL)
-                    }
-                    await ImageLoader.shared.warmUpAvatars(firstScreen, timeout: 0.55)
-                } else {
-                    // 翻页追加时短暂预热新页前 8 条（上限 0.25s）
-                    let nextBatch = list.prefix(8).map {
-                        (uid: $0.authorUID, pageURL: $0.avatarURL)
-                    }
-                    await ImageLoader.shared.warmUpAvatars(nextBatch, timeout: 0.25)
+                let firstScreen = (result.pinned + Array(list.prefix(12))).map {
+                    (uid: $0.authorUID, pageURL: $0.avatarURL)
                 }
-
-                guard self.generation == gen,
-                      self.loadTokens[targetCat] == nextToken,
-                      !Task.isCancelled else { return false }
+                if isColdLoad {
+                    // 冷启动空列表：上屏前预热置顶 + 首屏前 12 条
+                    // 头像（上限 0.55s），文字与头像同一帧同出；
+                    // 刷新/切排序/翻页跳过等待，立刻上屏收转圈。
+                    await ImageLoader.shared.warmUpAvatars(firstScreen, timeout: 0.55)
+                    guard self.generation == gen,
+                          self.loadTokens[targetCat] == nextToken,
+                          !Task.isCancelled else { return false }
+                }
 
                 var st = self.state(for: targetCat)
                 if reset {
@@ -123,14 +119,29 @@ final class HomeViewModel: ObservableObject {
                 st.loadedSort = requestSort
                 self.feeds[targetCat] = st
 
-                // 首屏之后的条目后台继续预取（刷新/切排序
-                // 前后条数相同时也会触发，修复原 onChange
-                // of count 不触发的问题）。
-                let rest = list.dropFirst(12).prefix(16).map {
-                    (uid: $0.authorUID, pageURL: $0.avatarURL)
+                // 顺带同步历史记录同 ID 帖子的最新标题/计数
+                // （原地更新，不改变浏览顺序）。
+                LocalStore.shared.syncHistory(from: result.pinned + list)
+
+                // 后台异步预取头像：冷启动只预取首屏之后；
+                // 刷新/切排序连同首屏未命中一起后台预取，
+                // 翻页预取新页前 8 条（均不阻塞上屏）。
+                let bgBatch: [(uid: Int?, pageURL: String?)]
+                if isColdLoad {
+                    bgBatch = list.dropFirst(12).prefix(16).map {
+                        (uid: $0.authorUID, pageURL: $0.avatarURL)
+                    }
+                } else if reset {
+                    bgBatch = firstScreen + list.dropFirst(12).prefix(16).map {
+                        (uid: $0.authorUID, pageURL: $0.avatarURL)
+                    }
+                } else {
+                    bgBatch = list.prefix(8).map {
+                        (uid: $0.authorUID, pageURL: $0.avatarURL)
+                    }
                 }
-                if !rest.isEmpty {
-                    Task { await ImageLoader.shared.prefetchAvatars(rest) }
+                if !bgBatch.isEmpty {
+                    Task { await ImageLoader.shared.prefetchAvatars(bgBatch) }
                 }
                 return true
             } catch {

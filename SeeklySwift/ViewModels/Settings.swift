@@ -555,6 +555,105 @@ final class LocalStore: ObservableObject {
             if favoriteMetaCache[p.id] != meta { saveFavoriteMeta(postID: p.id, meta: meta) }
         }
     }
+
+    /// 进帖/帖子内刷新拿到最新详情后，原地同步已有历史记录的
+    /// 标题与元数据：不改变浏览顺序，有变化才写盘；
+    /// 同时顺带刷新 favoriteMetaCache（1.5 历史标题同步）。
+    func syncHistory(from detail: PostDetail) {
+        var changed = false
+        if let idx = history.firstIndex(where: { $0.id == detail.id }) {
+            var item = history[idx]
+            if !detail.title.isEmpty && item.title != detail.title {
+                item.title = detail.title
+                changed = true
+            }
+            if !detail.author.isEmpty && item.author != detail.author {
+                item.author = detail.author
+                changed = true
+            }
+            if let uid = detail.authorUID, item.authorUID != uid {
+                item.authorUID = uid
+                changed = true
+            }
+            if let av = detail.avatarURL, !av.isEmpty, item.avatarURL != av {
+                item.avatarURL = av
+                changed = true
+            }
+            if let lv = detail.level, item.level != lv {
+                item.level = lv
+                changed = true
+            }
+            if detail.totalComments > item.comments {
+                item.comments = detail.totalComments
+                changed = true
+            }
+            if let req = detail.requiredLevel, item.requiredLevel != req {
+                item.requiredLevel = req
+                changed = true
+            }
+            if changed {
+                history[idx] = item
+                if let data = try? JSONEncoder().encode(history) {
+                    UserDefaults.standard.set(data, forKey: "local.history")
+                }
+            }
+        }
+        if !detail.author.isEmpty {
+            let prev = favoriteMetaCache[detail.id]
+            let meta = FavoritePostMeta(
+                author: detail.author,
+                authorUID: detail.authorUID ?? prev?.authorUID,
+                avatarURL: detail.avatarURL ?? prev?.avatarURL,
+                timeText: detail.timeText.isEmpty ? (prev?.timeText ?? "") : detail.timeText,
+                category: prev?.category ?? ""
+            )
+            if prev != meta { saveFavoriteMeta(postID: detail.id, meta: meta) }
+        }
+    }
+    /// 首页列表刷新时批量同步历史记录中同 ID 帖子的最新标题与
+    /// 计数：原地更新、不改变历史排序，有变化才写盘。
+    func syncHistory(from posts: [PostSummary]) {
+        guard !history.isEmpty, !posts.isEmpty else { return }
+        let byID = Dictionary(posts.map { ($0.id, $0) },
+                              uniquingKeysWith: { a, _ in a })
+        var anyChanged = false
+        for idx in history.indices {
+            guard let fresh = byID[history[idx].id] else { continue }
+            var item = history[idx]
+            var changed = false
+            if !fresh.title.isEmpty && item.title != fresh.title {
+                item.title = fresh.title
+                changed = true
+            }
+            if fresh.views > 0 && item.views != fresh.views {
+                item.views = fresh.views
+                changed = true
+            }
+            if fresh.comments > 0 && item.comments != fresh.comments {
+                item.comments = fresh.comments
+                changed = true
+            }
+            if item.locked != fresh.locked {
+                item.locked = fresh.locked
+                changed = true
+            }
+            if item.requiredLevel != fresh.requiredLevel {
+                item.requiredLevel = fresh.requiredLevel
+                changed = true
+            }
+            if let av = fresh.avatarURL, !av.isEmpty, item.avatarURL != av {
+                item.avatarURL = av
+                changed = true
+            }
+            if changed {
+                history[idx] = item
+                anyChanged = true
+            }
+        }
+        if anyChanged, let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: "local.history")
+        }
+    }
     func clearHistory() {
         history = []; UserDefaults.standard.removeObject(forKey: "local.history")
     }

@@ -178,28 +178,48 @@ final class DetailViewModel: ObservableObject {
     /// 直接拉目标页合并，避免高楼层一次几十个请求。目标页拉取
     /// 失败不影响已显示的第 1 页，帖子正常打开不卡死。
     func load(initialFloor: Int? = nil, pageMode: Bool = false,
-              opUID: Int? = nil) async {
+              opUID: Int? = nil, isRefresh: Bool = false) async {
         loading = true; defer { loading = false }
         do {
-            // 楼主 uid 进帖前已知（列表 summary），与帖子 HTML 并行
-            // 拉取，首帧直接合并上屏，不再等正文回来才发 getInfo。
+            // 楼主 uid 进帖前已知（列表 summary），首次进帖与帖子
+            // HTML 并行拉取、首帧合并；下拉刷新不再等待楼主资料
+            // （detail 自带缓存快填，缺的由 scheduleMetaFill 补）。
             let pid = postID
             async let firstTask = PostRepository().detail(id: pid, page: 1)
-            async let opMetaTask: [Int: AuthorMeta] = {
-                guard let opUID, opUID > 0 else { return [:] }
-                return await PostRepository().fetchMissingAuthorMetas(
-                    postID: pid, uids: [opUID])
-            }()
+            let opMetaTask: Task<[Int: AuthorMeta], Never>? =
+                (!isRefresh && (opUID ?? 0) > 0)
+                ? Task {
+                    await PostRepository().fetchMissingAuthorMetas(
+                        postID: pid, uids: [opUID!])
+                }
+                : nil
             var first = try await firstTask
-            let opMetas = await opMetaTask
-            if !opMetas.isEmpty {
-                PostRepository.mergeAuthorMetas(opMetas, into: &first)
+            if let opMetaTask, first.authorJoinedDays == nil {
+                // 正文回来后最多再等 0.35s 合并楼主加入天数，
+                // 超时立刻上屏，未完成由 scheduleMetaFill 回填，
+                // 慢 getInfo 不拖死正文首屏。
+                let opMetas = await withTaskGroup(
+                    of: [Int: AuthorMeta]?.self) { group in
+                    group.addTask { await opMetaTask.value }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        return nil
+                    }
+                    let hit = await group.next() ?? nil
+                    group.cancelAll()
+                    return hit ?? [:]
+                }
+                if !opMetas.isEmpty {
+                    PostRepository.mergeAuthorMetas(opMetas, into: &first)
+                }
             }
             detail = first
             ingest(first, reset: true)
             loadedPages = 1
             error = nil
             loadNextError = nil
+            // 回写历史记录最新标题与元数据（不改变浏览顺序）。
+            LocalStore.shared.syncHistory(from: first)
             scheduleMetaFill(for: first)
 
             guard let floor = initialFloor, floor > 0 else { return }
@@ -320,9 +340,11 @@ final class DetailViewModel: ObservableObject {
                 detail = nd
                 ingest(nd, reset: false)
                 loadedPages = page
+                if page == 1 { LocalStore.shared.syncHistory(from: nd) }
             } else if d.totalPages <= 1 {
                 var nd = try await PostRepository().detail(id: postID, page: 1)
                 preserveMain(into: &nd)
+                LocalStore.shared.syncHistory(from: nd)
                 if nd.totalPages <= 1 {
                     detail = nd
                     ingest(nd, reset: true)
@@ -378,6 +400,7 @@ final class DetailViewModel: ObservableObject {
         nd.favorited = old.favorited; nd.upvoted = old.upvoted
         nd.chickened = old.chickened; nd.disliked = old.disliked
         nd.mainCommentID = old.mainCommentID
+        if nd.editedTimeText == nil { nd.editedTimeText = old.editedTimeText }
     }
     /// 主楼三动作成功后即时更新数量与选中态（单向 add）。
     /// current 为服务端返回的最新数量，没带时按 +1（不低于 0）。
@@ -666,7 +689,7 @@ struct PostDetailView: View {
                 .animation(.easeInOut(duration: 0.2), value: pullRefreshing)
                 .refreshable {
                     pullRefreshing = true
-                    await vm.load(opUID: summary.authorUID)
+                    await vm.load(opUID: summary.authorUID, isRefresh: true)
                     pullRefreshing = false
                 }
                 .scrollBounceBehavior(.always)
@@ -699,7 +722,7 @@ struct PostDetailView: View {
                     },
                     onSaved: {
                         toast = "开奖链接已添加到帖子底部"
-                        Task { await vm.load(opUID: summary.authorUID) }
+                        Task { await vm.load(opUID: summary.authorUID, isRefresh: true) }
                     }
                 )
                 .zIndex(50)
@@ -936,7 +959,7 @@ struct PostDetailView: View {
                     UIPasteboard.general.string = "\(summary.id)"
                     toast = "帖子 ID 已复制"
                 } label: { Label("复制帖子 ID", systemImage: "number") }
-                Button { Task { await vm.load(opUID: summary.authorUID) } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                Button { Task { await vm.load(opUID: summary.authorUID, isRefresh: true) } } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 Button { showReply = true } label: { Label("回复", systemImage: "square.and.pencil") }
                 Button { Task { await exportToPDF() } } label: {
                     Label(exportingPDF ? "正在生成 PDF…" : "打包成 PDF", systemImage: "doc.richtext")
@@ -1035,7 +1058,17 @@ struct PostDetailView: View {
                             )
                         }
                     }
-                    Text(d.timeText).font(settings.font(13)).foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text(d.timeText)
+                        if let edited = d.editedTimeText, !edited.isEmpty {
+                            Text("·")
+                            Text("最后编辑 \(edited)")
+                        }
+                    }
+                    .font(settings.font(13))
+                    .foregroundColor(Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
             }
             if let translated {
@@ -1675,7 +1708,17 @@ struct CommentRow: View {
                                        onBanTap?(comment.author)
                                    })
                     }
-                    Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text(comment.timeText)
+                        if let edited = comment.editedTimeText, !edited.isEmpty {
+                            Text("·")
+                            Text("最后编辑 \(edited)")
+                        }
+                    }
+                    .font(settings.font(13))
+                    .foregroundColor(Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 }
                 Spacer(minLength: 4)
                 // 关注/屏蔽与用户名同行靠右平齐；

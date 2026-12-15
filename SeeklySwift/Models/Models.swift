@@ -117,6 +117,8 @@ struct CommentItem: Identifiable, Hashable {
     var avatarURL: String?
     var level: Int?
     var timeText: String
+    /// 最后一次编辑时间（已编辑时解析自 .date-updated，未编辑为 nil）。
+    var editedTimeText: String? = nil
     var blocks: [ContentBlock]
     var signature: String?
     /// 特殊标签（中介/管理/版主等）：详情徽章解析 + getInfo roles。
@@ -153,6 +155,8 @@ struct PostDetail {
     var avatarURL: String?
     var level: Int?
     var timeText: String
+    /// 主楼最后一次编辑时间（已编辑时解析自 .date-updated，未编辑为 nil）。
+    var editedTimeText: String? = nil
     var blocks: [ContentBlock]
     var comments: [CommentItem]
     var totalComments: Int
