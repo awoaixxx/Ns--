@@ -1815,9 +1815,30 @@ SOFTWARE.
   连续计算，全项目 settings.font 自动生效，
   与布局大小叠加；旧四档（14/16/18/20pt）
   一次性迁移为 87.5%/100%/112.5%/125%。
+- 动图/video 表情直接内联播放（sry 文档，
+  同版叠加）：ContentBlock 新增 .video，
+  Parsing addVideo 直接产出 .video 块（src/
+  data-src/<source>、poster 存 text、声明
+  宽高、webm/sticker/emoji/loop 无 controls/
+  小尺寸判定表情类），替代「▶ 查看动图 /
+  视频」文字链接与封面图占位；段落内嵌
+  video 原已扫描，另补引用/列表/链接包裹
+  video 内联播放，折叠/Callout 内 video
+  编码封面图或可点击链接不丢失不外泄。
+  InlineVideoView 用透明轻量 WKWebView
+  原生播放 webm（含透明通道）/mp4，
+  autoplay loop muted playsinline 静音循环
+  不出声，isUserInteractionEnabled=false
+  不吞列表滑动，loadedmetadata 回报真实
+  宽高比自适应（表情约 112–120pt、大视频
+  宽自适应高封顶 280pt，声明尺寸同样封顶），
+  中文/空格 URL 编码兜底；拆除时停播摘源
+  并移除消息处理器防离屏/切页泄漏。PDF
+  导出 video 只印封面图、无封面印链接，
+  媒体地址不再当图片收集。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
   真实帖子图片与管理记录数据、加入天数
-  回填速度与字体缩放布局，
+  回填速度、字体缩放布局与内联动图播放，
   未真机测过，以真机为准。

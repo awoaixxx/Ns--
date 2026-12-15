@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import SafariServices
 import Photos
+import WebKit
 
 // MARK: - Liquid glass background (iOS 26 UIGlassEffect, fallback frosted)
 //
@@ -964,6 +965,16 @@ struct BlocksView: View {
                                         declaredWidth: b.imageWidth,
                                         declaredHeight: b.imageHeight)
                     }
+                case .video:
+                    if let u = b.imageURL {
+                        InlineVideoView(
+                            url: u,
+                            posterURL: b.text.isEmpty ? nil : b.text,
+                            isSticker: b.sticker,
+                            declaredWidth: b.imageWidth,
+                            declaredHeight: b.imageHeight
+                        )
+                    }
                 case .table:
                     MarkdownTableBlockView(raw: b.text)
                 case .listItem:
@@ -1228,6 +1239,192 @@ private struct CalloutBlockView<Content: View>: View {
             }
         }
         .contentShape(Rectangle())
+    }
+}
+
+// MARK: - 内联透明动图 / video 播放（1.5）
+
+/// 内联透明动图 / `<video>` 播放器：轻量透明 WKWebView 原生
+/// 支持 .webm（含透明通道）与 .mp4，自动静音循环播放，
+/// 不拦截列表滑动手势、不出声（不打断后台音乐）。
+struct InlineVideoView: View {
+    var url: String
+    var posterURL: String? = nil
+    var isSticker: Bool = true
+    var declaredWidth: Double? = nil
+    var declaredHeight: Double? = nil
+
+    @State private var naturalSize: CGSize = .zero
+
+    private static func encoded(_ s: String) -> String {
+        // 中文/空格 URL 百分比编码兜底（与图片链路一致），
+        // 已有 % 转义与 URL 结构字符保留不二次编码。
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~:/?#[]@!$&'()*+,;=%")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private static func absolute(_ raw: String) -> String {
+        if raw.hasPrefix("http") || raw.lowercased().hasPrefix("data:") {
+            return encoded(raw)
+        }
+        if raw.hasPrefix("//") { return encoded("https:" + raw) }
+        return encoded(NSConfig.base + (raw.hasPrefix("/") ? raw : "/" + raw))
+    }
+
+    private var absoluteURL: String { Self.absolute(url) }
+
+    private var resolvedPosterURL: String? {
+        guard let p = posterURL, !p.isEmpty else { return nil }
+        return Self.absolute(p)
+    }
+
+    private func displaySize(maxWidth: CGFloat) -> CGSize {
+        let maxW = max(maxWidth, 100)
+        if let dw = declaredWidth, dw > 0, let dh = declaredHeight, dh > 0 {
+            // 表情类封顶 120pt、大视频高封顶 280pt：声明尺寸
+            // 过大（如 512）也不能撑满整宽（适配文档自然尺寸分支）。
+            let capW: CGFloat = isSticker ? 120 : maxW
+            let capH: CGFloat = isSticker ? 120 : 280
+            let scale = min(1, capW / CGFloat(dw), capH / CGFloat(dh))
+            return CGSize(width: CGFloat(dw) * scale,
+                          height: CGFloat(dh) * scale)
+        }
+        if naturalSize.width > 0, naturalSize.height > 0 {
+            let maxSide: CGFloat = isSticker ? 120 : min(maxW, 320)
+            let maxH: CGFloat = isSticker ? 120 : 280
+            let scale = min(maxSide / naturalSize.width,
+                            maxH / naturalSize.height, 1)
+            return CGSize(
+                width: max(48, naturalSize.width * scale),
+                height: max(48, naturalSize.height * scale)
+            )
+        }
+        return isSticker ? CGSize(width: 112, height: 112)
+            : CGSize(width: min(maxW, 280), height: 180)
+    }
+
+    var body: some View {
+        let size = displaySize(maxWidth: UIScreen.main.bounds.width - 32)
+        InlineVideoWebView(
+            videoURL: absoluteURL,
+            posterURL: resolvedPosterURL,
+            onMetadata: { w, h in
+                if w > 0, h > 0,
+                   abs(naturalSize.width - w) > 1
+                    || abs(naturalSize.height - h) > 1 {
+                    naturalSize = CGSize(width: w, height: h)
+                }
+            }
+        )
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: isSticker ? 8 : 12,
+                                    style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct InlineVideoWebView: UIViewRepresentable {
+    let videoURL: String
+    let posterURL: String?
+    let onMetadata: (CGFloat, CGFloat) -> Void
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var loadedURL = ""
+        var onMetadata: (CGFloat, CGFloat) -> Void
+        init(onMetadata: @escaping (CGFloat, CGFloat) -> Void) {
+            self.onMetadata = onMetadata
+        }
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard message.name == "videoMeta",
+                  let dict = message.body as? [String: Any],
+                  let w = dict["w"] as? Double,
+                  let h = dict["h"] as? Double else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.onMetadata(CGFloat(w), CGFloat(h))
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onMetadata: onMetadata) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.allowsAirPlayForMediaPlayback = false
+        cfg.userContentController.add(context.coordinator, name: "videoMeta")
+
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = .clear
+        wv.scrollView.backgroundColor = .clear
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.bounces = false
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        // 手指划过动图不被 WebView 吞手势，列表滑动不卡手。
+        wv.isUserInteractionEnabled = false
+        return wv
+    }
+
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        // 复用时刷新回调，避免闭包捕获旧的 @State。
+        context.coordinator.onMetadata = onMetadata
+        guard context.coordinator.loadedURL != videoURL else { return }
+        context.coordinator.loadedURL = videoURL
+
+        let escSrc = videoURL
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+        let posterAttr: String = {
+            guard let p = posterURL, !p.isEmpty else { return "" }
+            let escP = p
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            return " poster=\"\(escP)\""
+        }()
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <style>
+          html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:flex-start;}
+          video{width:100%;height:100%;object-fit:contain;background:transparent;display:block;}
+        </style>
+        </head>
+        <body>
+          <video autoplay loop muted playsinline webkit-playsinline disablepictureinpicture preload="auto"\(posterAttr) src="\(escSrc)"></video>
+          <script>
+            const v = document.querySelector('video');
+            v.muted = true;
+            v.volume = 0;
+            function report(){
+              if(v.videoWidth > 0 && v.videoHeight > 0){
+                window.webkit?.messageHandlers?.videoMeta?.postMessage({w: v.videoWidth, h: v.videoHeight});
+              }
+            }
+            v.addEventListener('loadedmetadata', report);
+            v.play().catch(()=>{});
+          </script>
+        </body>
+        </html>
+        """
+        wv.loadHTMLString(html, baseURL: URL(string: NSConfig.base + "/"))
+    }
+
+    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+        // 离屏/切页拆除时停播并释放：先暂停摘源，再清页面，
+        // 移除消息处理器断开 coordinator 引用，不泄漏。
+        wv.stopLoading()
+        wv.evaluateJavaScript(
+            "document.querySelectorAll('video').forEach(v=>{v.pause();v.removeAttribute('src');v.load();});",
+            completionHandler: nil)
+        wv.configuration.userContentController
+            .removeScriptMessageHandler(forName: "videoMeta")
+        wv.loadHTMLString("", baseURL: nil)
     }
 }
 

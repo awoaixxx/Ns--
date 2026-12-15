@@ -92,7 +92,7 @@ struct ContentTab: Identifiable, Hashable {
 }
 
 struct ContentBlock: Identifiable, Hashable {
-    enum Kind: Hashable { case paragraph, heading(Int), code, ansiCode, quote, image, table, listItem, divider, taskItem(Bool), details(String), callout(String), tabs([ContentTab]) }
+    enum Kind: Hashable { case paragraph, heading(Int), code, ansiCode, quote, image, video, table, listItem, divider, taskItem(Bool), details(String), callout(String), tabs([ContentTab]) }
     var id = UUID()
     var kind: Kind
     var text: String

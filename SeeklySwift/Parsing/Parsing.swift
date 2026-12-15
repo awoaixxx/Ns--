@@ -519,24 +519,47 @@ enum HTMLParse {
                 imageWidth: Double((try? img.attr("width")) ?? ""),
                 imageHeight: Double((try? img.attr("height")) ?? "")))
         }
-        /// video 动图表情：优先封面图；无封面保留可点击链接，
-        /// 绝不自动播放出声、整楼不空白（1.5）。
+        /// video 媒体地址：src/data-src 优先，其次 <source> 子元素。
+        func videoMediaURL(_ vid: Element) -> String {
+            let vSrc = ((try? vid.attr("src")) ?? (try? vid.attr("data-src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !vSrc.isEmpty { return vSrc }
+            return sel(vid, "source")
+                .compactMap { (try? $0.attr("src")) ?? (try? $0.attr("data-src")) }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? ""
+        }
+        /// video 动图表情 / 内联视频：直接产出 .video 块，楼层内
+        /// 透明背景自动静音循环播放（webm/mp4，1.5）；无媒体
+        /// 地址时退回封面图，整楼不空白。poster 存 text 字段。
         func addVideo(_ vid: Element) {
             let poster = ((try? vid.attr("poster")) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !poster.isEmpty, !isSiteAvatarURL(poster) {
-                out.append(ContentBlock(kind: .image, text: "",
-                                        imageURL: poster, sticker: false))
+            let mediaURL = videoMediaURL(vid)
+            guard !mediaURL.isEmpty else {
+                if !poster.isEmpty, !isSiteAvatarURL(poster) {
+                    out.append(ContentBlock(kind: .image, text: "",
+                                            imageURL: poster, sticker: false))
+                }
+                return
             }
-            let vSrc = ((try? vid.attr("src")) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let sourceSrc = sel(vid, "source")
-                .compactMap { try? $0.attr("src") }
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-            if poster.isEmpty, let mediaURL = (!vSrc.isEmpty ? vSrc : sourceSrc) {
-                add(.paragraph, "▶ 查看动图 / 视频", from: vid, linkURL: mediaURL)
-            }
+            let w = Double((try? vid.attr("width")) ?? "")
+            let h = Double((try? vid.attr("height")) ?? "")
+            let low = mediaURL.lowercased()
+            let isStickerVideo = low.contains(".webm")
+                || low.contains("sticker")
+                || low.contains("emoji")
+                || (vid.hasAttr("loop") && !vid.hasAttr("controls"))
+                || ((w ?? 0) > 0 && (w ?? 0) <= 180)
+                || ((h ?? 0) > 0 && (h ?? 0) <= 180)
+            out.append(ContentBlock(
+                kind: .video,
+                text: isSiteAvatarURL(poster) ? "" : poster,
+                imageURL: mediaURL,
+                sticker: isStickerVideo,
+                imageWidth: w,
+                imageHeight: h
+            ))
         }
         /// 段落/容器内文本与图片按序发出。1.1.3 根因：含图段落走
         /// walk 只遍历子元素，文本节点被丢弃——正文段落整段消失、
@@ -588,10 +611,25 @@ enum HTMLParse {
         /// 折叠收起时也露在外面。标题/summary 不进正文。
         func containerBodyText(_ el: Element) -> String {
             func imageLines(in e: Element) -> [String] {
-                sel(e, "img").compactMap { img in
+                var lines = sel(e, "img").compactMap { img -> String? in
                     guard let s = imgSrc(img), !isSiteAvatarURL(s) else { return nil }
                     return "![图片](\(s))"
                 }
+                // 折叠/Callout 内 video 不能丢也不能漏到折叠外：
+                // 有封面编码封面图，无封面编码可点击链接（1.5）。
+                for vid in sel(e, "video") {
+                    let poster = ((try? vid.attr("poster")) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !poster.isEmpty, !isSiteAvatarURL(poster) {
+                        lines.append("![图片](\(poster))")
+                    } else {
+                        let media = videoMediaURL(vid)
+                        if !media.isEmpty {
+                            lines.append("[▶ 查看动图 / 视频](\(media))")
+                        }
+                    }
+                }
+                return lines
             }
             func parts(of container: Element) -> [String] {
                 var out: [String] = []
@@ -731,6 +769,7 @@ enum HTMLParse {
                         let q = inlineText(child)
                         if !q.isEmpty { add(.quote, q, from: child) }
                         for img in sel(child, "img") { addImage(img) }
+                        for vid in sel(child, "video") { addVideo(vid) }
                     }
                 case "img":
                     addImage(child)
@@ -763,6 +802,7 @@ enum HTMLParse {
                         }
                         add(.listItem, prefix + inlineText(li), from: li)
                         for img in sel(li, "img") { addImage(img) }
+                        for vid in sel(li, "video") { addVideo(vid) }
                     }
                 case "table":
                     // 单元格保留文字与图片：img 编码回 ![图片](url)
@@ -790,8 +830,11 @@ enum HTMLParse {
                     add(.divider, "")
                 case "a":
                     let imgs = sel(child, "img")
+                    let vids = sel(child, "video")
                     if !imgs.isEmpty {
                         for img in imgs { addImage(img) }
+                    } else if !vids.isEmpty {
+                        for vid in vids { addVideo(vid) }
                     } else {
                         let t = text(child)
                         if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
@@ -848,8 +891,9 @@ enum HTMLParse {
                 addImage(img)
             }
         }
-        // picture/video 被容器分支吞掉时的兜底（1.5）：封面/
-        // source 图未发出才补，避免整楼空白且不重复。
+        // picture/video 被容器分支吞掉时的兜底（1.5）：picture
+        // source 图未发出才补；video 仅整楼为空时补 .video 块，
+        // 避免整楼空白且不把折叠内视频漏到文末。
         for pic in sel(el, "picture") where sel(pic, "img").isEmpty {
             if let source = sel(pic, "source").first,
                let src = imgSrc(source), !existing.contains(src),

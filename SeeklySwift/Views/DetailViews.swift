@@ -2137,7 +2137,12 @@ private enum PostPDFExporter {
         var imageURLs = Set<String>()
         func collect(_ blocks: [ContentBlock]) {
             for b in blocks {
-                if let u = b.imageURL { imageURLs.insert(absolute(u)) }
+                if case .video = b.kind {
+                    // PDF 里视频只印封面图，媒体地址不是图片不收集。
+                    if !b.text.isEmpty { imageURLs.insert(absolute(b.text)) }
+                } else if let u = b.imageURL {
+                    imageURLs.insert(absolute(u))
+                }
                 // 折叠/Callout 正文里的图片以 Markdown 图片行编码，一并收集。
                 switch b.kind {
                 case .details, .callout:
@@ -2332,6 +2337,15 @@ private enum PostPDFExporter {
                     case .image:
                         if let rawU = b.imageURL {
                             drawImage(url: rawU, sticker: b.sticker, indent: indent)
+                        }
+                    case .video:
+                        if !b.text.isEmpty {
+                            drawImage(url: b.text, sticker: b.sticker, indent: indent)
+                        } else if let rawU = b.imageURL {
+                            drawText("[动图 / 视频] \(absolute(rawU))",
+                                     font: .systemFont(ofSize: 12),
+                                     color: .secondaryLabel, indent: indent,
+                                     spacingAfter: 8)
                         }
                     }
                 }
