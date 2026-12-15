@@ -94,7 +94,9 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
-    @AppStorage("set.fontSize") var fontSize = 1                // 0小 1中 2大 3特大
+    @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）
+    /// 全局字体自由缩放比例（0.85–1.35，1.0 为默认 16pt 基准）
+    @AppStorage("set.fontScale") var fontScale = 1.0
     /// 帖子列表布局大小（1.1.17 起取代旧「紧凑布局」开关）：
     /// 滑杆连续调节 0.8–1.25，1.0 为默认。旧开关值在 init 迁移。
     @AppStorage("set.layoutScale") var layoutScale = 1.0
@@ -328,7 +330,7 @@ final class AppSettings: ObservableObject {
         // 浅色与护眼系
         ChromeColorPreset(id: "system",   name: "随系统",   hex: "",        previewColor: Color(.systemBackground)),
         ChromeColorPreset(id: "white",    name: "纯白",     hex: "#FFFFFF", previewColor: .white),
-        ChromeColorPreset(id: "softwhite", name: "柔和白",   hex: "#F8F8FA", previewColor: Color(red: 0.973, green: 0.973, blue: 0.980)),
+        ChromeColorPreset(id: "softwhite", name: "柔和白",   hex: "#F5F4F0", previewColor: Color(red: 0.961, green: 0.957, blue: 0.941)),
         ChromeColorPreset(id: "mist",     name: "浅雾灰",   hex: "#F2F3F5", previewColor: Color(red: 0.949, green: 0.953, blue: 0.961)),
         ChromeColorPreset(id: "iosgray",  name: "苹果浅灰", hex: "#F2F2F7", previewColor: Color(red: 0.949, green: 0.949, blue: 0.969)),
         ChromeColorPreset(id: "paper",    name: "护眼米纸", hex: "#F6F1E7", previewColor: Color(red: 0.965, green: 0.945, blue: 0.906)),
@@ -409,12 +411,26 @@ final class AppSettings: ObservableObject {
         if d.object(forKey: "set.layoutScale") == nil {
             layoutScale = d.bool(forKey: "set.compact") ? 0.86 : 1.0
         }
+        // 旧字体档位一次性迁移到连续比例，保留原有字号习惯；
+        // 之后以滑杆值为准（fontScale 已存在则不再迁移）。
+        if d.object(forKey: "set.fontScale") == nil,
+           d.object(forKey: "set.fontSize") != nil {
+            let legacy = [0.875, 1.0, 1.125, 1.25][
+                min(max(d.integer(forKey: "set.fontSize"), 0), 3)]
+            fontScale = legacy
+        }
+        // 已选旧柔和白 #F8F8FA 的自动换新色 #F5F4F0。
+        if pageBackgroundHex.uppercased() == "#F8F8FA" {
+            pageBackgroundHex = "#F5F4F0"
+        }
     }
     /// 布局大小钳制在滑杆范围，防极端值挤坏/撑爆列表。
     var layout: CGFloat { CGFloat(min(max(layoutScale, 0.8), 1.25)) }
     /// 字号联动幅度减半：布局 80%–125% 时列表字号约 90%–112.5%。
     var layoutFontScale: CGFloat { 1 + (layout - 1) * 0.5 }
-    var baseFontSize: CGFloat { [14, 16, 18, 20][min(max(fontSize, 0), 3)] }
+    /// 字体比例钳制在滑杆范围，防极端值撑爆布局。
+    var clampedFontScale: CGFloat { CGFloat(min(max(fontScale, 0.85), 1.35)) }
+    var baseFontSize: CGFloat { clampedFontScale * 16.0 }
     func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size * baseFontSize / 16.0, weight: weight, design: fontDesign)
     }

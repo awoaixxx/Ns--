@@ -477,18 +477,21 @@ struct ProfileView: View {
                           selection: $settings.fontName,
                           options: [("system", "系统"), ("rounded", "圆体"), ("serif", "衬线"), ("mono", "等宽")])
             rowDivider
-            HStack(spacing: 12) {
-                rowIcon("textformat.size", .cyan); Text("字体大小")
-                Spacer()
-                Menu {
-                    ForEach(Array(["小", "中", "大", "特大"].enumerated()), id: \.offset) { i, label in
-                        Button { settings.fontSize = i } label: {
-                            if settings.fontSize == i { Label(label, systemImage: "checkmark") }
-                            else { Text(label) }
-                        }
-                    }
-                } label: { valueLabel(["小", "中", "大", "特大"][min(max(settings.fontSize, 0), 3)]) }
-            }.padding(.horizontal, 16).padding(.vertical, 9)
+            NavigationLink { FontSizeSettingsView() } label: {
+                HStack(spacing: 12) {
+                    rowIcon("textformat.size", .cyan)
+                    Text("字体大小").foregroundColor(.primary)
+                    Spacer()
+                    Text(verbatim: "\(Int((settings.clampedFontScale * 100).rounded()))%")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
             rowDivider
             NavigationLink { LayoutSizeSettingsView() } label: {
                 HStack(spacing: 12) {
@@ -2957,6 +2960,94 @@ struct LayoutSizeSettingsView: View {
         .padding(.vertical, 10 * settings.layout)
     }
 }
+
+// MARK: - 字体大小设置（二级页）
+// 连续滑杆 85%–135% + 快捷档位 + 实时预览，与布局大小同风格；
+// 调节实时生效、持久保存，旧四档在 AppSettings.init 一次性迁移。
+struct FontSizeSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+
+    private let quickPresets: [(String, Double)] = [
+        ("偏小", 0.88),
+        ("标准", 1.00),
+        ("偏大", 1.12),
+        ("特大", 1.25)
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("当前字号比例")
+                        Spacer()
+                        Text(verbatim: "\(Int((settings.clampedFontScale * 100).rounded()))%（\(String(format: "%.1f", settings.baseFontSize))pt）")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundColor(.secondary)
+                        if abs(settings.fontScale - 1.0) > 0.005 {
+                            Button("默认") { settings.fontScale = 1.0 }
+                                .font(.footnote)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("A").font(.system(size: 13)).foregroundColor(.secondary)
+                        Slider(value: $settings.fontScale, in: 0.85...1.35, step: 0.01)
+                            .tint(settings.accent)
+                        Text("A").font(.system(size: 20, weight: .medium)).foregroundColor(.secondary)
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(quickPresets, id: \.0) { title, value in
+                            let selected = abs(settings.fontScale - value) < 0.015
+                            Button {
+                                settings.fontScale = value
+                            } label: {
+                                Text(title)
+                                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                    .foregroundColor(selected ? Color.white : Color.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        selected ? settings.accent : Color.secondary.opacity(0.12),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("全局字体自由调节")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("【测评】美西三网优化线路晚高峰延迟与丢包测试")
+                        .font(settings.font(17, weight: .bold))
+                        .foregroundColor(.primary)
+                    Text("拖动上方滑杆可实时预览帖子标题、正文与评论楼层的阅读观感，支持 85% 到 135% 任意比例微调。")
+                        .font(settings.font(15))
+                        .foregroundColor(Color.primary.opacity(0.88))
+                        .lineSpacing(4)
+                    HStack(spacing: 6) {
+                        Text("sryios").font(settings.font(13.5, weight: .semibold))
+                        Text("· 2min ago · #1").font(settings.font(12.5)).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+            } header: {
+                Text("效果预览")
+            }
+        }
+        .navigationTitle("字体大小")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .glassBackButton()
+    }
+}
+
 
 // MARK: - 板块排序与隐藏
 /// 首页顶栏板块拖拽排序 + 开关隐藏（「全部」常驻不可隐藏）。

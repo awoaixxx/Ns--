@@ -196,6 +196,21 @@ struct PostRepository {
         }
     }
 
+    /// 按楼层顺序分批增量拉取未命中缓存的作者资料（前几楼优先显示）
+    func fetchMissingAuthorMetasStreaming(
+        postID: Int,
+        orderedUIDs: [Int],
+        onBatch: @escaping @Sendable ([Int: AuthorMeta]) async -> Void
+    ) async {
+        guard !orderedUIDs.isEmpty else { return }
+        await AuthorMetaCache.shared.metasStreaming(
+            for: orderedUIDs,
+            chunkSize: 6,
+            fetch: { uid in await self.authorMeta(uid: uid, postID: postID) },
+            onBatch: onBatch
+        )
+    }
+
     func collectAuthorUIDs(from d: PostDetail) -> [Int] {
         var uids = Set<Int>()
         if let u = d.authorUID { uids.insert(u) }
@@ -1815,7 +1830,8 @@ struct AuthorMeta: Codable, Hashable {
 }
 
 /// uid → 作者资料缓存（详情补等级/天数/标签用）：内存 + UserDefaults
-/// 磁盘（7 天），并发上限 4，避免十几个 getInfo 同时打出被限流整页全空。
+/// 磁盘（7 天），整批版并发上限 4、分批增量版 6，避免十几个
+/// getInfo 同时打出被限流整页全空。
 actor AuthorMetaCache {
     static let shared = AuthorMetaCache()
     // 每条目带自己的写入时间戳：saveDisk 不再把全部条目刷成
@@ -1885,6 +1901,54 @@ actor AuthorMetaCache {
             saveDisk()
         }
         return out
+    }
+
+    /// 按传入顺序分批并发拉取未命中缓存的作者资料，每批完成立即回调
+    /// onBatch 刷新 UI（不再等整页全部拉完，慢请求只拖自己那批）。
+    /// 缓存命中先回调一批；新拉到的逐批写内存、全部完成写盘一次。
+    func metasStreaming(
+        for uids: [Int],
+        chunkSize: Int = 6,
+        fetch: @escaping @Sendable (Int) async -> AuthorMeta?,
+        onBatch: @escaping @Sendable ([Int: AuthorMeta]) async -> Void
+    ) async {
+        loadDisk()
+        let now = Date().timeIntervalSince1970
+        var cachedOut: [Int: AuthorMeta] = [:]
+        var todo: [Int] = []
+        var seen = Set<Int>()
+        for u in uids where seen.insert(u).inserted {
+            if let e = cache[u], isFresh(e, now: now) {
+                cachedOut[u] = e.meta
+            } else {
+                todo.append(u)
+            }
+        }
+        if !cachedOut.isEmpty {
+            await onBatch(cachedOut)
+        }
+        guard !todo.isEmpty else { return }
+
+        var anyFetched = false
+        var i = 0
+        while i < todo.count {
+            if Task.isCancelled { break }
+            let chunk = Array(todo[i..<min(i + chunkSize, todo.count)])
+            i += chunk.count
+            let part = await withTaskGroup(of: (Int, AuthorMeta?).self) { group in
+                for u in chunk { group.addTask { (u, await fetch(u)) } }
+                var acc: [Int: AuthorMeta] = [:]
+                for await (u, v) in group { if let v { acc[u] = v } }
+                return acc
+            }
+            if !part.isEmpty {
+                let ts = Date().timeIntervalSince1970
+                for (u, v) in part { cache[u] = Entry(meta: v, ts: ts) }
+                anyFetched = true
+                await onBatch(part)
+            }
+        }
+        if anyFetched { saveDisk() }
     }
 }
 

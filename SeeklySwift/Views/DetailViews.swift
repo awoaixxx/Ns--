@@ -114,20 +114,33 @@ final class DetailViewModel: ObservableObject {
     /// uid 集合取已加载全部楼层+主楼：新一轮调度取消旧任务时，
     /// 旧页作者仍在本轮集合里，不会丢回填。
     private func scheduleMetaFill(for d: PostDetail) {
-        let repo = PostRepository()
-        var uids = Set(repo.collectAuthorUIDs(from: d))
-        if let u = detail?.authorUID { uids.insert(u) }
-        for c in allByFloor.values {
-            if let u = c.authorUID { uids.insert(u) }
+        // 按 楼主 → #1楼 → #2楼… 顺序去重收集，确保首屏可见楼层
+        // 排在第一批（旧版无序 Set，前几楼可能被随机排到最后）。
+        // detail 楼主兜底：后续页解析无主楼节点时 d.authorUID 为空。
+        var seen = Set<Int>()
+        var orderedUIDs: [Int] = []
+        func appendIfNeeded(_ uid: Int?) {
+            guard let u = uid, u > 0, seen.insert(u).inserted else { return }
+            orderedUIDs.append(u)
         }
-        guard !uids.isEmpty else { return }
+        appendIfNeeded(d.authorUID)
+        appendIfNeeded(detail?.authorUID)
+        for floor in allByFloor.keys.sorted() {
+            appendIfNeeded(allByFloor[floor]?.authorUID)
+        }
+        guard !orderedUIDs.isEmpty else { return }
         let pid = postID
-        let uidList = Array(uids)
         metaFillTask?.cancel()
         metaFillTask = Task { [weak self] in
-            let metas = await repo.fetchMissingAuthorMetas(postID: pid, uids: uidList)
-            guard !Task.isCancelled, !metas.isEmpty, let self else { return }
-            self.applyAuthorMetas(metas)
+            await PostRepository().fetchMissingAuthorMetasStreaming(
+                postID: pid,
+                orderedUIDs: orderedUIDs
+            ) { batch in
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    self.applyAuthorMetas(batch)
+                }
+            }
         }
     }
 
@@ -164,10 +177,24 @@ final class DetailViewModel: ObservableObject {
     /// 滚动目标页 ≤5 页顺序补齐（楼中楼关系完整），超过 5 页
     /// 直接拉目标页合并，避免高楼层一次几十个请求。目标页拉取
     /// 失败不影响已显示的第 1 页，帖子正常打开不卡死。
-    func load(initialFloor: Int? = nil, pageMode: Bool = false) async {
+    func load(initialFloor: Int? = nil, pageMode: Bool = false,
+              opUID: Int? = nil) async {
         loading = true; defer { loading = false }
         do {
-            let first = try await PostRepository().detail(id: postID, page: 1)
+            // 楼主 uid 进帖前已知（列表 summary），与帖子 HTML 并行
+            // 拉取，首帧直接合并上屏，不再等正文回来才发 getInfo。
+            let pid = postID
+            async let firstTask = PostRepository().detail(id: pid, page: 1)
+            async let opMetaTask: [Int: AuthorMeta] = {
+                guard let opUID, opUID > 0 else { return [:] }
+                return await PostRepository().fetchMissingAuthorMetas(
+                    postID: pid, uids: [opUID])
+            }()
+            var first = try await firstTask
+            let opMetas = await opMetaTask
+            if !opMetas.isEmpty {
+                PostRepository.mergeAuthorMetas(opMetas, into: &first)
+            }
             detail = first
             ingest(first, reset: true)
             loadedPages = 1
@@ -627,7 +654,8 @@ struct PostDetailView: View {
                                 Button("重试") {
                                     Task {
                                         await vm.load(initialFloor: initialFloor,
-                                                      pageMode: settings.commentMode != "scroll")
+                                                      pageMode: settings.commentMode != "scroll",
+                                                      opUID: summary.authorUID)
                                     }
                                 }
                             }.frame(maxWidth: .infinity).padding(30)
@@ -638,7 +666,7 @@ struct PostDetailView: View {
                 .animation(.easeInOut(duration: 0.2), value: pullRefreshing)
                 .refreshable {
                     pullRefreshing = true
-                    await vm.load()
+                    await vm.load(opUID: summary.authorUID)
                     pullRefreshing = false
                 }
                 .scrollBounceBehavior(.always)
@@ -646,7 +674,8 @@ struct PostDetailView: View {
                     Task { await vm.loadUserRelationsIfNeeded() }
                     guard vm.detail == nil else { return }
                     let isPageMode = settings.commentMode != "scroll"
-                    await vm.load(initialFloor: initialFloor, pageMode: isPageMode)
+                    await vm.load(initialFloor: initialFloor, pageMode: isPageMode,
+                                  opUID: summary.authorUID)
                     guard let floor = initialFloor, floor > 0,
                           !didJumpToInitialFloor else { return }
                     didJumpToInitialFloor = true
@@ -670,7 +699,7 @@ struct PostDetailView: View {
                     },
                     onSaved: {
                         toast = "开奖链接已添加到帖子底部"
-                        Task { await vm.load() }
+                        Task { await vm.load(opUID: summary.authorUID) }
                     }
                 )
                 .zIndex(50)
@@ -907,7 +936,7 @@ struct PostDetailView: View {
                     UIPasteboard.general.string = "\(summary.id)"
                     toast = "帖子 ID 已复制"
                 } label: { Label("复制帖子 ID", systemImage: "number") }
-                Button { Task { await vm.load() } } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                Button { Task { await vm.load(opUID: summary.authorUID) } } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 Button { showReply = true } label: { Label("回复", systemImage: "square.and.pencil") }
                 Button { Task { await exportToPDF() } } label: {
                     Label(exportingPDF ? "正在生成 PDF…" : "打包成 PDF", systemImage: "doc.richtext")
