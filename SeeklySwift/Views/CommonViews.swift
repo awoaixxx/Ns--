@@ -1295,7 +1295,8 @@ private struct MagicTabsView: View {
 
 // MARK: - ANSI 彩色终端渲染（language-ansi）
 // 暗色终端框：统一 11.5pt 永不折行，默认「适应」按实测宽高
-// 等比例缩放看全行，右上角切「放大」1:1 横向滚动。
+// 等比例缩放看全行（Color.clear 占位+overlay 隔离布局，
+// 首帧不撑宽整页），右上角切「放大」1:1 横向滚动。
 // ESC 序列由 ANSIParser 转 AttributedString，
 // 不再残留 [36m/[0m 裸文本。
 private struct ANSITerminalView: View {
@@ -1326,25 +1327,29 @@ private struct ANSITerminalView: View {
             Group {
                 if fitWidth {
                     let scale = fitScale
-                    Text(attributed)
-                        .lineSpacing(2)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: true, vertical: true)
-                        .background(
-                            GeometryReader { g in
-                                Color.clear
-                                    .onAppear { updateNaturalSize(g.size) }
-                                    .onChange(of: g.size) { _, s in updateNaturalSize(s) }
-                            }
-                        )
-                        .scaleEffect(scale, anchor: .topLeading)
-                        .frame(
-                            width: naturalSize.width > 0 ? naturalSize.width * scale : nil,
-                            height: naturalSize.height > 0 ? naturalSize.height * scale : nil,
-                            alignment: .topLeading
-                        )
+                    let scaledH: CGFloat = naturalSize.height > 0 ? naturalSize.height * scale : 120
+                    // 主布局流仅放受父级约束的 Color.clear，绝不会把帖子整页撑宽；
+                    // 未折行文本放在 overlay 中测宽高并按 topLeading 等比缩放。
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: scaledH)
+                        .overlay(alignment: .topLeading) {
+                            Text(attributed)
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: true)
+                                .background(
+                                    GeometryReader { g in
+                                        Color.clear
+                                            .onAppear { updateNaturalSize(g.size) }
+                                            .onChange(of: g.size) { _, s in updateNaturalSize(s) }
+                                    }
+                                )
+                                .scaleEffect(scale, anchor: .topLeading)
+                                .opacity(naturalSize.width > 0 ? 1 : 0)
+                        }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
                 } else {
                     ScrollView(.horizontal, showsIndicators: true) {
                         Text(attributed)
@@ -1386,7 +1391,6 @@ private struct ANSITerminalView: View {
         }
     }
 }
-
 private enum ANSIParser {
     private static let defaultFG = Color(red: 0.88, green: 0.90, blue: 0.93)
     private static let regex = try? NSRegularExpression(pattern: "\u{1B}\\[([0-9;]*)m")

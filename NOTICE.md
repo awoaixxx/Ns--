@@ -1766,12 +1766,15 @@ SOFTWARE.
   不变时原 onChange of count 预取不触发，并删
   除该冗余 onChange。预热后复查 generation/
   token/取消，竞态不串数据；双缓存逻辑不变。
-- ANSI 终端等比例缩放修复（sry 文档，同版
-  叠加）：ANSITerminalView 统一基准字号
+- ANSI 终端等比例缩放修复（sry 文档修正版，
+  同版叠加）：ANSITerminalView 统一基准字号
   11.5pt + fixedSize 永不折行，废弃硬算字号
-  公式；「适应」模式用 GeometryReader 实测
-  未折行真实宽高，scale=min(1,可用宽/实测宽)
-  等比例缩放且外框宽高同步缩放，底部不留白；
+  公式；「适应」模式主布局流只放 Color.clear
+  占位（maxWidth .infinity + 缩放后高度）锁定
+  容器宽，未折行文本放 overlay 内 GeometryReader
+  实测真实宽高，scale=min(1,可用宽/实测宽)
+  以 topLeading 等比例缩放并 clipped，根治
+  上一版首帧未折行文本撑宽整页的布局回环；
   右上角「放大/适应」切换保留，放大为 1:1
   横向滚动。深色终端盒与 ANSI 颜色不变，
   Magic Tabs 内与编辑器预览 ANSI 共用同一
