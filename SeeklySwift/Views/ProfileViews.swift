@@ -1108,6 +1108,8 @@ struct KeywordBlockSettingsView: View {
 
 // MARK: - 论坛管理记录
 struct RulingRecordsView: View {
+    /// 红标跳转带入的用户名：预填筛选并自动向后检索（1.5）。
+    var initialQuery: String = ""
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @Environment(\.colorScheme) private var colorScheme
@@ -1117,8 +1119,14 @@ struct RulingRecordsView: View {
     @State private var loading = false
     @State private var ended = false
     @State private var error: String?
-    @State private var filterText = ""
+    @State private var filterText: String
+    @State private var autoSearching = false
     @State private var showWebFallback = false
+
+    init(initialQuery: String = "") {
+        self.initialQuery = initialQuery
+        _filterText = State(initialValue: initialQuery)
+    }
 
     private let rulingWebURL = URL(string: NSConfig.base + "/ruling")!
 
@@ -1199,7 +1207,10 @@ struct RulingRecordsView: View {
                             .padding(.horizontal, 2)
                         }
 
-                        if filteredRecords.isEmpty && !records.isEmpty {
+                        if !initialQuery.isEmpty && filteredRecords.isEmpty
+                            && !records.isEmpty {
+                            rulingSearchStatus
+                        } else if filteredRecords.isEmpty && !records.isEmpty {
                             Text("没有匹配「\(filterText)」的记录")
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
@@ -1235,7 +1246,14 @@ struct RulingRecordsView: View {
                             prompt: "筛选 ID、用户名、原因或管理员")
                 .refreshable { await load(reset: true) }
                 .task {
-                    if records.isEmpty { await load(reset: true) }
+                    if records.isEmpty {
+                        await load(reset: true)
+                        // 红标带用户名进入：第 1 页未命中自动
+                        // 向后检索最多 8 页，命中即停（1.5）。
+                        if !initialQuery.isEmpty && filteredRecords.isEmpty {
+                            await searchNextPages(limit: 8)
+                        }
+                    }
                 }
             }
         }
@@ -1460,6 +1478,46 @@ struct RulingRecordsView: View {
             }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var rulingSearchStatus: some View {
+        HStack(spacing: 8) {
+            if autoSearching {
+                ProgressView().controlSize(.small)
+                Text("正在检索「\(initialQuery)」的管理记录（第 \(page) 页）…")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            } else {
+                Text("前 \(page) 页暂未找到「\(initialQuery)」的记录")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                if !ended && page < 100 {
+                    Button("继续查找") {
+                        Task { await searchNextPages(limit: 8) }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundColor(settings.accent)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+    }
+
+    /// 自动向后翻页检索 initialQuery，命中/到底/达上限即停。
+    private func searchNextPages(limit: Int) async {
+        guard !autoSearching else { return }
+        autoSearching = true
+        defer { autoSearching = false }
+        var scanned = 0
+        while scanned < limit && !ended && page < 100
+            && filteredRecords.isEmpty {
+            if Task.isCancelled { break }
+            await load(reset: false)
+            scanned += 1
+            if error != nil { break }
         }
     }
 

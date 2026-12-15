@@ -1779,7 +1779,26 @@ SOFTWARE.
   横向滚动。深色终端盒与 ANSI 颜色不变，
   Magic Tabs 内与编辑器预览 ANSI 共用同一
   视图不回归。
+- 表情/图片缺失修复与红标跳管理记录（sry 文档，
+  同版叠加）：Parsing 补 picture/video/source
+  分支（video 优先封面、无封面保留可点击链接，
+  不自动播放），段落内嵌与文末兜底同步补齐；
+  imgSrc 放宽（保留真实 data:image/ 内联图、
+  仅文件名本身为占位图才忽略、补 data-url），
+  站内头像判定收窄为 nodeseek 域 /avatar/，
+  不误杀第三方图床。ImageLoader 支持 data:
+  内联图本地解码、中文/空格 URL 百分比编码
+  兜底，第三方图床默认不带 Referer、403/401
+  时切换 Referer 有无重试（站内/NodeImage 仍
+  带 Referer，Cookie 只发站内不变）；
+  RemoteImageView 相对路径补斜杠。禁言/违规/
+  封禁/骗子红标可点击（带 chevron，普通标签
+  不跳转），详情楼主/评论（含楼中楼）与用户
+  主页跳管理记录并预填用户名自动向后检索
+  最多 8 页命中即停，显示检索进度与「继续
+  查找」，筛选/翻页/网页版兜底保留。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
-  真机性能、切 Tab 出图速度与 ANSI 布局，
+  真机性能、切 Tab 出图速度、ANSI 布局、
+  真实帖子图片与管理记录数据，
   未真机测过，以真机为准。

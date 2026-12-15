@@ -505,7 +505,10 @@ struct RemoteImageView: View {
         .allowsHitTesting(false)
     }
     private var absoluteURL: String {
-        url.hasPrefix("http") ? url : (url.hasPrefix("//") ? "https:" + url : NSConfig.base + url)
+        if url.hasPrefix("http") || url.lowercased().hasPrefix("data:") { return url }
+        if url.hasPrefix("//") { return "https:" + url }
+        // 无前导 / 的相对路径补斜杠（1.5）。
+        return NSConfig.base + (url.hasPrefix("/") ? url : "/" + url)
     }
     private func naturalWidth(for image: UIImage) -> CGFloat {
         let imgW = max(image.size.width, 1)
@@ -785,6 +788,9 @@ struct LevelBadge: View {
 }
 struct RoleBadge: View {
     var text: String
+    /// 处罚红标（禁言/违规/封禁/骗子）点击回调，跳管理记录
+    /// 自动检索该用户；普通标签不响应（1.5）。
+    var onBanTap: (() -> Void)? = nil
 
     private enum Tone {
         case critical   // 骗子（强红底白字）
@@ -853,21 +859,43 @@ struct RoleBadge: View {
         }
     }
 
+    private var isPenaltyTag: Bool {
+        tone == .critical || tone == .banned
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        HStack(spacing: 2) {
+            Text(text)
+                .font(.system(size: 11, weight: isPenaltyTag ? .semibold : .medium))
+            if isPenaltyTag, onBanTap != nil {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .opacity(0.75)
+            }
+        }
+        .foregroundColor(fgColor)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(bgColor)
+        .cornerRadius(5)
+        .fixedSize()
+    }
+
     var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: (tone == .critical || tone == .banned) ? .semibold : .medium))
-            .foregroundColor(fgColor)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(bgColor)
-            .cornerRadius(5)
-            .fixedSize()
+        if isPenaltyTag, let onBanTap {
+            Button(action: onBanTap) { labelView }
+                .buttonStyle(.plain)
+        } else {
+            labelView
+        }
     }
 }
 
 /// 特殊标签一排（紧跟等级天数后显示；高危警示标签置前，其余保持原语义顺序）。
 struct RoleBadges: View {
     var roles: [String]
+    var onBanTap: (() -> Void)? = nil
 
     private var sortedRoles: [String] {
         roles.sorted { priority($0) < priority($1) }
@@ -883,7 +911,9 @@ struct RoleBadges: View {
     }
 
     var body: some View {
-        ForEach(sortedRoles, id: \.self) { RoleBadge(text: $0) }
+        ForEach(sortedRoles, id: \.self) {
+            RoleBadge(text: $0, onBanTap: onBanTap)
+        }
     }
 }
 

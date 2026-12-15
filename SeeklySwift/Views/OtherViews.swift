@@ -1700,10 +1700,12 @@ struct UserProfileView: View {
     enum ProfileTarget: Identifiable, Hashable {
         case mention(uid: Int, name: String)
         case post(pid: Int)
+        case ruling(query: String)
         var id: String {
             switch self {
             case .mention(let uid, let name): return "u-\(uid)-\(name)"
             case .post(let pid): return "p-\(pid)"
+            case .ruling(let q): return "r-\(q)"
             }
         }
     }
@@ -1760,6 +1762,8 @@ struct UserProfileView: View {
                     id: pid, title: "", author: "", authorUID: nil,
                     avatarURL: nil, level: nil, timeText: "", category: "",
                     views: 0, comments: 0, countsKnown: false))
+            case .ruling(let query):
+                RulingRecordsView(initialQuery: query)
             }
         }
         .task { await load() }
@@ -1910,7 +1914,10 @@ struct UserProfileView: View {
                                     .cornerRadius(5)
                             }.buttonStyle(.plain)
                         }
-                        RoleBadges(roles: user?.roles ?? [])
+                        RoleBadges(roles: user?.roles ?? [],
+                                   onBanTap: displayName.isEmpty ? nil : {
+                                       target = .ruling(query: displayName)
+                                   })
                         Spacer()
                     }
                     Text(verbatim: metaLine).font(.footnote).foregroundColor(.secondary)

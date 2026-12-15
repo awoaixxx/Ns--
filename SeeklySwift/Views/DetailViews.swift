@@ -533,10 +533,12 @@ struct PostDetailView: View {
     enum DetailTarget: Identifiable, Hashable {
         case mention(uid: Int, name: String)
         case post(pid: Int)
+        case ruling(query: String)
         var id: String {
             switch self {
             case .mention(let uid, let name): return "u-\(uid)-\(name)"
             case .post(let pid): return "p-\(pid)"
+            case .ruling(let q): return "r-\(q)"
             }
         }
     }
@@ -694,6 +696,8 @@ struct PostDetailView: View {
                     id: pid, title: "", author: "", authorUID: nil,
                     avatarURL: nil, level: nil, timeText: "", category: "",
                     views: 0, comments: 0, countsKnown: false))
+            case .ruling(let query):
+                RulingRecordsView(initialQuery: query)
             }
         }
         .sheet(isPresented: $showReply) {
@@ -982,7 +986,10 @@ struct PostDetailView: View {
                         if let lv = d.level ?? summary.level {
                             LevelBadge(level: lv, joinedDays: d.authorJoinedDays)
                         }
-                        RoleBadges(roles: d.authorRoles)
+                        RoleBadges(roles: d.authorRoles,
+                                   onBanTap: opName.isEmpty ? nil : {
+                                       target = .ruling(query: opName)
+                                   })
                         Spacer(minLength: 4)
                         // 关注/屏蔽与用户名同行靠右平齐；自己的帖子不显示。
                         if !isSelfOP && !opName.isEmpty {
@@ -1078,6 +1085,7 @@ struct PostDetailView: View {
                        busyUIDs: vm.relationBusyUIDs,
                        onFollowTap: { uid, name in handleFollowTap(uid: uid, name: name) },
                        onBlockTap: { uid, name in handleBlockTap(uid: uid, name: name) },
+                       onBanTap: { target = .ruling(query: $0) },
                        highlightedFloor: highlightedFloor,
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
@@ -1529,6 +1537,8 @@ struct CommentRow: View {
     var busyUIDs: Set<Int> = []
     var onFollowTap: ((Int, String) -> Void)? = nil
     var onBlockTap: ((Int?, String) -> Void)? = nil
+    /// 处罚红标点击上抛详情根视图跳管理记录（1.5）。
+    var onBanTap: ((String) -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -1554,6 +1564,7 @@ struct CommentRow: View {
          busyUIDs: Set<Int> = [],
          onFollowTap: ((Int, String) -> Void)? = nil,
          onBlockTap: ((Int?, String) -> Void)? = nil,
+         onBanTap: ((String) -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil,
          highlightedFloor: Int? = nil,
          autoExpandForFloor: Int? = nil) {
@@ -1569,6 +1580,7 @@ struct CommentRow: View {
         self.busyUIDs = busyUIDs
         self.onFollowTap = onFollowTap
         self.onBlockTap = onBlockTap
+        self.onBanTap = onBanTap
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         self.highlightedFloor = highlightedFloor
         self.autoExpandForFloor = autoExpandForFloor
@@ -1629,7 +1641,10 @@ struct CommentRow: View {
                         if let lv = comment.level {
                             LevelBadge(level: lv, joinedDays: comment.joinedDays)
                         }
-                        RoleBadges(roles: comment.roles)
+                        RoleBadges(roles: comment.roles,
+                                   onBanTap: comment.author.isEmpty ? nil : {
+                                       onBanTap?(comment.author)
+                                   })
                     }
                     Text(comment.timeText).font(settings.font(13)).foregroundColor(.secondary)
                 }
@@ -1728,6 +1743,7 @@ struct CommentRow: View {
                                            busyUIDs: busyUIDs,
                                            onFollowTap: onFollowTap,
                                            onBlockTap: onBlockTap,
+                                           onBanTap: onBanTap,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID,

@@ -27,20 +27,44 @@ enum HTMLParse {
         func clean(_ v: String) -> String? {
             let s = v.replacingOccurrences(of: "&amp;", with: "&")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.isEmpty || s.hasPrefix("data:") { return nil }
+            if s.isEmpty { return nil }
             let low = s.lowercased()
-            if low.contains("placeholder") || low.contains("loading") || low.contains("blank.") { return nil }
+            if low.hasPrefix("data:") {
+                // 过滤极短的 1x1 占位 data URI，保留真实内联 base64 图片
+                return (low.hasPrefix("data:image/") && s.count > 120) ? s : nil
+            }
+            // 仅文件名本身是占位图才忽略，不误杀路径含
+            // loading/placeholder 字样的图床/表情包（1.5）。
+            if let last = low.split(separator: "/").last {
+                if last.hasPrefix("placeholder.") || last.hasPrefix("loading.")
+                    || last.hasPrefix("blank.") {
+                    return nil
+                }
+            }
             return s
         }
         // Lazy-loaded imgs keep the real URL in data-src; src may be a
         // placeholder. Prefer a real data-src, then src, then srcset.
-        for attr in ["data-src", "data-original", "data-lazy-src", "src"] {
+        // source 元素的 srcset 同样走下方兜底。
+        for attr in ["data-src", "data-original", "data-lazy-src", "data-url", "src"] {
             if let v = try? el.attr(attr), let s = clean(v) { return s }
         }
         if let ss = try? el.attr("srcset"), !ss.isEmpty {
             return ss.split(separator: ",").first?.split(separator: " ").first.flatMap { clean(String($0)) }
         }
         return nil
+    }
+    /// 仅判断是否为 NodeSeek 站内用户头像路径，避免误杀第三方
+    /// 图床里含 /avatar/ 的表情或图片（1.5）。
+    private static func isSiteAvatarURL(_ src: String) -> Bool {
+        let low = src.lowercased()
+        if low.hasPrefix("/avatar/") { return true }
+        if let u = URL(string: src), let host = u.host,
+           NSConfig.isNodeSeekDomain(host),
+           u.path.lowercased().hasPrefix("/avatar/") {
+            return true
+        }
+        return false
     }
     /// 表情/贴纸图判定，照 NS Connect StickerImageRules +
     /// DetailImageLayout：URL 含 /static/image/sticker/ 或 /sticker/
@@ -488,12 +512,31 @@ enum HTMLParse {
                                     linkURL: linkURL, mentions: ms))
         }
         func addImage(_ img: Element) {
-            guard let src = imgSrc(img), !src.contains("/avatar/") else { return }
+            guard let src = imgSrc(img), !isSiteAvatarURL(src) else { return }
             out.append(ContentBlock(
                 kind: .image, text: "", imageURL: src,
                 sticker: isSticker(img, src: src),
                 imageWidth: Double((try? img.attr("width")) ?? ""),
                 imageHeight: Double((try? img.attr("height")) ?? "")))
+        }
+        /// video 动图表情：优先封面图；无封面保留可点击链接，
+        /// 绝不自动播放出声、整楼不空白（1.5）。
+        func addVideo(_ vid: Element) {
+            let poster = ((try? vid.attr("poster")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !poster.isEmpty, !isSiteAvatarURL(poster) {
+                out.append(ContentBlock(kind: .image, text: "",
+                                        imageURL: poster, sticker: false))
+            }
+            let vSrc = ((try? vid.attr("src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let sourceSrc = sel(vid, "source")
+                .compactMap { try? $0.attr("src") }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if poster.isEmpty, let mediaURL = (!vSrc.isEmpty ? vSrc : sourceSrc) {
+                add(.paragraph, "▶ 查看动图 / 视频", from: vid, linkURL: mediaURL)
+            }
         }
         /// 段落/容器内文本与图片按序发出。1.1.3 根因：含图段落走
         /// walk 只遍历子元素，文本节点被丢弃——正文段落整段消失、
@@ -515,6 +558,15 @@ enum HTMLParse {
             let full = inlineText(child)
             if !full.isEmpty { add(.paragraph, full, from: child) }
             for img in sel(child, "img") { addImage(img) }
+            // 段落内嵌 picture（无 img）/video 表情同样不能丢（1.5）。
+            for pic in sel(child, "picture") where sel(pic, "img").isEmpty {
+                if let source = sel(pic, "source").first,
+                   let src = imgSrc(source), !isSiteAvatarURL(src) {
+                    out.append(ContentBlock(kind: .image, text: "",
+                                            imageURL: src, sticker: false))
+                }
+            }
+            for vid in sel(child, "video") { addVideo(vid) }
         }
         /// 代码块原始文本：文本节点原样拼接（保留空格/换行对齐），
         /// span[data-ansicode="27"] 还原为 ESC，其余 data-ansicode
@@ -537,7 +589,7 @@ enum HTMLParse {
         func containerBodyText(_ el: Element) -> String {
             func imageLines(in e: Element) -> [String] {
                 sel(e, "img").compactMap { img in
-                    guard let s = imgSrc(img), !s.contains("/avatar/") else { return nil }
+                    guard let s = imgSrc(img), !isSiteAvatarURL(s) else { return nil }
                     return "![图片](\(s))"
                 }
             }
@@ -549,7 +601,7 @@ enum HTMLParse {
                     if tag == "summary" || c.contains("callout-title")
                         || c.contains("markdown-alert-title") { continue }
                     if tag == "img" {
-                        if let s = imgSrc(kid), !s.contains("/avatar/") {
+                        if let s = imgSrc(kid), !isSiteAvatarURL(s) {
                             out.append("![图片](\(s))")
                         }
                         continue
@@ -682,6 +734,16 @@ enum HTMLParse {
                     }
                 case "img":
                     addImage(child)
+                case "picture":
+                    if let img = sel(child, "img").first {
+                        addImage(img)
+                    } else if let source = sel(child, "source").first,
+                              let src = imgSrc(source), !isSiteAvatarURL(src) {
+                        out.append(ContentBlock(kind: .image, text: "",
+                                                imageURL: src, sticker: false))
+                    }
+                case "video":
+                    addVideo(child)
                 case "ul", "ol":
                     // 有序列表显示序号（尊重 start 属性）、任务列表
                     // 显示 ☑/☐，其余无序圆点（1.1 补齐）。
@@ -710,7 +772,7 @@ enum HTMLParse {
                     let rows: [String] = sel(child, "tr").map { tr in
                         let cells: [String] = tr.children().map { cell in
                             let imgs = sel(cell, "img").compactMap { imgSrc($0) }
-                                .filter { !$0.contains("/avatar/") }
+                                .filter { !isSiteAvatarURL($0) }
                             let plain = inlineText(cell)
                                 .replacingOccurrences(of: "|", with: "｜")
                                 .replacingOccurrences(of: "\n", with: " ")
@@ -782,9 +844,22 @@ enum HTMLParse {
         }
         let existing = collectImageURLs(out)
         for img in sel(el, "img") {
-            if let s = imgSrc(img), !existing.contains(s), !s.contains("/avatar/") {
+            if let s = imgSrc(img), !existing.contains(s), !isSiteAvatarURL(s) {
                 addImage(img)
             }
+        }
+        // picture/video 被容器分支吞掉时的兜底（1.5）：封面/
+        // source 图未发出才补，避免整楼空白且不重复。
+        for pic in sel(el, "picture") where sel(pic, "img").isEmpty {
+            if let source = sel(pic, "source").first,
+               let src = imgSrc(source), !existing.contains(src),
+               !isSiteAvatarURL(src) {
+                out.append(ContentBlock(kind: .image, text: "",
+                                        imageURL: src, sticker: false))
+            }
+        }
+        if out.isEmpty {
+            for vid in sel(el, "video") { addVideo(vid) }
         }
         return out
     }

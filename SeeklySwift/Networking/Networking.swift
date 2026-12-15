@@ -961,7 +961,30 @@ actor ImageLoader {
         return result
     }
 
+    /// 含中文/空格的图片 URL 百分比编码兜底（1.5）。
+    private static func makeURL(_ raw: String) -> URL? {
+        if let u = URL(string: raw) { return u }
+        if let encoded = raw.addingPercentEncoding(
+            withAllowedCharacters: .urlFragmentAllowed),
+           let u = URL(string: encoded) {
+            return u
+        }
+        return nil
+    }
+
     private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
+        // 内联 data:image/...;base64,... 直接本地解码，不走网络（1.5）。
+        if url.lowercased().hasPrefix("data:image/"),
+           let comma = url.firstIndex(of: ",") {
+            let b64 = String(url[url.index(after: comma)...])
+            if let data = Data(base64Encoded: b64,
+                               options: .ignoreUnknownCharacters),
+               let img = await Self.decode(data, maxPixel: maxPixel) {
+                store(img, key: key)
+                return img
+            }
+            return nil
+        }
         let file = diskDir.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
         if let data = try? Data(contentsOf: file) {
             if Self.isImageData(data), let img = await Self.decode(data, maxPixel: maxPixel) {
@@ -969,29 +992,40 @@ actor ImageLoader {
             }
             try? FileManager.default.removeItem(at: file)
         }
-        guard let u = URL(string: url) else { return nil }
+        guard let u = Self.makeURL(url) else { return nil }
         await acquire()
         defer { release() }
+        let isNS = u.host.map { NSConfig.isNodeSeekDomain($0) } ?? false
+        // 站内/NodeImage 带 Referer；第三方图床默认不带，
+        // 403/401 时切换 Referer 有无重试（防盗链，1.5）。
+        var sendReferer = isNS
+            || (u.host?.lowercased().contains("nodeimage") == true)
         for attempt in 0..<3 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 600_000_000) }
-            var req = URLRequest(url: u)
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 400_000_000) }
+            var req = URLRequest(url: u, timeoutInterval: 15)
             req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
             req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
-            req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
+            if sendReferer {
+                req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
+            }
             // 登录 Cookie 只发给 nodeseek 域，绝不带到第三方图床/Gravatar。
-            if let host = u.host, NSConfig.isNodeSeekDomain(host) {
+            if isNS {
                 let cookie = await MainActor.run { SessionStore.shared.cookieHeader }
                 if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200, Self.isImageData(data),
+            guard let (data, resp) = try? await URLSession.shared.data(for: req) else { continue }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200, Self.isImageData(data),
                let img = await Self.decode(data, maxPixel: maxPixel) {
                 try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
                 try? data.write(to: file, options: .atomic)
                 scheduleDiskCleanupIfNeeded(afterWrite: true)
                 store(img, key: key)
                 return img
+            }
+            if !isNS && (code == 403 || code == 401) {
+                sendReferer.toggle()
             }
         }
         return nil // failure not cached
