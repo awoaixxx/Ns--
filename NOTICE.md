@@ -1904,17 +1904,10 @@ SOFTWARE.
   样式表（document/script 与 __config__
   不受影响，超时保持原 30 秒）。搜索排序
   仍按帖子 id 降序、热榜实时/日/周不变。
-- ns:// 深链跳转（sry 文档，同版叠加）：
-  project.yml 注册 CFBundleURLTypes（ns
-  scheme，版本仍 1.5 build 6）；NSDeepLink
-  解析原链接加 ns:// 前缀/省协议/短链
-  post-123-1 与 post/123/space/member/
-  open?url= 形态，带 #楼层直跳对应楼层，
-  只接受 nodeseek.com 域名；DeepLinkRouter
-  带 token 待消费，RootView onOpenURL 切回
-  首页投递，HomeView 冷启动 onAppear/热
-  启动 onChange 消费，已有打开页面先复位
-  再推入；PostListTarget 新增 postFloor。
+- ns:// 深链已移除（sry 要求，同版叠加）：
+  外部 URL scheme 注册与跳转路由整段删除，
+  版本仍 1.5 build 6；同版板块刷新/全局
+  卡顿修复与搜索提速/空结果修复完整保留。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
@@ -1922,5 +1915,4 @@ SOFTWARE.
   回填速度、字体缩放布局、内联动图播放、
   刷新速度、最后编辑时间真实页面数据、
   滚动流畅度/板块预热、搜索真实结果与
-  WebFallback 过盾、ns:// 冷热启动跳转，
-  未真机测过，以真机为准。
+  WebFallback 过盾，未真机测过，以真机为准。

@@ -157,15 +157,6 @@ struct RootView: View {
             // 通知/私信标记已读后底栏「消息」红点立即同步。
             Task { await refreshUnreadNow() }
         }
-        .onOpenURL { url in
-            // ns:// 深链：切回首页并投递给路由器推入目标页。
-            if DeepLinkRouter.shared.open(url) {
-                if tab != .home {
-                    selectTab(.home)
-                }
-                chrome.expand()
-            }
-        }
     }
 
     @ViewBuilder
