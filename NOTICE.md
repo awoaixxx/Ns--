@@ -1766,7 +1766,17 @@ SOFTWARE.
   不变时原 onChange of count 预取不触发，并删
   除该冗余 onChange。预热后复查 generation/
   token/取消，竞态不串数据；双缓存逻辑不变。
+- ANSI 终端等比例缩放修复（sry 文档，同版
+  叠加）：ANSITerminalView 统一基准字号
+  11.5pt + fixedSize 永不折行，废弃硬算字号
+  公式；「适应」模式用 GeometryReader 实测
+  未折行真实宽高，scale=min(1,可用宽/实测宽)
+  等比例缩放且外框宽高同步缩放，底部不留白；
+  右上角「放大/适应」切换保留，放大为 1:1
+  横向滚动。深色终端盒与 ANSI 颜色不变，
+  Magic Tabs 内与编辑器预览 ANSI 共用同一
+  视图不回归。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
-  真机性能与切 Tab 出图速度，未真机测过，
-  以真机为准。
+  真机性能、切 Tab 出图速度与 ANSI 布局，
+  未真机测过，以真机为准。

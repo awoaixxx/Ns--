@@ -1294,40 +1294,63 @@ private struct MagicTabsView: View {
 }
 
 // MARK: - ANSI 彩色终端渲染（language-ansi）
-// 暗色终端框：默认「适应」整宽缩放字号看全行，右上角切「放大」
-// 固定字号横向滚动。ESC 序列由 ANSIParser 转 AttributedString，
+// 暗色终端框：统一 11.5pt 永不折行，默认「适应」按实测宽高
+// 等比例缩放看全行，右上角切「放大」1:1 横向滚动。
+// ESC 序列由 ANSIParser 转 AttributedString，
 // 不再残留 [36m/[0m 裸文本。
 private struct ANSITerminalView: View {
     let raw: String
     @State private var fitWidth = true
     @State private var boxWidth: CGFloat = UIScreen.main.bounds.width - 32
+    @State private var naturalSize: CGSize = .zero
 
-    private var maxColumns: CGFloat {
-        CGFloat(ANSIParser.maxColumns(raw))
+    private static let baseFontSize: CGFloat = 11.5
+
+    /// 按实测未折行总宽度严格等比例缩放到容器可用宽度内
+    private var fitScale: CGFloat {
+        let usable = max(boxWidth - 20, 180)
+        guard naturalSize.width > 0 else { return 1 }
+        return min(1, usable / naturalSize.width)
     }
 
-    private var computedFontSize: CGFloat {
-        guard fitWidth else { return 11.5 }
-        let usable = max(boxWidth - 20, 200)
-        return max(6.2, min(11.0, usable / (maxColumns * 0.61)))
+    private func updateNaturalSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        if abs(naturalSize.width - size.width) > 0.5 || abs(naturalSize.height - size.height) > 0.5 {
+            naturalSize = size
+        }
     }
 
     var body: some View {
-        let attributed = ANSIParser.attributed(raw, fontSize: computedFontSize)
+        let attributed = ANSIParser.attributed(raw, fontSize: Self.baseFontSize)
         ZStack(alignment: .topTrailing) {
             Group {
                 if fitWidth {
+                    let scale = fitScale
                     Text(attributed)
-                        .lineSpacing(1.5)
+                        .lineSpacing(2)
                         .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear
+                                    .onAppear { updateNaturalSize(g.size) }
+                                    .onChange(of: g.size) { _, s in updateNaturalSize(s) }
+                            }
+                        )
+                        .scaleEffect(scale, anchor: .topLeading)
+                        .frame(
+                            width: naturalSize.width > 0 ? naturalSize.width * scale : nil,
+                            height: naturalSize.height > 0 ? naturalSize.height * scale : nil,
+                            alignment: .topLeading
+                        )
                         .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     ScrollView(.horizontal, showsIndicators: true) {
                         Text(attributed)
                             .lineSpacing(2)
                             .textSelection(.enabled)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .fixedSize(horizontal: true, vertical: true)
                             .padding(10)
                     }
                 }
@@ -1348,14 +1371,18 @@ private struct ANSITerminalView: View {
             } label: {
                 Text(fitWidth ? "放大" : "适应")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor(Color.white.opacity(0.88))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.14))
+                    .background(Color.black.opacity(0.45))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
             .padding(8)
+        }
+        .onChange(of: raw) { _, _ in
+            naturalSize = .zero
         }
     }
 }
