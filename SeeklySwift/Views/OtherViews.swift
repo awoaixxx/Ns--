@@ -55,6 +55,11 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     /// 递增令牌：旧搜索被取消后其 defer/回写不得清掉新搜索的加载态或覆盖结果。
     @State private var searchToken = 0
+    /// 已搜索态与未搜索（历史+热榜）彻底拆开：空结果不再被热榜顶走。
+    @State private var hasSearched = false
+    @State private var lastSearchedKeyword = ""
+    /// 60 秒内存短期缓存：重复搜/点历史词秒出，下拉刷新 force 跳过。
+    @State private var searchCache: [String: (time: Date, posts: [PostSummary])] = [:]
     @FocusState private var focused: Bool
 
     private var currentHot: [PostSummary] { hotCache[hotPeriod] ?? [] }
@@ -85,14 +90,16 @@ struct SearchView: View {
                         TextField("搜索帖子", text: $keyword)
                             .focused($focused).submitLabel(.search)
                             .onSubmit { triggerSearch(keyword) }
+                            .onChange(of: keyword) { _, newVal in
+                                if newVal.trimmingCharacters(
+                                    in: .whitespacesAndNewlines).isEmpty
+                                    && hasSearched {
+                                    resetSearchToHome()
+                                }
+                            }
                         if !keyword.isEmpty {
                             Button {
-                                searchTask?.cancel()
-                                searchToken += 1
-                                keyword = ""
-                                results = []
-                                error = nil
-                                loading = false
+                                resetSearchToHome()
                             } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                             }
@@ -102,7 +109,7 @@ struct SearchView: View {
                     .padding(16)
 
                     // 2. 搜索历史（排在热榜上方）
-                    if results.isEmpty && !loading && !local.searchKeywords.isEmpty {
+                    if !hasSearched && !local.searchKeywords.isEmpty {
                         HStack {
                             Text("搜索历史").font(settings.font(15, weight: .semibold))
                             Spacer()
@@ -130,7 +137,7 @@ struct SearchView: View {
                     }
 
                     // 3. 热榜（实时 / 日 / 周）
-                    if results.isEmpty && !loading {
+                    if !hasSearched {
                         HStack(spacing: 8) {
                             Image(systemName: "flame.fill").foregroundColor(.red)
                             Text("热榜").font(settings.font(15, weight: .semibold))
@@ -171,6 +178,7 @@ struct SearchView: View {
                                         .contentShape(Rectangle())
                                         .onTapGesture { target = .post(post); local.recordView(post) }
                                     PostRow(post: post,
+                                            isRead: local.readIDs.contains(post.id),
                                             onOpen: { target = .post(post); local.recordView(post) })
                                 }
                                 Divider().padding(.leading, 16)
@@ -178,24 +186,75 @@ struct SearchView: View {
                         }
                     }
 
-                    if loading { ProgressView().padding(20) }
-                    if let error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .padding(16)
-                    }
-                    if !results.isEmpty && visibleResults.isEmpty && !loading {
-                        Text("搜索结果已被关键词屏蔽")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .padding(24)
-                    }
-                    ForEach(visibleResults, id: \.listID) { post in
-                        VStack(spacing: 0) {
-                            PostRow(post: post,
-                                    onOpen: { target = .post(post); local.recordView(post) })
-                            Divider().padding(.leading, 16)
+                    if hasSearched {
+                        if loading {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在搜索「\(lastSearchedKeyword)」…")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                        } else if let error {
+                            VStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.system(size: 28))
+                                    .foregroundColor(.secondary)
+                                Text(error)
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                HStack(spacing: 12) {
+                                    Button("重试") {
+                                        triggerSearch(lastSearchedKeyword,
+                                                      force: true)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    Button("返回热榜") { resetSearchToHome() }
+                                        .buttonStyle(.bordered)
+                                }
+                                .font(.footnote)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 48)
+                        } else if results.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 32, weight: .light))
+                                    .foregroundColor(Color.secondary.opacity(0.7))
+                                Text("未找到与「\(lastSearchedKeyword)」相关的帖子")
+                                    .font(settings.font(15, weight: .medium))
+                                    .foregroundColor(.primary)
+                                    .multilineTextAlignment(.center)
+                                Text("可以尝试更换关键词、缩短词组或使用英文关键词")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                Button("清空并返回热榜") { resetSearchToHome() }
+                                    .font(.footnote)
+                                    .buttonStyle(.bordered)
+                                    .padding(.top, 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 52)
+                        } else if visibleResults.isEmpty {
+                            Text("搜索结果已被关键词屏蔽")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                        } else {
+                            ForEach(visibleResults, id: \.listID) { post in
+                                VStack(spacing: 0) {
+                                    PostRow(post: post,
+                                            isRead: local.readIDs.contains(post.id),
+                                            onOpen: { target = .post(post); local.recordView(post) })
+                                    Divider().padding(.leading, 16)
+                                }
+                            }
                         }
                     }
                     Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
@@ -203,12 +262,14 @@ struct SearchView: View {
                 .scrollChromeTracker(id: "search")
             }
             .refreshable {
-                if results.isEmpty {
+                if !hasSearched {
                     await loadHot(period: hotPeriod, force: true)
                 } else {
                     searchTask?.cancel()
                     searchToken += 1
-                    await performSearch(keyword, token: searchToken)
+                    await performSearch(
+                        lastSearchedKeyword.isEmpty ? keyword : lastSearchedKeyword,
+                        token: searchToken, force: true)
                 }
             }
             .scrollBounceBehavior(.always)
@@ -234,27 +295,61 @@ struct SearchView: View {
         }
     }
 
-    private func triggerSearch(_ k: String) {
+    private func resetSearchToHome() {
+        searchTask?.cancel()
+        searchToken += 1
+        keyword = ""
+        lastSearchedKeyword = ""
+        hasSearched = false
+        results = []
+        error = nil
+        loading = false
+    }
+
+    private func triggerSearch(_ k: String, force: Bool = false) {
+        let t = k.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else {
+            resetSearchToHome()
+            return
+        }
+        focused = false
         searchTask?.cancel()
         searchToken += 1
         let token = searchToken
-        searchTask = Task { await performSearch(k, token: token) }
+        searchTask = Task { await performSearch(t, token: token, force: force) }
     }
 
-    private func performSearch(_ k: String, token: Int) async {
+    private func performSearch(_ k: String, token: Int,
+                               force: Bool = false) async {
         let t = k.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         local.addKeyword(t)
-        loading = true
+        lastSearchedKeyword = t
+        hasSearched = true
         error = nil
+        let cacheKey = t.lowercased()
+        if !force, let hit = searchCache[cacheKey],
+           Date().timeIntervalSince(hit.time) < 60 {
+            results = hit.posts
+            loading = false
+            return
+        }
+        loading = true
         defer { if token == searchToken { loading = false } }
         do {
             let list = try await PostRepository().search(t, page: 1)
             guard !Task.isCancelled, token == searchToken else { return }
             results = list
-            if list.isEmpty { error = "没有找到相关帖子" }
+            searchCache[cacheKey] = (Date(), list)
+            let firstAvatars = list.prefix(10).map {
+                (uid: $0.authorUID, pageURL: $0.avatarURL)
+            }
+            if !firstAvatars.isEmpty {
+                Task { await ImageLoader.shared.prefetchAvatars(firstAvatars) }
+            }
         } catch {
             guard !Task.isCancelled, token == searchToken else { return }
+            results = []
             self.error = error.localizedDescription
         }
     }

@@ -448,6 +448,47 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     /// 代次号：超时/失败后旧 didFinish 任务不得误伤下一个排队请求。
     private var generation = 0
     private var finishing = false
+    /// 常驻复用隐藏 WKWebView：不每次重建 WebContent 进程。
+    private var reusableWebView: WKWebView?
+    private var contentRuleList: WKContentRuleList?
+    private var ruleListCompiled = false
+    private var lastSyncedCookieHeader: String?
+
+    /// 屏蔽图片/媒体/字体/样式表子资源，只保留 document 与
+    /// script（Cloudflare 过盾与 window.__config__ 不受影响），
+    /// 缩短 didFinish 等待。
+    private func ensureContentRuleList() async -> WKContentRuleList? {
+        if ruleListCompiled { return contentRuleList }
+        ruleListCompiled = true
+        let rules = """
+        [{
+          "trigger": {
+            "url-filter": ".*",
+            "resource-type": ["image", "media", "font", "style-sheet"]
+          },
+          "action": { "type": "block" }
+        }]
+        """
+        contentRuleList = try? await WKContentRuleListStore.default()
+            .compileContentRuleList(
+                forIdentifier: "seekly.webfallback.strip.assets",
+                encodedContentRuleList: rules)
+        return contentRuleList
+    }
+
+    private func obtainWebView() async -> WKWebView {
+        if let existing = reusableWebView { return existing }
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        if let rules = await ensureContentRuleList() {
+            cfg.userContentController.add(rules)
+        }
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844),
+                           configuration: cfg)
+        wv.customUserAgent = NSConfig.userAgent
+        reusableWebView = wv
+        return wv
+    }
 
     func fetchHTML(url: URL, readySelector: String? = nil) async throws -> String {
         try await fetchHTMLResolved(url: url, readySelector: readySelector).html
@@ -488,15 +529,20 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         let gen = generation
         finishing = false
         continuation = cont; targetURL = url; self.readySelector = readySelector
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
-        wv.customUserAgent = NSConfig.userAgent
-        wv.navigationDelegate = self
-        webView = wv
         Task { @MainActor [weak self] in
-            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
-            guard let self, self.generation == gen, self.webView === wv else { return }
+            guard let self, self.generation == gen else { return }
+            let wv = await self.obtainWebView()
+            guard self.generation == gen else { return }
+            wv.navigationDelegate = self
+            self.webView = wv
+            // Cookie 未变化时跳过全量同步。
+            let cookieHeader = SessionStore.shared.cookieHeader
+            if self.lastSyncedCookieHeader != cookieHeader {
+                await WebCookieSync.pushToWebView(
+                    SessionStore.shared.currentCookies)
+                self.lastSyncedCookieHeader = cookieHeader
+            }
+            guard self.generation == gen, self.webView === wv else { return }
             wv.load(URLRequest(url: url))
         }
         timeoutTask?.cancel()
@@ -512,6 +558,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         timeoutTask?.cancel(); timeoutTask = nil
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        // 保留 reusableWebView 复用，仅清本次引用。
         webView = nil; targetURL = nil; readySelector = nil
         currentRequestID = nil
         finishing = false

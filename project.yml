@@ -37,6 +37,11 @@ targets:
           - fetch
         NSPhotoLibraryUsageDescription: 选择图片上传到帖子
         NSPhotoLibraryAddUsageDescription: 保存帖子中的图片到相册
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.example.nodeseekswift.deeplink
+            CFBundleURLSchemes:
+              - ns
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.nodeseekswift

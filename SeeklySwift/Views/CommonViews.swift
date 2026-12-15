@@ -207,10 +207,12 @@ struct AvatarView: View {
 /// 列表点头像/名字不进主页（1.1.13 真机报告）。
 enum PostListTarget: Identifiable, Hashable {
     case post(PostSummary)
+    case postFloor(PostSummary, Int)
     case user(uid: Int, name: String)
     var id: String {
         switch self {
         case .post(let p): return "p-\(p.listID)"
+        case .postFloor(let p, let f): return "pf-\(p.listID)-\(f)"
         case .user(let uid, let name): return "u-\(uid)-\(name)"
         }
     }
@@ -223,6 +225,8 @@ extension View {
             switch t {
             case .post(let post):
                 PostDetailView(summary: post)
+            case .postFloor(let post, let floor):
+                PostDetailView(summary: post, initialFloor: floor)
             case .user(let uid, let name):
                 UserProfileView(uid: uid, name: name)
             }
@@ -1911,6 +1915,128 @@ enum RichLink {
         guard let onInternalWeb else { return nil }
         onInternalWeb(resolved)
         return .handled
+    }
+}
+
+/// ns:// 外部深链：原链接加 ns:// 前缀、省协议、短链、
+/// space/member、open?url= 查询形态均可直达帖子（带楼层）
+/// 或用户主页。只接受 nodeseek.com 域名防注入。
+enum NSDeepLink: Equatable {
+    case post(id: Int, floor: Int?)
+    case user(uid: Int, name: String)
+
+    static func parse(_ url: URL) -> NSDeepLink? {
+        guard url.scheme?.lowercased() == "ns" else { return nil }
+        if url.host?.lowercased() == "open",
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let rawTarget = comps.queryItems?
+               .first(where: { $0.name == "url" })?.value,
+           !rawTarget.isEmpty {
+            return parsePayload(rawTarget)
+        }
+        let abs = url.absoluteString
+        let stripped: String
+        if abs.lowercased().hasPrefix("ns://") {
+            stripped = String(abs.dropFirst(5))
+        } else if abs.lowercased().hasPrefix("ns:") {
+            stripped = String(abs.dropFirst(3))
+        } else {
+            return nil
+        }
+        return parsePayload(stripped)
+    }
+
+    private static func parsePayload(_ raw: String) -> NSDeepLink? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decoded = s.removingPercentEncoding,
+           decoded.lowercased().hasPrefix("http://")
+            || decoded.lowercased().hasPrefix("https://") {
+            s = decoded
+        }
+        guard !s.isEmpty else { return nil }
+        let normalized: String
+        let low = s.lowercased()
+        if low.hasPrefix("http://") || low.hasPrefix("https://") {
+            normalized = s
+        } else if low.hasPrefix("nodeseek.com/")
+                    || low.hasPrefix("www.nodeseek.com/") {
+            normalized = "https://" + s
+        } else if s.hasPrefix("/") {
+            normalized = NSConfig.base + s
+        } else {
+            normalized = NSConfig.base + "/" + s
+        }
+        guard let targetURL = URL(string: normalized),
+              let comps = URLComponents(url: targetURL,
+                                        resolvingAgainstBaseURL: false)
+        else { return nil }
+        if let host = comps.host?.lowercased(),
+           !(host == "nodeseek.com" || host.hasSuffix(".nodeseek.com")) {
+            return nil
+        }
+        let path = comps.path
+        let segments = path.split(separator: "/").map(String.init)
+        let floor = parseFloor(fragment: comps.fragment)
+        if let first = segments.first,
+           first.lowercased().hasPrefix("post-") {
+            let numPart = first.dropFirst(5).split(separator: "-").first
+            if let numPart, let pid = Int(numPart), pid > 0 {
+                return .post(id: pid, floor: floor)
+            }
+        }
+        if segments.count >= 2, segments[0].lowercased() == "post",
+           let pid = Int(segments[1]), pid > 0 {
+            return .post(id: pid, floor: floor)
+        }
+        if segments.count >= 2, segments[0].lowercased() == "space" {
+            let seg = segments[1].removingPercentEncoding ?? segments[1]
+            if let uid = Int(seg), uid > 0 {
+                return .user(uid: uid, name: "")
+            } else if !seg.isEmpty {
+                return .user(uid: 0, name: seg)
+            }
+        }
+        if path.lowercased() == "/member",
+           let name = comps.queryItems?
+               .first(where: { $0.name == "t" })?.value?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return .user(uid: 0, name: name)
+        }
+        return nil
+    }
+
+    private static func parseFloor(fragment: String?) -> Int? {
+        guard let f = fragment?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !f.isEmpty else { return nil }
+        let digits = f.drop { !$0.isNumber }.prefix { $0.isNumber }
+        if let n = Int(digits), n > 0 { return n }
+        return nil
+    }
+}
+
+/// 全局深链路由器：带 token 保存待跳转目标，冷/热启动均可
+/// 消费，同一链接再次打开也会触发。
+@MainActor
+final class DeepLinkRouter: ObservableObject {
+    static let shared = DeepLinkRouter()
+
+    struct Request: Equatable {
+        let id = UUID()
+        let link: NSDeepLink
+    }
+
+    @Published var pending: Request?
+
+    func open(_ url: URL) -> Bool {
+        guard let link = NSDeepLink.parse(url) else { return false }
+        pending = Request(link: link)
+        return true
+    }
+
+    func consume(_ id: UUID) {
+        if pending?.id == id { pending = nil }
     }
 }
 

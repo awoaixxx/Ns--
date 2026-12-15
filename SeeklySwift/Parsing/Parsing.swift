@@ -391,7 +391,8 @@ enum HTMLParse {
     }
 
     // MARK: Post list
-    static func parsePostList(_ html: String) -> [PostSummary] {
+    static func parsePostList(_ html: String,
+                              allowFallbackLinks: Bool = true) -> [PostSummary] {
         guard let doc = try? SwiftSoup.parse(html) else { return [] }
         var seen = Set<Int>(); var out: [PostSummary] = []
         var hasBlocked = false
@@ -471,15 +472,42 @@ enum HTMLParse {
             if cls.split(separator: " ").contains("blocked-post") { hasBlocked = true; continue }
             if let a = sel(item, "a.post-title, .post-title a[href*=/post-]").first { handle(item, titleAnchor: a) }
         }
-        // 标准列表命中后不再扫全页链接，避免页脚推广入口混入
-        if out.isEmpty && !hasBlocked {
+        // 仅允许兜底、非空列表容器、未命中标准项时扫正文链接；
+        // 搜索页 allowFallbackLinks=false，无结果严格返回 []，
+        // 页脚「广告合作 / Premium Provider / 商家申请规则」
+        // 不再冒充搜索结果。兜底时也排除页眉/页脚/导航/侧栏。
+        let hasPostListContainer =
+            !sel(doc, "ul.post-list, .post-list, .search-results").isEmpty
+        if allowFallbackLinks && out.isEmpty && !hasBlocked
+            && !hasPostListContainer {
             for a in sel(doc, "a[href*=/post-]") {
+                if isInsideChromeOrFooter(a) { continue }
                 var scope: Element = a
                 for _ in 0..<4 { if let p = scope.parent() { scope = p } }
                 handle(scope, titleAnchor: a)
             }
         }
         return out
+    }
+
+    /// 节点是否位于页眉/页脚/导航/侧栏内（推广/规则链接区）。
+    private static func isInsideChromeOrFooter(_ el: Element) -> Bool {
+        var cur: Element? = el
+        while let node = cur {
+            let tag = node.tagName().lowercased()
+            if tag == "footer" || tag == "header"
+                || tag == "nav" || tag == "aside" {
+                return true
+            }
+            let cls = ((try? node.className()) ?? "").lowercased()
+            if cls.contains("footer") || cls.contains("sidebar")
+                || cls.contains("side-bar") || cls.contains("nsk-head")
+                || cls.contains("promot") {
+                return true
+            }
+            cur = node.parent()
+        }
+        return false
     }
 
     // MARK: Content blocks from an element

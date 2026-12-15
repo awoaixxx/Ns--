@@ -284,6 +284,7 @@ struct HomeView: View {
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
     @StateObject private var vm = HomeViewModel()
+    @ObservedObject private var deepLinkRouter = DeepLinkRouter.shared
     let chrome: ScrollChromeController
     @Namespace private var categoryNS
     @State private var showEditor = false
@@ -378,6 +379,10 @@ struct HomeView: View {
             }
             // 当前选中板块被隐藏后自动切回第一个可见板块，
             // 不停留在已隐藏板块上。
+            .onAppear { consumePendingDeepLink() }
+            .onChange(of: deepLinkRouter.pending) { _, _ in
+                consumePendingDeepLink()
+            }
             .onChange(of: settings.visibleCategories) { _, visible in
                 if !visible.contains(vm.category), let first = visible.first {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
@@ -386,6 +391,37 @@ struct HomeView: View {
                     Task { await vm.loadIfNeeded(category: first) }
                 }
             }
+        }
+    }
+
+    /// 消费 ns:// 深链：冷启动 onAppear / 热启动 onChange；
+    /// 已停留在帖子/主页时先复位再推入新目标。
+    private func consumePendingDeepLink() {
+        guard let req = deepLinkRouter.pending else { return }
+        deepLinkRouter.consume(req.id)
+        let nextTarget: PostListTarget
+        switch req.link {
+        case .post(let pid, let floor):
+            let summary = PostSummary(
+                id: pid, title: "", author: "", authorUID: nil,
+                avatarURL: nil, level: nil, timeText: "",
+                category: "", views: 0, comments: 0, countsKnown: false)
+            if let floor, floor > 0 {
+                nextTarget = .postFloor(summary, floor)
+            } else {
+                nextTarget = .post(summary)
+            }
+        case .user(let uid, let name):
+            nextTarget = .user(uid: uid, name: name)
+        }
+        chrome.expand()
+        if target != nil {
+            target = nil
+            DispatchQueue.main.async {
+                self.target = nextTarget
+            }
+        } else {
+            target = nextTarget
         }
     }
 
