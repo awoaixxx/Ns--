@@ -1858,10 +1858,38 @@ SOFTWARE.
   时间），主楼与评论时间栏显示「最后编辑
   xxx ago」，未编辑不显示、不伪造；换页
   preserveMain 保留主楼编辑时间。
+- 板块刷新优化与全局卡顿修复（sry 文档，
+  同版叠加）：ScrollChromeController 观察
+  作用域收窄——RootView/HomeView/
+  CategoryFeedPage/History/Search/Messages/
+  NoticeList 不再 @ObservedObject 监听
+  chrome，滚动只重绘底栏叶子视图
+  RootBottomBarOverlay、顶栏位移修饰器与
+  悬浮按钮间距修饰器；safeAreaTop 缓存、
+  0.5pt 亚像素防抖（小位移累积不丢量）、
+  iOS 18+ 跳过 PreferenceKey 探针；置顶
+  轮播改监听独立 isAtTop 离散状态（翻转
+  才发布）。AppSettings 屏蔽词与板块顺序/
+  隐藏/可见列表按 raw 键内存缓存，首页与
+  搜索过滤外层一次取词传入。下拉刷新动画
+  只包裹提示条、刷新期间不显底部转圈，
+  refresh 状态写入合并为开始/结束各一次；
+  当前板块加载完成后延迟 0.4s 静默预热
+  相邻 1 个未加载/排序过期板块（不显骨架
+  屏、不阻塞头像，切号/切排序/快速滑动
+  失效，失败不留错误态）。PostRow 删除
+  onAppear 重复头像预取 Task，改接收值
+  类型 isRead、不再订阅 LocalStore。
+  RichTextStyle 正则提升 static let 并加
+  NSCache 解析缓存（上限 300 条，key 为
+  文本+mentions 摘要）。顶底栏自动隐藏/
+  收缩后手动展开、液态玻璃、板块左右滑
+  缓存与关键词实时屏蔽行为不变。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
   真实帖子图片与管理记录数据、加入天数
   回填速度、字体缩放布局、内联动图播放、
-  刷新速度与最后编辑时间真实页面数据，
-  未真机测过，以真机为准。
+  刷新速度、最后编辑时间真实页面数据与
+  本次滚动流畅度/板块预热效果，未真机
+  测过，以真机为准。

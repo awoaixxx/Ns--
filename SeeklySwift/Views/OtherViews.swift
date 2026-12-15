@@ -3,7 +3,7 @@ import WebKit
 import PhotosUI
 
 struct HistoryView: View {
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
     @State private var target: PostListTarget?
     var body: some View {
@@ -41,7 +41,7 @@ struct HistoryView: View {
 }
 
 struct SearchView: View {
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var settings: AppSettings
     @State private var keyword = ""
@@ -61,14 +61,18 @@ struct SearchView: View {
 
     /// 关键词屏蔽视图层过滤（受「同时过滤搜索与热榜」开关控制）
     private var visibleHot: [PostSummary] {
-        settings.blockedKeywordsIncludeSearch
-            ? currentHot.filter { !settings.isPostBlocked($0) }
-            : currentHot
+        guard settings.blockedKeywordsIncludeSearch else { return currentHot }
+        let keywords = settings.blockedKeywords
+        return currentHot.filter {
+            !settings.isPostBlocked($0, cachedKeywords: keywords)
+        }
     }
     private var visibleResults: [PostSummary] {
-        settings.blockedKeywordsIncludeSearch
-            ? results.filter { !settings.isPostBlocked($0) }
-            : results
+        guard settings.blockedKeywordsIncludeSearch else { return results }
+        let keywords = settings.blockedKeywords
+        return results.filter {
+            !settings.isPostBlocked($0, cachedKeywords: keywords)
+        }
     }
 
     var body: some View {
@@ -312,7 +316,7 @@ private struct SearchTagFlowLayout: Layout {
 
 // MARK: - Messages
 struct MessagesView: View {
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @Environment(\.scenePhase) private var scenePhase
@@ -676,7 +680,7 @@ struct MessagesView: View {
 /// 二级页：回复我的 / @ 我的通知列表
 struct NoticeListView: View {
     let kind: MessagesView.NoticeKind
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var notices: [NoticeItem] = []

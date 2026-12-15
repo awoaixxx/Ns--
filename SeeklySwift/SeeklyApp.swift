@@ -39,7 +39,7 @@ struct RootView: View {
     @State private var depthByTab: [Tab: Int] = [:]
     // Shared instance so hidesBottomBar() on pushed pages (other files)
     // drives the same controller this root view renders from.
-    @StateObject private var chrome = ScrollChromeController.shared
+    private let chrome = ScrollChromeController.shared
     @State private var unread = 0
     @Namespace private var bottomTabNS
     /// 专用于底栏胶囊平滑滑移的独立状态，与 tab 切换解耦，
@@ -75,28 +75,17 @@ struct RootView: View {
             // page (hidesBottomBar) removes it with a fade/slide, and
             // popping back to the root restores it in its prior
             // expanded/shrunk state.
-            if chrome.pushedDepth == 0 {
-                // Full-height VStack + Spacer so ignoresSafeArea on the
-                // greedy container truly extends to the physical bottom
-                // edge; on the fixed-height tabBar alone it was a no-op
-                // and the bar sat at safeArea(34) + inset(21) = 55pt.
-                // Spacer does not intercept touches above the bar.
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
-                        .padding(.leading, 18 - 2 * chromeProgress)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, bottomBarBottomInset)
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
-                // Slide only, no opacity: alpha on an ancestor of the
-                // glass breaks its backdrop sampling (zhihu glass
-                // mode hides by translation only).
-                .transition(.move(edge: .bottom))
+            // 底栏叶子视图单独监听 chrome：滚动改变 bottomOffset
+            // 只重绘底栏，5 个 Tab 页面零重绘。
+            RootBottomBarOverlay(
+                chrome: chrome,
+                bottomInset: bottomBarBottomInset,
+                onDepthChange: { depthByTab[tab] = $0 }
+            ) { _ in
+                tabBar(fullWidth: max(58, UIScreen.main.bounds.width - 36))
             }
         }
         .background(SwipeBackEnabler())
-        .animation(.easeInOut(duration: 0.25), value: chrome.pushedDepth)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             // Keyboard up: pause chrome accumulation only. Never expand
@@ -163,9 +152,6 @@ struct RootView: View {
             chrome.reset()
             chrome.setPushedDepth(depthByTab[new] ?? 0)
             Task { await refreshUnreadNow() }
-        }
-        .onChange(of: chrome.pushedDepth) { _, depth in
-            depthByTab[tab] = depth
         }
         .onReceive(NotificationCenter.default.publisher(for: .nsUnreadDidChange)) { _ in
             // 通知/私信标记已读后底栏「消息」红点立即同步。
@@ -396,6 +382,43 @@ struct RootView: View {
         case .home: return settings.t("首页"); case .history: return settings.t("历史")
         case .search: return settings.t("搜索"); case .messages: return settings.t("消息")
         case .profile: return settings.t("我的")
+        }
+    }
+}
+
+/// 底栏叶子覆盖层：唯一监听 chrome 的根级视图。滚动时只重绘
+/// 底栏本身；pushedDepth 变化经回调同步回 RootView 的 per-tab 计数。
+private struct RootBottomBarOverlay<Content: View>: View {
+    @ObservedObject var chrome: ScrollChromeController
+    let bottomInset: CGFloat
+    let onDepthChange: (Int) -> Void
+    let content: (_ progress: CGFloat) -> Content
+
+    var body: some View {
+        Group {
+            if chrome.pushedDepth == 0 {
+                // Full-height VStack + Spacer so ignoresSafeArea on the
+                // greedy container truly extends to the physical bottom
+                // edge; on the fixed-height tabBar alone it was a no-op
+                // and the bar sat at safeArea(34) + inset(21) = 55pt.
+                // Spacer does not intercept touches above the bar.
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    content(chrome.bottomProgress)
+                        .padding(.leading, 18 - 2 * chrome.bottomProgress)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, bottomInset)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+                // Slide only, no opacity: alpha on an ancestor of the
+                // glass breaks its backdrop sampling (zhihu glass
+                // mode hides by translation only).
+                .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: chrome.pushedDepth)
+        .onChange(of: chrome.pushedDepth) { _, depth in
+            onDepthChange(depth)
         }
     }
 }

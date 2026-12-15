@@ -28,6 +28,11 @@ import UIKit
 // same bottomOffset drives our shrink-to-small-capsule instead.
 // No shared-progress value drives both bars anymore. See NOTICE.md.
 @MainActor
+final class ScrollChromeTopState: ObservableObject {
+    @Published var isAtTop: Bool = true
+}
+
+@MainActor
 final class ScrollChromeController: ObservableObject {
     /// One shared instance: RootView owns it as @StateObject, and the
     /// parameterless hidesBottomBar() modifier (used by pushed pages in
@@ -40,7 +45,14 @@ final class ScrollChromeController: ObservableObject {
     /// RootView shows the bottom bar only while this is 0, i.e. on the
     /// five tab root pages.
     @Published var pushedDepth: Int = 0
+    /// 离散状态：是否接近顶部（topOffset < 20）。独立 ObservableObject，
+    /// 只在翻转时发布，供置顶轮播启停使用，不随每像素滚动广播。
+    let topState = ScrollChromeTopState()
+    var isAtTop: Bool { topState.isAtTop }
     var keyboardUp = false
+
+    /// 缓存顶部安全区高度，避免滚动回调每帧遍历 connectedScenes。
+    private var cachedTopInset: CGFloat?
 
     /// 动态计算顶栏完全移出屏幕所需的最小上移距离：
     /// 实时顶部安全区（灵动岛约 59–62pt）+ 当前顶栏高度
@@ -48,11 +60,14 @@ final class ScrollChromeController: ObservableObject {
     /// （24pt）。旧版写死 109，顶栏调高后上移后仍露底边。
     /// 缩回开关关=固定时 topOffset 恒 0，不触发隐藏。
     var topHideDistance: CGFloat {
-        let topInset = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)?
-            .safeAreaInsets.top ?? 62
+        if cachedTopInset == nil {
+            cachedTopInset = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first(where: \.isKeyWindow)?
+                .safeAreaInsets.top
+        }
+        let topInset = cachedTopInset ?? 62
         return ceil(topInset + AppSettings.shared.topBarH + 6 + 24)
     }
     // insets.bottom (~34) + BOTTOM_NAV_HEIGHT (64)
@@ -68,6 +83,18 @@ final class ScrollChromeController: ObservableObject {
     private var lastScrollY: [String: CGFloat] = [:]
     private var suppressBottomUntil = Date.distantPast
 
+    private func setTopOffset(_ value: CGFloat) {
+        guard abs(value - topOffset) >= 0.5 || (value == 0 && topOffset != 0) else { return }
+        topOffset = value
+        let nearTop = value < 20
+        if topState.isAtTop != nearTop { topState.isAtTop = nearTop }
+    }
+
+    private func setBottomOffset(_ value: CGFloat) {
+        guard abs(value - bottomOffset) >= 0.5 || (value == 0 && bottomOffset != 0) else { return }
+        bottomOffset = value
+    }
+
     /// offsetY: 0 at top, grows as the user scrolls down (content moves up).
     func handle(id: String, offsetY: CGFloat) {
         let currentY = offsetY
@@ -75,11 +102,11 @@ final class ScrollChromeController: ObservableObject {
 
         // 固定模式直接归零，不再跟随滚动偏移
         if !settings.topBarAutoHide && topOffset != 0 {
-            topOffset = 0
+            setTopOffset(0)
         }
         if !settings.bottomBarAutoHide {
             bottomLocked = false
-            if bottomOffset != 0 { bottomOffset = 0 }
+            if bottomOffset != 0 { setBottomOffset(0) }
         }
 
         if keyboardUp {
@@ -87,27 +114,34 @@ final class ScrollChromeController: ObservableObject {
             return
         }
         if currentY <= 0 {
-            if topOffset != 0 { topOffset = 0 }
+            if topOffset != 0 { setTopOffset(0) }
             lastScrollY[id] = currentY
             return
         }
         if let last = lastScrollY[id] {
             let delta = currentY - last
-            if delta != 0 {
+            // 过滤 0.5pt 以内亚像素抖动；未达阈值不更新 lastScrollY，
+            // 小位移可累积到阈值后再一次性应用，不丢滚动量。
+            if abs(delta) >= 0.5 {
                 if settings.topBarAutoHide {
                     let newTop = min(topHideDistance, max(0, topOffset + delta))
-                    if newTop != topOffset { topOffset = newTop }
+                    setTopOffset(newTop)
                 }
                 if settings.bottomBarAutoHide && !bottomLocked {
                     let suppressingShrink = delta > 0 && Date() < suppressBottomUntil
                     if !suppressingShrink {
                         let newBottom = min(bottomHideDistance,
                                             max(0, bottomOffset + delta))
-                        if newBottom != bottomOffset { bottomOffset = newBottom }
-                        if bottomOffset >= bottomHideDistance { bottomLocked = true }
+                        setBottomOffset(newBottom)
+                        if bottomOffset >= bottomHideDistance - 0.5 {
+                            bottomOffset = bottomHideDistance
+                            bottomLocked = true
+                        }
                     }
                 }
+                lastScrollY[id] = currentY
             }
+            return
         }
         lastScrollY[id] = currentY
     }
@@ -130,6 +164,7 @@ final class ScrollChromeController: ObservableObject {
         guard topOffset != 0 else { return }
         withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
             topOffset = 0
+            if !topState.isAtTop { topState.isAtTop = true }
         }
     }
 
@@ -160,6 +195,7 @@ final class ScrollChromeController: ObservableObject {
         withAnimation(.spring(response: 0.6, dampingFraction: 0.85)) {
             topOffset = 0
             bottomOffset = 0
+            if !topState.isAtTop { topState.isAtTop = true }
         }
     }
 
@@ -208,7 +244,9 @@ struct ScrollOffsetPreferenceKey: PreferenceKey {
 }
 
 struct ScrollChromeModifier: ViewModifier {
-    @ObservedObject var chrome: ScrollChromeController
+    /// 不用 @ObservedObject：只在滚动回调里调用 handle，
+    /// 不因 top/bottomOffset 变化反过来重绘 ScrollView 本身。
+    let chrome: ScrollChromeController
     let id: String
 
     func body(content: Content) -> some View {
@@ -233,6 +271,26 @@ struct ScrollChromeModifier: ViewModifier {
 
 /// 统一私信页（ChatView）同款 40x40 液态玻璃圆形返回按钮：
 /// 隐藏系统蓝色 `< 上一页标题` 返回键，并通过 SwipeBackEnabler 保留边缘右滑返回。
+/// 仅包裹顶栏的局部监听：滚动时只位移顶栏，不重绘列表。
+struct TopChromeOffsetModifier: ViewModifier {
+    @ObservedObject var chrome: ScrollChromeController
+    func body(content: Content) -> some View {
+        let hiddenShift: CGFloat = chrome.topVisibility > 0 ? 0 : 120
+        content
+            .offset(y: -chrome.topOffset - hiddenShift)
+            .allowsHitTesting(chrome.topVisibility > 0)
+    }
+}
+
+/// 仅包裹首页悬浮按钮的局部监听：滚动时只移动按钮，不重绘列表。
+struct FloatingBottomPaddingModifier: ViewModifier {
+    @ObservedObject var chrome: ScrollChromeController
+    let baseBottom: CGFloat
+    func body(content: Content) -> some View {
+        content.padding(.bottom, baseBottom - 20 * chrome.bottomProgress)
+    }
+}
+
 struct GlassBackButtonModifier: ViewModifier {
     @Environment(\.dismiss) private var dismiss
 
@@ -273,9 +331,23 @@ extension View {
         modifier(ScrollChromeModifier(chrome: chrome, id: id))
     }
 
+    func topChromeOffset(_ chrome: ScrollChromeController) -> some View {
+        modifier(TopChromeOffsetModifier(chrome: chrome))
+    }
+
+    func floatingBottomChromePadding(_ chrome: ScrollChromeController, base: CGFloat) -> some View {
+        modifier(FloatingBottomPaddingModifier(chrome: chrome, baseBottom: base))
+    }
+
     /// iOS 17 fallback probe: overlay on the scroll content stack itself
     /// (not inside the lazy rows, so it is never destroyed while scrolling).
+    /// iOS 18+ 已由 onScrollGeometryChange 接管，直接返回 self，
+    /// 不再白跑 GeometryReader + PreferenceKey。
+    @ViewBuilder
     func scrollChromeTracker(id: String) -> some View {
+        if #available(iOS 18.0, *) {
+            self
+        } else {
         overlay(alignment: .top) {
             Color.clear.frame(height: 1)
                 .background(GeometryReader { g in
@@ -284,6 +356,7 @@ extension View {
                         value: [id: g.frame(in: .named("chromeScroll-\(id)")).minY])
                 })
                 .allowsHitTesting(false)
+        }
         }
     }
 }

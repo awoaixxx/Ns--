@@ -125,12 +125,23 @@ final class AppSettings: ObservableObject {
     @AppStorage("set.blockedKeywordsIncludePinned") var blockedKeywordsIncludePinned = false
     @AppStorage("set.blockedKeywordsIncludeSearch") var blockedKeywordsIncludeSearch = true
 
-    /// 已生效的屏蔽关键词数组（按换行存储，自动去空）
+    // 按 raw 键失效的内存缓存：列表每帧重绘不再反复 split。
+    private var _cachedBlockedKeywordsRaw: String?
+    private var _cachedBlockedKeywords: [String] = []
+
+    /// 已生效的屏蔽关键词数组（按换行存储，去空、大小写无关去重）
     var blockedKeywords: [String] {
-        blockedKeywordsRaw
-            .components(separatedBy: .newlines)
+        if _cachedBlockedKeywordsRaw == blockedKeywordsRaw {
+            return _cachedBlockedKeywords
+        }
+        var seen = Set<String>()
+        let parsed = blockedKeywordsRaw
+            .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        _cachedBlockedKeywordsRaw = blockedKeywordsRaw
+        _cachedBlockedKeywords = parsed
+        return parsed
     }
 
     /// 添加一个或多个关键词（支持换行、英文/中文逗号、顿号分隔），自动大小写无关去重
@@ -177,10 +188,13 @@ final class AppSettings: ObservableObject {
     }
 
     /// 判断帖子是否命中关键词屏蔽（不区分大小写匹配标题）
-    func isPostBlocked(_ post: PostSummary, isPinned: Bool = false) -> Bool {
+    /// 批量过滤时先取一次 let kws = blockedKeywords 传入，
+    /// 避免循环内重复判定。
+    func isPostBlocked(_ post: PostSummary, isPinned: Bool = false,
+                       cachedKeywords: [String]? = nil) -> Bool {
         guard blockedKeywordsEnabled else { return false }
         if isPinned && !blockedKeywordsIncludePinned { return false }
-        let keywords = blockedKeywords
+        let keywords = cachedKeywords ?? blockedKeywords
         guard !keywords.isEmpty else { return false }
         return keywords.contains { kw in
             post.title.localizedCaseInsensitiveContains(kw)
@@ -194,31 +208,52 @@ final class AppSettings: ObservableObject {
     /// 逗号分隔的已隐藏 Category.rawValue（「全部」不可隐藏）
     @AppStorage("set.hiddenCategories") var hiddenCategoriesRaw = ""
 
-    /// 按用户自定义顺序排列的全部板块（兼容未来新增枚举项）
-    var orderedCategories: [Category] {
+    // 板块顺序/隐藏/可见列表缓存，raw 未变 O(1) 返回。
+    private var _cachedCatOrderRaw: String?
+    private var _cachedCatHiddenRaw: String?
+    private var _cachedOrderedCategories: [Category] = []
+    private var _cachedHiddenCategorySet: Set<Category> = []
+    private var _cachedVisibleCategories: [Category] = []
+
+    private func refreshCategoryCacheIfNeeded() {
+        guard _cachedCatOrderRaw != categoryOrderRaw
+                || _cachedCatHiddenRaw != hiddenCategoriesRaw else { return }
         let saved = categoryOrderRaw
             .split(separator: ",")
             .compactMap { Category(rawValue: String($0)) }
         var seen = Set<Category>()
-        var result: [Category] = []
-        for c in saved where seen.insert(c).inserted { result.append(c) }
-        for c in Category.allCases where seen.insert(c).inserted { result.append(c) }
-        return result
+        var ordered: [Category] = []
+        for c in saved where seen.insert(c).inserted { ordered.append(c) }
+        for c in Category.allCases where seen.insert(c).inserted { ordered.append(c) }
+        let hidden = Set(
+            hiddenCategoriesRaw
+                .split(separator: ",")
+                .compactMap { Category(rawValue: String($0)) }
+                .filter { $0 != .all } // 「全部」强制保留可见
+        )
+        let visible = ordered.filter { !hidden.contains($0) }
+        _cachedCatOrderRaw = categoryOrderRaw
+        _cachedCatHiddenRaw = hiddenCategoriesRaw
+        _cachedOrderedCategories = ordered
+        _cachedHiddenCategorySet = hidden
+        _cachedVisibleCategories = visible.isEmpty ? [.all] : visible
+    }
+
+    /// 按用户自定义顺序排列的全部板块（兼容未来新增枚举项）
+    var orderedCategories: [Category] {
+        refreshCategoryCacheIfNeeded()
+        return _cachedOrderedCategories
     }
 
     var hiddenCategorySet: Set<Category> {
-        let items = hiddenCategoriesRaw
-            .split(separator: ",")
-            .compactMap { Category(rawValue: String($0)) }
-            .filter { $0 != .all } // 「全部」强制保留可见
-        return Set(items)
+        refreshCategoryCacheIfNeeded()
+        return _cachedHiddenCategorySet
     }
 
     /// 首页顶栏实际展示的板块列表（保证至少保留「全部」）
     var visibleCategories: [Category] {
-        let hidden = hiddenCategorySet
-        let list = orderedCategories.filter { !hidden.contains($0) }
-        return list.isEmpty ? [.all] : list
+        refreshCategoryCacheIfNeeded()
+        return _cachedVisibleCategories
     }
 
     func saveCategoryOrder(_ list: [Category]) {

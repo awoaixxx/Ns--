@@ -36,6 +36,7 @@ final class HomeViewModel: ObservableObject {
     /// 切号代次：切号后整表缓存失效，旧账号请求晚到不回写。
     private var generation = 0
     private var bannerTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
 
     func state(for cat: Category) -> CategoryFeedState {
         feeds[cat] ?? CategoryFeedState()
@@ -44,6 +45,8 @@ final class HomeViewModel: ObservableObject {
     /// 切号/退出：取消全部在途请求并清空各板块缓存。
     func invalidateAll() {
         generation += 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
         for task in loadTasks.values { task.cancel() }
         loadTasks.removeAll()
         feeds.removeAll()
@@ -55,12 +58,18 @@ final class HomeViewModel: ObservableObject {
         let s = state(for: cat)
         if s.loadedOnce && s.loadedSort == sort && !s.posts.isEmpty { return }
         if s.loading && s.loadedSort == sort { return }
+        // 静默预热在途：不重复请求，等它写回缓存即可上屏。
+        if loadTasks[cat] != nil && s.loadedSort == sort { return }
         await load(category: cat, reset: true)
     }
 
     @discardableResult
+    /// silent：后台预热相邻板块，不置 loading（不显骨架屏）、
+    /// 不阻塞预热头像；isRefresh：下拉刷新，开始/结束各一次
+    /// 合并写 feeds（refreshing+loading 同步置位）。
     func load(category cat: Category? = nil, reset: Bool = true,
-              targetPage: Int? = nil) async -> Bool {
+              targetPage: Int? = nil, silent: Bool = false,
+              isRefresh: Bool = false) async -> Bool {
         let targetCat = cat ?? category
         var cur = state(for: targetCat)
         if reset {
@@ -76,8 +85,13 @@ final class HomeViewModel: ObservableObject {
         let requestSort = sort
         // 仅冷启动空列表首次加载才阻塞预热首屏头像（同帧同出）；
         // 已有列表的下拉刷新/切排序/翻页不再等待，头像后台补齐。
-        let isColdLoad = reset && !cur.loadedOnce && cur.posts.isEmpty
-        cur.loading = true
+        let isColdLoad = reset && !cur.loadedOnce && cur.posts.isEmpty && !silent
+        if !silent {
+            cur.loading = true
+            if isRefresh { cur.refreshing = true }
+        }
+        // 静默预热也写 loadedSort，供 loadIfNeeded 识别在途预热
+        // 不重复请求；但不置 loading，不显骨架屏。
         cur.loadedSort = requestSort
         feeds[targetCat] = cur
 
@@ -89,6 +103,8 @@ final class HomeViewModel: ObservableObject {
                 guard self.generation == gen,
                       self.loadTokens[targetCat] == nextToken,
                       !Task.isCancelled else { return false }
+                // 静默预热期间排序已变：丢弃旧排序结果，不写缓存。
+                if silent && self.sort != requestSort { return false }
 
                 let list = result.posts
                 let firstScreen = (result.pinned + Array(list.prefix(12))).map {
@@ -108,6 +124,8 @@ final class HomeViewModel: ObservableObject {
                 if reset {
                     st.posts = list
                     st.pinned = result.pinned
+                    st.page = 1
+                    st.ended = false
                 } else {
                     let ids = Set(st.posts.map(\.id))
                     st.posts += list.filter { !ids.contains($0.id) }
@@ -115,6 +133,7 @@ final class HomeViewModel: ObservableObject {
                 if list.isEmpty { st.ended = true }
                 st.error = nil
                 st.loading = false
+                st.refreshing = false
                 st.loadedOnce = true
                 st.loadedSort = requestSort
                 self.feeds[targetCat] = st
@@ -149,8 +168,16 @@ final class HomeViewModel: ObservableObject {
                       self.loadTokens[targetCat] == nextToken,
                       !Task.isCancelled else { return false }
                 var st = self.state(for: targetCat)
+                if silent {
+                    // 预热失败不留错误态，滑入时正常加载重试。
+                    st.loading = false
+                    st.refreshing = false
+                    self.feeds[targetCat] = st
+                    return false
+                }
                 st.error = error.localizedDescription
                 st.loading = false
+                st.refreshing = false
                 self.feeds[targetCat] = st
                 return false
             }
@@ -165,16 +192,14 @@ final class HomeViewModel: ObservableObject {
     /// 弹结果胶囊；失败/已切走不误弹，失败保留旧列表。
     func refresh(category cat: Category? = nil) async {
         let targetCat = cat ?? category
-        var cur = state(for: targetCat)
+        let cur = state(for: targetCat)
         guard !cur.refreshing else { return }
-        cur.refreshing = true
-        feeds[targetCat] = cur
         let oldIDs = Set(cur.posts.map(\.id))
         let hadPosts = !cur.posts.isEmpty
-        let ok = await load(category: targetCat, reset: true)
-        var after = state(for: targetCat)
-        after.refreshing = false
-        feeds[targetCat] = after
+        // refreshing/loading 由 load(isRefresh:) 开始与结束各
+        // 合并写一次，不再单独写 feeds。
+        let ok = await load(category: targetCat, reset: true, isRefresh: true)
+        let after = state(for: targetCat)
         guard ok, targetCat == category else { return }
         let newCount = hadPosts
             ? after.posts.reduce(0) { $0 + (oldIDs.contains($1.id) ? 0 : 1) }
@@ -221,6 +246,37 @@ final class HomeViewModel: ObservableObject {
             feeds[cat] = updated
         }
     }
+
+    /// 当前板块加载完成后延迟 0.4s 静默预热相邻 1 个未加载
+    /// （或排序已过期）板块，滑过去直接秒出、不看骨架屏。
+    /// 不抢首屏带宽；切号/切排序/快速滑动时旧预热自动失效。
+    func scheduleAdjacentPrefetch(around current: Category,
+                                  visible: [Category]) {
+        prefetchTask?.cancel()
+        guard state(for: current).loadedOnce,
+              let idx = visible.firstIndex(of: current) else { return }
+        let candidates = [idx + 1, idx - 1]
+            .filter { visible.indices.contains($0) }
+            .map { visible[$0] }
+        guard let nextCat = candidates.first(where: { cat in
+            let s = state(for: cat)
+            return (!s.loadedOnce || s.loadedSort != sort)
+                && !s.loading && loadTasks[cat] == nil
+        }) else { return }
+        let expectedGen = generation
+        let expectedSort = sort
+        prefetchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self,
+                  self.generation == expectedGen,
+                  self.sort == expectedSort,
+                  self.category == current else { return }
+            let s = self.state(for: nextCat)
+            guard (!s.loadedOnce || s.loadedSort != self.sort),
+                  !s.loading, self.loadTasks[nextCat] == nil else { return }
+            _ = await self.load(category: nextCat, reset: true, silent: true)
+        }
+    }
 }
 
 struct HomeView: View {
@@ -228,7 +284,7 @@ struct HomeView: View {
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
     @StateObject private var vm = HomeViewModel()
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     @Namespace private var categoryNS
     @State private var showEditor = false
     @State private var target: PostListTarget?
@@ -304,10 +360,16 @@ struct HomeView: View {
             .task {
                 vm.sort = SortMode(rawValue: settings.sortRaw) ?? .newPost
                 await vm.loadIfNeeded(category: vm.category)
+                vm.scheduleAdjacentPrefetch(around: vm.category,
+                                            visible: settings.visibleCategories)
             }
             .onChange(of: vm.category) { _, newCat in
                 chrome.expand()
-                Task { await vm.loadIfNeeded(category: newCat) }
+                Task {
+                    await vm.loadIfNeeded(category: newCat)
+                    vm.scheduleAdjacentPrefetch(around: newCat,
+                                                visible: settings.visibleCategories)
+                }
             }
             // 切号/退出：各板块缓存整表失效并按新账号重拉当前板块。
             .onChange(of: session.currentID) { _, _ in
@@ -380,7 +442,12 @@ struct HomeView: View {
                             }
                             // 当前板块立即按新排序重拉，其余板块滑过去时
                             // 因 loadedSort != sort 自动刷新。
-                            Task { await vm.load(category: vm.category, reset: true) }
+                            Task {
+                                await vm.load(category: vm.category, reset: true)
+                                vm.scheduleAdjacentPrefetch(
+                                    around: vm.category,
+                                    visible: settings.visibleCategories)
+                            }
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 17, weight: .medium))
@@ -401,7 +468,7 @@ struct HomeView: View {
             }
             .foregroundColor(.primary)
             .padding(.trailing, 16)
-            .padding(.bottom, 104 - AppSettings.bottomBarDownShift - 20 * chrome.bottomProgress)
+            .floatingBottomChromePadding(chrome, base: 104 - AppSettings.bottomBarDownShift)
         }
     }
 
@@ -410,7 +477,6 @@ struct HomeView: View {
         // 胶囊圆角 = 高度/2，选中 pill 上下内边距随高度联动。
         let barH = settings.topBarH
         let pillVPad = max(4, min(10, (barH - 28) / 2))
-        let hiddenShift: CGFloat = chrome.topVisibility > 0 ? 0 : 120
         return HStack(spacing: 10) {
             // 外层普通 ZStack 承接液态玻璃，ScrollView 只做胶囊裁切；
             // 玻璃直接挂 UIScrollView 会被其独立图层压平（1.5）
@@ -460,9 +526,9 @@ struct HomeView: View {
             .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
         }
         .padding(.horizontal, 14).padding(.top, 6)
-        // 只靠位移隐藏，绝不套 .opacity（1.5 修复）。
-        .offset(y: -chrome.topOffset - hiddenShift)
-        .allowsHitTesting(chrome.topVisibility > 0)
+        // 只靠位移隐藏，绝不套 .opacity（1.5 修复）；位移由
+        // 局部修饰器监听 chrome，不重绘 HomeView。
+        .topChromeOffset(chrome)
     }
 }
 
@@ -471,39 +537,47 @@ struct HomeView: View {
 private struct CategoryFeedPage: View {
     let category: Category
     @ObservedObject var vm: HomeViewModel
-    @ObservedObject var chrome: ScrollChromeController
+    let chrome: ScrollChromeController
     let scrollTopTick: Int
     let onOpen: (PostSummary) -> Void
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var local: LocalStore
 
     var body: some View {
         let st = vm.state(for: category)
         // 视图层实时过滤：不破坏底层缓存，增删关键词立即生效，
         // 删词后被隐藏帖子无需重新请求即可恢复。
+        let keywords = settings.blockedKeywords
         let visiblePinned = st.pinned.filter {
-            !settings.isPostBlocked($0, isPinned: true)
+            !settings.isPostBlocked($0, isPinned: true, cachedKeywords: keywords)
         }
-        let visiblePosts = st.posts.filter { !settings.isPostBlocked($0) }
+        let visiblePosts = st.posts.filter {
+            !settings.isPostBlocked($0, cachedKeywords: keywords)
+        }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
                     Color.clear.frame(height: settings.topBarH + 16).id("home-top")
-                    if st.refreshing {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在刷新…")
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
+                    // 刷新动画只包裹提示条，不挂整棵 LazyVStack，
+                    // 避免刷新开关触发全列表布局动画插值。
+                    Group {
+                        if st.refreshing {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("正在刷新…")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
+                    .animation(.easeInOut(duration: 0.18), value: st.refreshing)
                     if !visiblePinned.isEmpty {
                         PinnedPostCarousel(
                             posts: visiblePinned,
-                            autoPlayAllowed: vm.category == category
-                                && chrome.topOffset < 20,
+                            isCurrentCategory: vm.category == category,
                             onOpen: onOpen
                         )
                     }
@@ -527,7 +601,9 @@ private struct CategoryFeedPage: View {
                     }
                     ForEach(visiblePosts, id: \.listID) { post in
                         VStack(spacing: 0) {
-                            PostRow(post: post, onOpen: { onOpen(post) })
+                            PostRow(post: post,
+                                    isRead: local.readIDs.contains(post.id),
+                                    onOpen: { onOpen(post) })
                             Divider().padding(.leading, 16)
                         }
                         .task {
@@ -547,12 +623,11 @@ private struct CategoryFeedPage: View {
                                 await vm.loadNextPageIfNeeded(category: category)
                             }
                     }
-                    if st.loading && !st.posts.isEmpty {
+                    if st.loading && !st.refreshing && !st.posts.isEmpty {
                         ProgressView().padding(20)
                     }
                     Color.clear.frame(height: 130 - AppSettings.bottomBarDownShift)
                 }
-                .animation(.easeInOut(duration: 0.2), value: st.refreshing)
                 .scrollChromeTracker(id: "home-\(category.rawValue)")
                 .hideSystemRefreshIndicator()
             }
@@ -617,9 +692,11 @@ private struct CategorySkeletonList: View {
 /// - 约 4 秒自动轮播，手动滑动/拖动圆点/滚离顶部/切后台时自动暂停或重置计时
 private struct PinnedPostCarousel: View {
     let posts: [PostSummary]
-    let autoPlayAllowed: Bool
+    let isCurrentCategory: Bool
     var onOpen: (PostSummary) -> Void
 
+    /// 只监听离散 isAtTop（翻转才发布），不随滚动每像素重绘。
+    @ObservedObject private var topState = ScrollChromeController.shared.topState
     @EnvironmentObject var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
 
@@ -746,7 +823,7 @@ private struct PinnedPostCarousel: View {
     }
 
     private var shouldAutoPlay: Bool {
-        count > 1 && isVisible && autoPlayAllowed
+        count > 1 && isVisible && isCurrentCategory && topState.isAtTop
             && !isScrubbingDots && scenePhase == .active
     }
 

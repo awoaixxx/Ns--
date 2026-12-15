@@ -647,11 +647,17 @@ struct PostRow: View {
     var dense: Bool = false
     /// 是否显示左侧头像与用户名（收藏列表等无作者字段的场景设为 false）。
     var showAuthor: Bool = true
+    /// 已读状态由父列表传入值类型，避免每行订阅 LocalStore
+    /// 被 history/favoriteMeta 等字段变动波及全行重绘；
+    /// 未传入时读 LocalStore.shared（父视图重绘时刷新）。
+    var isRead: Bool? = nil
     /// 点行进详情，头像/用户名区域也一样只进帖子（sry 2026-12-12
     /// 更正：不要从帖子外面进入个人主页，主页入口只在帖子内部）。
     var onOpen: (() -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
-    @EnvironmentObject var local: LocalStore
+    private var readFlag: Bool {
+        isRead ?? LocalStore.shared.readIDs.contains(post.id)
+    }
     private var hasMetaRow: Bool {
         (showAuthor && !post.author.isEmpty)
             || !metaRest.isEmpty
@@ -674,7 +680,7 @@ struct PostRow: View {
                     Text(post.title)
                         .font(settings.font(16 * settings.layoutFontScale, weight: .regular))
                         .lineSpacing(2.5)
-                        .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
+                        .foregroundColor(readFlag ? .secondary : .primary)
                         .lineLimit(titleLines)
                     if post.pinned {
                         Image(systemName: "bookmark.fill")
@@ -730,10 +736,6 @@ struct PostRow: View {
         .padding(.vertical, (dense ? 9 : 12) * settings.layout)
         .contentShape(Rectangle())
         .onTapGesture { onOpen?() }
-        .onAppear {
-            guard showAuthor else { return }
-            Task { await ImageLoader.shared.prefetchAvatars([(uid: post.authorUID, pageURL: post.avatarURL)]) }
-        }
         // 长按 Peek & Pop：浮出主楼正文预览卡片 + 快捷操作；
         // 普通点按仍直接进帖子，不与列表点击/左滑返回冲突。
         .contextMenu {
@@ -755,7 +757,7 @@ struct PostRow: View {
         } preview: {
             PostLongPressPreviewView(summary: post)
                 .environmentObject(settings)
-                .environmentObject(local)
+                .environmentObject(LocalStore.shared)
         }
     }
     private var metaRest: String {
@@ -1915,6 +1917,31 @@ enum RichLink {
 enum RichTextStyle {
     private enum InlineTagStyle { case underline, mark }
 
+    // 正则只编译一次（原每次 attributed 调用在主线程重编译）。
+    private static let underlineTagRegex = try? NSRegularExpression(
+        pattern: #"<u>([^<\n]+?)</u>"#, options: [.caseInsensitive])
+    private static let markTagRegex = try? NSRegularExpression(
+        pattern: #"<mark>([^<\n]+?)</mark>"#, options: [.caseInsensitive])
+    private static let inlineCodeRegex = try? NSRegularExpression(
+        pattern: #"``[^`]*``|`[^`\n]*`"#)
+    private static let bareURLRegex = try? NSRegularExpression(
+        pattern: #"https?://[^\s<>\]\)"']+"#)
+    private static let mentionRegex = try? NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9._%+\-/@])@([A-Za-z0-9_\-\u4e00-\u9fff]{1,30})"#)
+
+    private final class AttributedBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    /// 富文本解析缓存（上限 300 条）：详情滑动/楼层资料回填时
+    /// 可见段落不再反复跑 Markdown 解析与正则。
+    private static let attributedCache: NSCache<NSString, AttributedBox> = {
+        let c = NSCache<NSString, AttributedBox>()
+        c.countLimit = 300
+        return c
+    }()
+
     /// 提取 <u>...</u> 与 <mark>...</mark> 纯文本并剥离标签，
     /// 记录片段在清洗后文本中的出现序号供回填定位同名片段；
     /// 反引号行内代码内的同名标签跳过不剥（代码示例不误解析）。
@@ -1923,21 +1950,19 @@ enum RichTextStyle {
     ) -> (String, [(InlineTagStyle, String, Int)]) {
         var cleaned = raw
         var spans: [(InlineTagStyle, String, Int)] = []
-        let specs: [(InlineTagStyle, String)] = [
-            (.underline, #"<u>([^<\n]+?)</u>"#),
-            (.mark, #"<mark>([^<\n]+?)</mark>"#)
+        let specs: [(InlineTagStyle, NSRegularExpression?)] = [
+            (.underline, underlineTagRegex),
+            (.mark, markTagRegex)
         ]
-        for (style, pattern) in specs {
-            guard let re = try? NSRegularExpression(
-                pattern: pattern, options: [.caseInsensitive]) else { continue }
+        for (style, regex) in specs {
+            guard let re = regex else { continue }
             var loop = 0
             while loop < 50 {
                 loop += 1
                 let ns = cleaned as NSString
                 // 行内代码区间（单/双反引号），其中标签不提取
                 var codeRanges: [NSRange] = []
-                if let codeRe = try? NSRegularExpression(
-                    pattern: #"``[^`]*``|`[^`\n]*`"#) {
+                if let codeRe = inlineCodeRegex {
                     codeRanges = codeRe.matches(
                         in: cleaned,
                         range: NSRange(location: 0, length: ns.length)
@@ -1983,6 +2008,24 @@ enum RichTextStyle {
     /// Markdown 渲染 + @标橙挂主页链接 + 已有站内链接改写为 seekly://
     /// + 裸 URL 自动成链。邮箱/行内代码/外链里的 @ 不误伤。
     static func attributed(_ text: String, mentions: [Mention] = []) -> AttributedString {
+        let cacheKey: NSString
+        if mentions.isEmpty {
+            cacheKey = text as NSString
+        } else {
+            let mKey = mentions.map { "\($0.name):\($0.uid ?? 0)" }
+                .joined(separator: ",")
+            cacheKey = "\(text)\u{0}\(mKey)" as NSString
+        }
+        if let hit = attributedCache.object(forKey: cacheKey) {
+            return hit.value
+        }
+        let result = attributedUncached(text, mentions: mentions)
+        attributedCache.setObject(AttributedBox(result), forKey: cacheKey)
+        return result
+    }
+
+    private static func attributedUncached(_ text: String,
+                                           mentions: [Mention]) -> AttributedString {
         let (normalizedText, htmlTagSpans) = extractInlineHTMLTags(text)
         let opts = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
@@ -2065,8 +2108,7 @@ enum RichTextStyle {
                 ..< attr.index(attr.startIndex, offsetByCharacters: hi)
         }
         // 2) 裸 URL 自动成链（签名里常见纯文本链接）
-        if let re = try? NSRegularExpression(
-            pattern: #"https?://[^\s<>\]\)"']+"#) {
+        if let re = bareURLRegex {
             let ns = plain as NSString
             for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
                 var s = ns.substring(with: m.range)
@@ -2108,8 +2150,7 @@ enum RichTextStyle {
         guard plain.contains("@") else { return attr }
         let byName = Dictionary(mentions.map { ($0.name.lowercased(), $0.uid) },
                                 uniquingKeysWith: { a, _ in a })
-        let pattern = #"(?<![A-Za-z0-9._%+\-/@])@([A-Za-z0-9_\-\u4e00-\u9fff]{1,30})"#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return attr }
+        guard let re = mentionRegex else { return attr }
         let ns = plain as NSString
         for m in re.matches(in: plain, range: NSRange(location: 0, length: ns.length)) {
             var name = ns.substring(with: m.range(at: 1))
