@@ -663,7 +663,7 @@ actor ImageLoader {
 
     /// 同步读取内存缓存（key 与 image(url:maxPixel:) 一致）。
     nonisolated func cachedSync(url: String, maxPixel: CGFloat) -> UIImage? {
-        memory.object(forKey: "\(url)|\(Int(maxPixel))" as NSString)
+        memory.object(forKey: "v2|\(url)|\(Int(maxPixel))" as NSString)
     }
 
     /// 统一生成头像缓存 key（同步读与异步加载共用）。
@@ -946,6 +946,10 @@ actor ImageLoader {
             req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
             req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+            let isNSAvatar = u.host.map { NSConfig.isNodeSeekDomain($0) } ?? false
+            req.setValue("image", forHTTPHeaderField: "Sec-Fetch-Dest")
+            req.setValue("no-cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+            req.setValue(isNSAvatar ? "same-origin" : "cross-site", forHTTPHeaderField: "Sec-Fetch-Site")
             req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
             // 登录 Cookie 只发给 nodeseek 域，绝不带到第三方图床/Gravatar。
             if let host = u.host, NSConfig.isNodeSeekDomain(host) {
@@ -997,7 +1001,8 @@ actor ImageLoader {
     }
 
     func image(url: String, maxPixel: CGFloat = 160) async -> UIImage? {
-        let key = "\(url)|\(Int(maxPixel))"
+        // v2：绕过旧版已落盘的防直链「403 提示图」污染缓存（1.5）。
+        let key = "v2|\(url)|\(Int(maxPixel))"
         scheduleDiskCleanupIfNeeded()
         if let m = cached(key) { return m }
         if let t = inflight[key] { return await t.value }
@@ -1017,6 +1022,16 @@ actor ImageLoader {
             return u
         }
         return nil
+    }
+
+    /// 已知拒绝跨站 Referer 的图床域名：默认不带 Referer，避免首请求吃 403。
+    private static func prefersNoReferer(host: String?) -> Bool {
+        guard let h = host?.lowercased() else { return false }
+        let suffixes = [
+            "sinaimg.cn", "hdslb.com", "mmbiz.qpic.cn", "qpic.cn",
+            "zhimg.com", "baidu.com", "bdstatic.com", "pximg.net"
+        ]
+        return suffixes.contains { h == $0 || h.hasSuffix("." + $0) }
     }
 
     private func load(key: String, url: String, maxPixel: CGFloat) async -> UIImage? {
@@ -1043,16 +1058,19 @@ actor ImageLoader {
         await acquire()
         defer { release() }
         let isNS = u.host.map { NSConfig.isNodeSeekDomain($0) } ?? false
-        // 站内/NodeImage 带 Referer；第三方图床默认不带，
-        // 403/401 时切换 Referer 有无重试（防盗链，1.5）。
-        var sendReferer = isNS
-            || (u.host?.lowercased().contains("nodeimage") == true)
+        // 对齐 Safari 网页嵌入 <img> 行为：默认带 Referer（兼容 16 图床等
+        // 防直链图床，避免其返回 HTTP 200 的「403 提示图」并污染缓存）；
+        // 仅对已知拒跨站 Referer 的域名默认不带；403/401 时仍自动切换重试。
+        var sendReferer = isNS || !Self.prefersNoReferer(host: u.host)
         for attempt in 0..<3 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 400_000_000) }
             var req = URLRequest(url: u, timeoutInterval: 15)
             req.setValue(NSConfig.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue(NSConfig.imageAccept, forHTTPHeaderField: "Accept")
             req.setValue(NSConfig.acceptLanguage, forHTTPHeaderField: "Accept-Language")
+            req.setValue("image", forHTTPHeaderField: "Sec-Fetch-Dest")
+            req.setValue("no-cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+            req.setValue(isNS ? "same-origin" : "cross-site", forHTTPHeaderField: "Sec-Fetch-Site")
             if sendReferer {
                 req.setValue(NSConfig.base + "/", forHTTPHeaderField: "Referer")
             }

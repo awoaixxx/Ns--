@@ -1908,6 +1908,21 @@ SOFTWARE.
   外部 URL scheme 注册与跳转路由整段删除，
   版本仍 1.5 build 6；同版板块刷新/全局
   卡顿修复与搜索提速/空结果修复完整保留。
+- 图床防直链 403 图片不显示修复（sry 文档，
+  同版叠加）：第三方图床默认带
+  Referer: https://www.nodeseek.com/ 对齐
+  Safari 网页嵌入 <img>（兼容 16 图床等防
+  直链图床，避免其返回 HTTP 200「403 提示
+  图」污染缓存），仅已知拒跨站 Referer
+  域名（微博 sinaimg.cn、B 站 hdslb.com、
+  微信 qpic.cn、知乎 zhimg.com、百度
+  baidu.com/bdstatic.com、pximg.net）默认
+  不带，403/401 仍自动切换重试；正文图与
+  头像请求补 Sec-Fetch-Dest/Mode/Site 头。
+  正文图缓存键升级 v2|（image 与 cachedSync
+  同步）绕过已落盘的 403 提示图污染缓存，
+  无需手动清缓存；头像缓存键不变。Cookie
+  只发站内不变。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
