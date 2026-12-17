@@ -272,6 +272,11 @@ struct RemoteImageView: View {
     /// 长图方形折叠只用于帖子正文/评论；私聊气泡等窄容器关掉，
     /// 保持原 maxHeight 封顶显示。
     var allowLongImageFold: Bool = true
+    /// 图片外层 <a> 链接（如 [![alt](img)](url)）：单击优先
+    /// 跳转链接，长按菜单仍可「查看大图」/「复制链接」。
+    /// 无链接图片交互与此前完全一致（1.5）。
+    var linkURL: String? = nil
+    var onOpenLink: ((URL) -> Void)? = nil
     /// 全局图片尺寸缓存：图片被内存压力回收后占位高度仍保持
     /// 原尺寸，不塌陷成 120pt 引发滚动跳动（1.1.37）。
     @MainActor private static var sizeCache: [String: CGSize] = [:]
@@ -317,13 +322,17 @@ struct RemoteImageView: View {
 
     init(url: String, maxHeight: CGFloat = 420, sticker: Bool = false,
          declaredWidth: Double? = nil, declaredHeight: Double? = nil,
-         allowLongImageFold: Bool = true) {
+         allowLongImageFold: Bool = true,
+         linkURL: String? = nil,
+         onOpenLink: ((URL) -> Void)? = nil) {
         self.url = url
         self.maxHeight = maxHeight
         self.sticker = sticker
         self.declaredWidth = declaredWidth
         self.declaredHeight = declaredHeight
         self.allowLongImageFold = allowLongImageFold
+        self.linkURL = linkURL
+        self.onOpenLink = onOpenLink
         // 首帧同步命中内存缓存：滚动复现时直接出图，不闪转圈、
         // 不塌陷高度（1.1.37 滑到底跳回一楼修复）。
         let abs = url.hasPrefix("http") ? url
@@ -416,7 +425,13 @@ struct RemoteImageView: View {
                             }
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { showPreview = true }
+                        .onTapGesture {
+                            if let target = resolvedLinkURL {
+                                openLinkedTarget(target)
+                            } else {
+                                showPreview = true
+                            }
+                        }
                         // 右上角原地「展开 / 收起」：仅方形遮罩模式，
                         // 独立 Button，点击不触发全屏预览。
                         if longImage && mode == .square {
@@ -449,6 +464,11 @@ struct RemoteImageView: View {
                     .frame(width: size.width, height: size.height)
                     .clipShape(RoundedRectangle(cornerRadius: corner,
                                                 style: .continuous))
+                    .modifier(LinkedImageContextMenu(
+                        targetURL: resolvedLinkURL,
+                        onOpenLink: { openLinkedTarget($0) },
+                        onPreview: { showPreview = true }
+                    ))
                     .frame(maxWidth: .infinity,
                            alignment: sticker || isThumbMode || size.width < maxW
                                ? .leading : .center)
@@ -504,6 +524,18 @@ struct RemoteImageView: View {
             .padding(.bottom, 7)
         }
         .allowsHitTesting(false)
+    }
+    private var resolvedLinkURL: URL? {
+        guard let raw = linkURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return RichLink.resolved(raw)
+    }
+    private func openLinkedTarget(_ target: URL) {
+        if let onOpenLink {
+            onOpenLink(target)
+        } else {
+            ExternalLinkOpener.open(target)
+        }
     }
     private var absoluteURL: String {
         if url.hasPrefix("http") || url.lowercased().hasPrefix("data:") { return url }
@@ -636,6 +668,39 @@ struct RemoteImageView: View {
         image = result
         loadedURL = requested
         failed = result == nil
+    }
+}
+
+/// 带链接图片长按菜单：单击已跳转链接，长按保留打开链接 /
+/// 查看大图 / 复制链接；无链接图片不挂菜单（1.5）。
+private struct LinkedImageContextMenu: ViewModifier {
+    let targetURL: URL?
+    let onOpenLink: (URL) -> Void
+    let onPreview: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let target = targetURL {
+            content.contextMenu {
+                Button {
+                    onOpenLink(target)
+                } label: {
+                    Label("打开链接", systemImage: "safari")
+                }
+                Button {
+                    onPreview()
+                } label: {
+                    Label("查看大图", systemImage: "photo")
+                }
+                Button {
+                    UIPasteboard.general.string = target.absoluteString
+                } label: {
+                    Label("复制链接", systemImage: "doc.on.doc")
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -965,7 +1030,9 @@ struct BlocksView: View {
                     if let u = b.imageURL {
                         RemoteImageView(url: u, sticker: b.sticker,
                                         declaredWidth: b.imageWidth,
-                                        declaredHeight: b.imageHeight)
+                                        declaredHeight: b.imageHeight,
+                                        linkURL: b.linkURL,
+                                        onOpenLink: { handleLink($0) })
                     }
                 case .video:
                     if let u = b.imageURL {
@@ -978,7 +1045,8 @@ struct BlocksView: View {
                         )
                     }
                 case .table:
-                    MarkdownTableBlockView(raw: b.text)
+                    MarkdownTableBlockView(raw: b.text,
+                                           onOpenLink: { handleLink($0) })
                 case .listItem:
                     richView(richText(b), size: 16).padding(.leading, 6)
                 case .divider:
@@ -1054,18 +1122,20 @@ struct BlocksView: View {
                 case .text(let t):
                     richView(RichTextStyle.attributed(t, mentions: b.mentions),
                              size: size, color: color)
-                case .image(let u):
+                case .image(let u, let link):
                     let low = u.lowercased()
                     RemoteImageView(url: u,
                                     sticker: low.contains("/sticker/")
-                                        || low.contains("/emoji/"))
+                                        || low.contains("/emoji/"),
+                                    linkURL: link,
+                                    onOpenLink: { handleLink($0) })
                 }
             }
         }
     }
     private enum BodySegment {
         case text(String)
-        case image(String)
+        case image(String, linkURL: String?)
     }
     private static func bodySegments(_ text: String) -> [BodySegment] {
         var out: [BodySegment] = []
@@ -1076,14 +1146,31 @@ struct BlocksView: View {
             if !t.isEmpty { out.append(.text(t)) }
             buf = []
         }
+        let linkedImgRe = try? NSRegularExpression(
+            pattern: #"^\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)$"#
+        )
         for line in text.components(separatedBy: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
+            let ns = t as NSString
+            if let m = linkedImgRe?.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
+               m.range(at: 1).location != NSNotFound,
+               m.range(at: 2).location != NSNotFound {
+                let imgU = ns.substring(with: m.range(at: 1))
+                    .trimmingCharacters(in: .whitespaces)
+                let linkU = ns.substring(with: m.range(at: 2))
+                    .trimmingCharacters(in: .whitespaces)
+                if !imgU.isEmpty {
+                    flush()
+                    out.append(.image(imgU, linkURL: linkU.isEmpty ? nil : linkU))
+                    continue
+                }
+            }
             if t.hasPrefix("!["), let mid = t.range(of: "]("), t.hasSuffix(")") {
                 let u = String(t[mid.upperBound..<t.index(before: t.endIndex)])
                     .trimmingCharacters(in: .whitespaces)
                 if !u.isEmpty {
                     flush()
-                    out.append(.image(u))
+                    out.append(.image(u, linkURL: nil))
                     continue
                 }
             }
@@ -2567,27 +2654,46 @@ enum MarkdownRender {
                 }
                 out.append(ContentBlock(kind: .table, text: tableLines.joined(separator: "\n")))
             }
-            else if let img = imageURL(in: t) {
-                let textOnly = t.replacingOccurrences(of: "!\\[[^\\]]*\\]\\([^)]*\\)",
-                                                      with: "", options: .regularExpression)
+            else if let parsedImg = linkedOrPlainImage(in: t) {
+                let textOnly = t
+                    .replacingOccurrences(of: #"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)"#,
+                                          with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
+                                          with: "", options: .regularExpression)
                     .trimmingCharacters(in: .whitespaces)
                 if !textOnly.isEmpty { out.append(ContentBlock(kind: .paragraph, text: textOnly)) }
-                let low = img.lowercased()
-                out.append(ContentBlock(kind: .image, text: "", imageURL: img,
+                let low = parsedImg.imageURL.lowercased()
+                out.append(ContentBlock(kind: .image, text: "",
+                                        imageURL: parsedImg.imageURL,
                                         sticker: low.contains("/sticker/")
-                                            || low.contains("/emoji/")))
+                                            || low.contains("/emoji/"),
+                                        linkURL: parsedImg.linkURL))
             }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }
         }
         return out
     }
-    private static func imageURL(in t: String) -> String? {
+    /// 本地 Markdown 预览图片：优先 [![alt](img)](link) 带
+    /// 链接形态，其次普通 ![alt](img)（1.5）。
+    private static func linkedOrPlainImage(in t: String) -> (imageURL: String, linkURL: String?)? {
+        let ns = t as NSString
+        if let re = try? NSRegularExpression(
+            pattern: #"\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)"#),
+           let m = re.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
+           m.range(at: 1).location != NSNotFound,
+           m.range(at: 2).location != NSNotFound {
+            let img = ns.substring(with: m.range(at: 1))
+                .trimmingCharacters(in: .whitespaces)
+            let link = ns.substring(with: m.range(at: 2))
+                .trimmingCharacters(in: .whitespaces)
+            if !img.isEmpty { return (img, link.isEmpty ? nil : link) }
+        }
         guard let open = t.range(of: "!["),
               let mid = t.range(of: "](", range: open.upperBound..<t.endIndex),
               let close = t.range(of: ")", range: mid.upperBound..<t.endIndex) else { return nil }
         let url = String(t[mid.upperBound..<close.lowerBound])
             .trimmingCharacters(in: .whitespaces)
-        return url.isEmpty ? nil : url
+        return url.isEmpty ? nil : (url, nil)
     }
     private static func isTabsStart(_ t: String) -> Bool {
         guard t.hasPrefix("::::") else { return false }
@@ -2616,6 +2722,7 @@ enum MarkdownRender {
 /// - 5 列及以上（或 4 列及以上含图）：横向滚动（显示滚动指示条）+ 按列内容算宽 + 多行完整显示。
 private struct MarkdownTableBlockView: View {
     let raw: String
+    var onOpenLink: ((URL) -> Void)? = nil
     @EnvironmentObject var settings: AppSettings
 
     private struct TableData {
@@ -2761,7 +2868,7 @@ private struct MarkdownTableBlockView: View {
     @ViewBuilder
     private func cellView(_ cell: String, isHeader: Bool, hasImages: Bool,
                           compact: Bool) -> some View {
-        let imgURLs = Self.extractImageURLs(from: cell)
+        let imgItems = Self.extractImageItems(from: cell)
         let plainText = Self.stripImageMarkdown(from: cell)
         VStack(alignment: isHeader ? .center : .leading, spacing: 6) {
             if !plainText.isEmpty {
@@ -2776,8 +2883,11 @@ private struct MarkdownTableBlockView: View {
                     .frame(maxWidth: .infinity,
                            alignment: isHeader ? .center : .leading)
             }
-            ForEach(Array(imgURLs.enumerated()), id: \.offset) { _, url in
-                RemoteImageView(url: url, maxHeight: 220, allowLongImageFold: true)
+            ForEach(Array(imgItems.enumerated()), id: \.offset) { _, item in
+                RemoteImageView(url: item.imageURL, maxHeight: 220,
+                                allowLongImageFold: true,
+                                linkURL: item.linkURL,
+                                onOpenLink: onOpenLink)
             }
         }
         .padding(.horizontal, hasImages ? 6 : (compact ? 7 : 10))
@@ -2801,21 +2911,50 @@ private struct MarkdownTableBlockView: View {
         return stripped.isEmpty && line.contains("-")
     }
 
-    private static func extractImageURLs(from text: String) -> [String] {
-        guard let re = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)\s]+)\)"#) else {
+    private struct CellImageItem {
+        let imageURL: String
+        let linkURL: String?
+    }
+
+    /// 单元格图片提取：[![alt](img)](link) 带链接形态优先，
+    /// 普通 ![alt](img) 兜底（1.5）。
+    private static func extractImageItems(from text: String) -> [CellImageItem] {
+        guard let re = try? NSRegularExpression(
+            pattern: #"\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)|!\[[^\]]*\]\(([^)\s]+)\)"#
+        ) else {
             return []
         }
         let ns = text as NSString
         return re.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { m in
-            guard m.range(at: 1).location != NSNotFound else { return nil }
-            let u = ns.substring(with: m.range(at: 1))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return u.isEmpty ? nil : u
+            if m.range(at: 1).location != NSNotFound {
+                let img = ns.substring(with: m.range(at: 1))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let link = m.range(at: 2).location != NSNotFound
+                    ? ns.substring(with: m.range(at: 2))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+                return img.isEmpty ? nil
+                    : CellImageItem(imageURL: img,
+                                    linkURL: link.isEmpty ? nil : link)
+            }
+            if m.range(at: 3).location != NSNotFound {
+                let img = ns.substring(with: m.range(at: 3))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return img.isEmpty ? nil
+                    : CellImageItem(imageURL: img, linkURL: nil)
+            }
+            return nil
         }
     }
 
+    private static func extractImageURLs(from text: String) -> [String] {
+        extractImageItems(from: text).map(\.imageURL)
+    }
+
     private static func stripImageMarkdown(from text: String) -> String {
-        text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
+        text.replacingOccurrences(of: #"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)"#,
+                                  with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
                                   with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

@@ -539,13 +539,57 @@ enum HTMLParse {
             out.append(ContentBlock(kind: kind, text: text, imageURL: imageURL,
                                     linkURL: linkURL, mentions: ms))
         }
+        func normalizedComparableURL(_ raw: String) -> String {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.hasPrefix("//") { return "https:" + t }
+            if t.hasPrefix("/") { return NSConfig.base + t }
+            return t
+        }
+        /// 向上查找包裹图片/picture 的 <a> 链接；过滤空值、#、
+        /// javascript: 以及指向图片自身 URL 的自链（自链仍走
+        /// 原生灯箱预览），真正的跳转图片才带 linkURL（1.5）。
+        func enclosingLinkHref(for node: Element, imageSrc: String) -> String? {
+            var cur = node.parent()
+            while let parent = cur {
+                if parent.tagName().lowercased() == "a" {
+                    let href = ((try? parent.attr("href")) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !href.isEmpty,
+                          href != "#",
+                          !href.lowercased().hasPrefix("javascript:") else {
+                        return nil
+                    }
+                    if normalizedComparableURL(href) == normalizedComparableURL(imageSrc) {
+                        return nil
+                    }
+                    return href
+                }
+                if parent === el { break }
+                cur = parent.parent()
+            }
+            return nil
+        }
+        /// 折叠/Callout/表格内图片编码：带链接时写成
+        /// [![图片](src)](href)，渲染层再拆出链接跳转。
+        func encodeImageMarkdown(src: String, link: String?) -> String {
+            let safeSrc = src.replacingOccurrences(of: " ", with: "%20")
+                .replacingOccurrences(of: ")", with: "%29")
+            if let link, !link.isEmpty {
+                let safeLink = link.replacingOccurrences(of: " ", with: "%20")
+                    .replacingOccurrences(of: ")", with: "%29")
+                return "[![图片](\(safeSrc))](\(safeLink))"
+            }
+            return "![图片](\(safeSrc))"
+        }
         func addImage(_ img: Element) {
             guard let src = imgSrc(img), !isSiteAvatarURL(src) else { return }
+            let link = enclosingLinkHref(for: img, imageSrc: src)
             out.append(ContentBlock(
                 kind: .image, text: "", imageURL: src,
                 sticker: isSticker(img, src: src),
                 imageWidth: Double((try? img.attr("width")) ?? ""),
-                imageHeight: Double((try? img.attr("height")) ?? "")))
+                imageHeight: Double((try? img.attr("height")) ?? ""),
+                linkURL: link))
         }
         /// video 媒体地址：src/data-src 优先，其次 <source> 子元素。
         func videoMediaURL(_ vid: Element) -> String {
@@ -614,7 +658,8 @@ enum HTMLParse {
                 if let source = sel(pic, "source").first,
                    let src = imgSrc(source), !isSiteAvatarURL(src) {
                     out.append(ContentBlock(kind: .image, text: "",
-                                            imageURL: src, sticker: false))
+                                            imageURL: src, sticker: false,
+                                            linkURL: enclosingLinkHref(for: pic, imageSrc: src)))
                 }
             }
             for vid in sel(child, "video") { addVideo(vid) }
@@ -641,7 +686,8 @@ enum HTMLParse {
             func imageLines(in e: Element) -> [String] {
                 var lines = sel(e, "img").compactMap { img -> String? in
                     guard let s = imgSrc(img), !isSiteAvatarURL(s) else { return nil }
-                    return "![图片](\(s))"
+                    return encodeImageMarkdown(
+                        src: s, link: enclosingLinkHref(for: img, imageSrc: s))
                 }
                 // 折叠/Callout 内 video 不能丢也不能漏到折叠外：
                 // 有封面编码封面图，无封面编码可点击链接（1.5）。
@@ -668,7 +714,8 @@ enum HTMLParse {
                         || c.contains("markdown-alert-title") { continue }
                     if tag == "img" {
                         if let s = imgSrc(kid), !isSiteAvatarURL(s) {
-                            out.append("![图片](\(s))")
+                            out.append(encodeImageMarkdown(
+                                src: s, link: enclosingLinkHref(for: kid, imageSrc: s)))
                         }
                         continue
                     }
@@ -807,7 +854,8 @@ enum HTMLParse {
                     } else if let source = sel(child, "source").first,
                               let src = imgSrc(source), !isSiteAvatarURL(src) {
                         out.append(ContentBlock(kind: .image, text: "",
-                                                imageURL: src, sticker: false))
+                                                imageURL: src, sticker: false,
+                                                linkURL: enclosingLinkHref(for: child, imageSrc: src)))
                     }
                 case "video":
                     addVideo(child)
@@ -839,14 +887,17 @@ enum HTMLParse {
                     // 转全角防破坏分列（1.1 补齐）。
                     let rows: [String] = sel(child, "tr").map { tr in
                         let cells: [String] = tr.children().map { cell in
-                            let imgs = sel(cell, "img").compactMap { imgSrc($0) }
-                                .filter { !isSiteAvatarURL($0) }
+                            let imgMDs = sel(cell, "img").compactMap { img -> String? in
+                                guard let s = imgSrc(img), !isSiteAvatarURL(s) else { return nil }
+                                return encodeImageMarkdown(
+                                    src: s, link: enclosingLinkHref(for: img, imageSrc: s))
+                            }
                             let plain = inlineText(cell)
                                 .replacingOccurrences(of: "|", with: "｜")
                                 .replacingOccurrences(of: "\n", with: " ")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                            if imgs.isEmpty { return plain }
-                            let imgMD = imgs.map { "![图片](\($0))" }.joined(separator: " ")
+                            if imgMDs.isEmpty { return plain }
+                            let imgMD = imgMDs.joined(separator: " ")
                             return plain.isEmpty ? imgMD : "\(plain) \(imgMD)"
                         }
                         return "| " + cells.joined(separator: " | ") + " |"
@@ -927,7 +978,8 @@ enum HTMLParse {
                let src = imgSrc(source), !existing.contains(src),
                !isSiteAvatarURL(src) {
                 out.append(ContentBlock(kind: .image, text: "",
-                                        imageURL: src, sticker: false))
+                                        imageURL: src, sticker: false,
+                                        linkURL: enclosingLinkHref(for: pic, imageSrc: src)))
             }
         }
         if out.isEmpty {
