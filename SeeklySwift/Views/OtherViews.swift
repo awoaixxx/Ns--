@@ -58,8 +58,15 @@ struct SearchView: View {
     /// 已搜索态与未搜索（历史+热榜）彻底拆开：空结果不再被热榜顶走。
     @State private var hasSearched = false
     @State private var lastSearchedKeyword = ""
+    /// 搜索范围与板块筛选（1.5）：帖子/用户双胶囊，
+    /// 帖子模式横向板块胶囊（与首页可见板块顺序一致）。
+    @State private var scope: SearchScope = .posts
+    @State private var selectedCategory: Category = .all
+    @State private var userResults: [UserSearchItem] = []
     /// 60 秒内存短期缓存：重复搜/点历史词秒出，下拉刷新 force 跳过。
+    /// 帖子 key = 词|板块，用户 key = 词，各自独立互不串扰。
     @State private var searchCache: [String: (time: Date, posts: [PostSummary])] = [:]
+    @State private var userSearchCache: [String: (time: Date, users: [UserSearchItem])] = [:]
     @FocusState private var focused: Bool
 
     private var currentHot: [PostSummary] { hotCache[hotPeriod] ?? [] }
@@ -84,29 +91,14 @@ struct SearchView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    // 1. 搜索框
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-                        TextField("搜索帖子", text: $keyword)
-                            .focused($focused).submitLabel(.search)
-                            .onSubmit { triggerSearch(keyword) }
-                            .onChange(of: keyword) { _, newVal in
-                                if newVal.trimmingCharacters(
-                                    in: .whitespacesAndNewlines).isEmpty
-                                    && hasSearched {
-                                    resetSearchToHome()
-                                }
-                            }
-                        if !keyword.isEmpty {
-                            Button {
-                                resetSearchToHome()
-                            } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
-                            }
-                        }
+                    // 1. 搜索框 + 右侧主题色「搜索」按钮
+                    searchBarRow
+                    // 2. 「帖子 / 用户」双胶囊切换
+                    scopeCapsules
+                    // 3. 板块筛选胶囊（仅帖子模式）
+                    if scope == .posts {
+                        categoryCapsules
                     }
-                    .padding(12).background(Color.secondary.opacity(0.1)).cornerRadius(14)
-                    .padding(16)
 
                     // 2. 搜索历史（排在热榜上方）
                     if !hasSearched && !local.searchKeywords.isEmpty {
@@ -219,6 +211,8 @@ struct SearchView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 24)
                             .padding(.vertical, 48)
+                        } else if scope == .users {
+                            userResultsContent
                         } else if results.isEmpty {
                             VStack(spacing: 12) {
                                 Image(systemName: "magnifyingglass")
@@ -232,6 +226,15 @@ struct SearchView: View {
                                     .font(.footnote)
                                     .foregroundColor(.secondary)
                                     .multilineTextAlignment(.center)
+                                if selectedCategory != .all {
+                                    Button("在全部板块中搜索") {
+                                        selectedCategory = .all
+                                        triggerSearch(lastSearchedKeyword)
+                                    }
+                                    .font(.footnote)
+                                    .buttonStyle(.bordered)
+                                    .padding(.top, 4)
+                                }
                                 Button("清空并返回热榜") { resetSearchToHome() }
                                     .font(.footnote)
                                     .buttonStyle(.bordered)
@@ -282,6 +285,160 @@ struct SearchView: View {
         }
     }
 
+    // MARK: 搜索页顶部组件（拆小视图防 body 类型推断超时）
+
+    private var searchBarRow: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(.secondary)
+                TextField(scope == .posts ? "搜索帖子" : "搜索用户",
+                          text: $keyword)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .onSubmit { triggerSearch(keyword) }
+                    .onChange(of: keyword) { _, newVal in
+                        if newVal.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty
+                            && hasSearched {
+                            resetSearchToHome()
+                        }
+                    }
+                if !keyword.isEmpty {
+                    Button {
+                        resetSearchToHome()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color.secondary.opacity(0.1))
+            .cornerRadius(18)
+
+            Button("搜索") {
+                triggerSearch(keyword)
+            }
+            .font(settings.font(15, weight: .semibold))
+            .foregroundColor(
+                keyword.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty
+                    ? Color.secondary : settings.accent
+            )
+            .disabled(keyword.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+    }
+
+    private var scopeCapsules: some View {
+        HStack(spacing: 8) {
+            ForEach(SearchScope.allCases) { item in
+                let active = (scope == item)
+                Button {
+                    guard scope != item else { return }
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        scope = item
+                    }
+                    let q = (hasSearched ? lastSearchedKeyword : keyword)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if hasSearched && !q.isEmpty {
+                        triggerSearch(q)
+                    }
+                } label: {
+                    Text(item.rawValue)
+                        .font(settings.font(
+                            14, weight: active ? .semibold : .regular))
+                        .foregroundColor(active ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule().fill(active
+                                ? Color.secondary.opacity(0.15)
+                                : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, scope == .posts ? 10 : 6)
+    }
+
+    private var categoryCapsules: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(settings.visibleCategories) { cat in
+                    let active = (selectedCategory == cat)
+                    Button {
+                        guard selectedCategory != cat else { return }
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedCategory = cat
+                        }
+                        if hasSearched && !lastSearchedKeyword.isEmpty {
+                            triggerSearch(lastSearchedKeyword)
+                        }
+                    } label: {
+                        Text(cat.rawValue)
+                            .font(settings.font(
+                                14, weight: active ? .semibold : .regular))
+                            .foregroundColor(active ? Color.white : Color.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                Capsule().fill(active
+                                    ? settings.accent
+                                    : Color.secondary.opacity(0.12))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var userResultsContent: some View {
+        if userResults.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "person.slash")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundColor(Color.secondary.opacity(0.7))
+                Text("未找到与「\(lastSearchedKeyword)」相关的用户")
+                    .font(settings.font(15, weight: .medium))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                Text("请检查用户名拼写，或尝试输入更完整的用户名")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Button("清空并返回热榜") { resetSearchToHome() }
+                    .font(.footnote)
+                    .buttonStyle(.bordered)
+                    .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 52)
+        } else {
+            ForEach(userResults) { user in
+                VStack(spacing: 0) {
+                    UserSearchRow(user: user) {
+                        target = .user(uid: user.uid, name: user.name)
+                    }
+                    Divider().padding(.leading, 68)
+                }
+            }
+        }
+    }
+
     private func loadHot(period: HotPeriod, force: Bool) async {
         if !force, let cached = hotCache[period], !cached.isEmpty {
             hotLoading = false
@@ -302,6 +459,7 @@ struct SearchView: View {
         lastSearchedKeyword = ""
         hasSearched = false
         results = []
+        userResults = []
         error = nil
         loading = false
     }
@@ -323,35 +481,120 @@ struct SearchView: View {
                                force: Bool = false) async {
         let t = k.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        let activeScope = scope
+        let activeCategory = selectedCategory
         local.addKeyword(t)
         lastSearchedKeyword = t
         hasSearched = true
         error = nil
-        let cacheKey = t.lowercased()
-        if !force, let hit = searchCache[cacheKey],
-           Date().timeIntervalSince(hit.time) < 60 {
-            results = hit.posts
-            loading = false
-            return
-        }
-        loading = true
-        defer { if token == searchToken { loading = false } }
-        do {
-            let list = try await PostRepository().search(t, page: 1)
-            guard !Task.isCancelled, token == searchToken else { return }
-            results = list
-            searchCache[cacheKey] = (Date(), list)
-            let firstAvatars = list.prefix(10).map {
-                (uid: $0.authorUID, pageURL: $0.avatarURL)
+        switch activeScope {
+        case .posts:
+            let cacheKey = "\(t.lowercased())|\(activeCategory.rawValue)"
+            if !force, let hit = searchCache[cacheKey],
+               Date().timeIntervalSince(hit.time) < 60 {
+                results = hit.posts
+                loading = false
+                return
             }
-            if !firstAvatars.isEmpty {
-                Task { await ImageLoader.shared.prefetchAvatars(firstAvatars) }
+            loading = true
+            defer { if token == searchToken { loading = false } }
+            do {
+                let list = try await PostRepository().search(
+                    t, page: 1, category: activeCategory)
+                guard !Task.isCancelled, token == searchToken else { return }
+                results = list
+                searchCache[cacheKey] = (Date(), list)
+                let firstAvatars = list.prefix(10).map {
+                    (uid: $0.authorUID, pageURL: $0.avatarURL)
+                }
+                if !firstAvatars.isEmpty {
+                    Task { await ImageLoader.shared.prefetchAvatars(firstAvatars) }
+                }
+            } catch {
+                guard !Task.isCancelled, token == searchToken else { return }
+                results = []
+                self.error = error.localizedDescription
             }
-        } catch {
-            guard !Task.isCancelled, token == searchToken else { return }
-            results = []
-            self.error = error.localizedDescription
+        case .users:
+            let cacheKey = t.lowercased()
+            if !force, let hit = userSearchCache[cacheKey],
+               Date().timeIntervalSince(hit.time) < 60 {
+                userResults = hit.users
+                loading = false
+                return
+            }
+            loading = true
+            defer { if token == searchToken { loading = false } }
+            do {
+                let users = try await PostRepository().searchUsers(t)
+                guard !Task.isCancelled, token == searchToken else { return }
+                userResults = users
+                userSearchCache[cacheKey] = (Date(), users)
+                let firstAvatars = users.prefix(10).map {
+                    (uid: Optional($0.uid), pageURL: $0.avatarURL)
+                }
+                if !firstAvatars.isEmpty {
+                    Task { await ImageLoader.shared.prefetchAvatars(firstAvatars) }
+                }
+            } catch {
+                guard !Task.isCancelled, token == searchToken else { return }
+                userResults = []
+                self.error = error.localizedDescription
+            }
         }
+    }
+}
+
+/// 用户搜索结果行：头像/用户名/等级/简介/主题·回复·加入，点击进主页。
+private struct UserSearchRow: View {
+    let user: UserSearchItem
+    let onOpen: () -> Void
+    @EnvironmentObject var settings: AppSettings
+
+    private var statsText: String {
+        var parts: [String] = []
+        if let p = user.postCount { parts.append("主题 \(p)") }
+        if let c = user.commentCount { parts.append("回复 \(c)") }
+        if let j = user.joinedText, !j.isEmpty { parts.append("加入 \(j)") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            AvatarView(uid: user.uid, pageURL: user.avatarURL,
+                       size: 42, name: user.name)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(user.name)
+                        .font(settings.font(15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    if let lv = user.level {
+                        LevelBadge(level: lv)
+                    }
+                }
+                if let bio = user.bio, !bio.isEmpty {
+                    Text(bio)
+                        .font(settings.font(13))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                if !statsText.isEmpty {
+                    Text(statsText)
+                        .font(settings.font(12))
+                        .foregroundColor(Color.secondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color.secondary.opacity(0.6))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
     }
 }
 

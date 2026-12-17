@@ -241,12 +241,27 @@ struct PostRepository {
         }
     }
 
-    func search(_ keyword: String, page: Int) async throws -> [PostSummary] {
+    /// 帖子搜索：服务端原生支持 category={slug} 板块筛选与
+    /// sortBy=postTime（每页最多 50 条），约 2 秒一次 429 频控。
+    /// 全部/推荐 slug 为 nil，不带 category 走全站结果。
+    func search(_ keyword: String, page: Int,
+                category: Category = .all) async throws -> [PostSummary] {
         var comps = URLComponents()
         comps.path = "/search"
-        comps.queryItems = [URLQueryItem(name: "q", value: keyword)]
-        if page > 1 { comps.queryItems?.append(URLQueryItem(name: "page", value: "\(page)")) }
-        let html = try await HTTPClient.shared.getHTML(comps.string ?? "/search")
+        var items = [URLQueryItem(name: "q", value: keyword)]
+        if page > 1 { items.append(URLQueryItem(name: "page", value: "\(page)")) }
+        if let slug = category.slug, !slug.isEmpty {
+            items.append(URLQueryItem(name: "category", value: slug))
+        }
+        items.append(URLQueryItem(name: "sortBy", value: SortMode.newPost.query))
+        comps.queryItems = items
+
+        let html: String
+        do {
+            html = try await HTTPClient.shared.getHTML(comps.string ?? "/search")
+        } catch let NSErr.http(code, _) where code == 429 {
+            throw NSErr.msg("搜索过于频繁，请 2 秒后再试")
+        }
         // .userInitiated 解析 + 搜索页禁用全页链接兜底，
         // 无结果严格为空，不抓页脚推广链接。
         let list = await Task.detached(priority: .userInitiated) {
@@ -254,6 +269,69 @@ struct PostRepository {
         }.value
         // NodeSeek 帖子 id 随发布时间严格递增，按 id 降序即按最新发布时间置顶
         return list.sorted { $0.id > $1.id }
+    }
+
+    /// 用户搜索：官方 JSON 接口 GET /api/account/find/{encoded}。
+    /// 未登录服务端回 HTTP 500（USER NOT FOUND），友好提示先登录；
+    /// 单字/过短关键词 success=false 透传服务端文案。
+    func searchUsers(_ keyword: String) async throws -> [UserSearchItem] {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = trimmed.addingPercentEncoding(
+            withAllowedCharacters: allowed) ?? trimmed
+
+        let obj: Any
+        do {
+            obj = try await HTTPClient.shared.requestJSON(
+                "/api/account/find/\(encoded)",
+                extra: ["Referer": "\(NSConfig.base)/member?q=\(encoded)"]
+            )
+        } catch NSErr.notLoggedIn {
+            throw NSErr.msg("请先登录后再搜索用户")
+        } catch let NSErr.http(code, body) {
+            if code == 500 && body.uppercased().contains("USER NOT FOUND") {
+                throw NSErr.msg("请先登录后再搜索用户")
+            }
+            if code == 429 {
+                throw NSErr.msg("搜索过于频繁，请稍后再试")
+            }
+            throw NSErr.http(code, body)
+        }
+
+        guard let dict = obj as? [String: Any] else {
+            throw NSErr.parse
+        }
+        if (dict["success"] as? Bool) == false {
+            let msg = jsonStr(dict, ["message", "msg", "error"]) ?? "未找到相关用户"
+            throw NSErr.msg(msg)
+        }
+
+        let list = dict["memberList"] as? [[String: Any]] ?? []
+        return list.compactMap { item in
+            guard let uid = jsonInt(item, ["member_id", "uid", "id"]), uid > 0,
+                  let name = jsonStr(item, ["member_name", "name", "username"]) else {
+                return nil
+            }
+            let lv = jsonInt(item, ["rank", "level"])
+                ?? levelFromCoin(jsonInt(item, ["coin"]))
+            let bio = jsonStr(item, ["bio"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let joinedRaw = jsonStr(item, ["created_at_str", "created_at", "createdAt"])
+            let joined = joinedRaw.map { englishRelative($0) }
+            return UserSearchItem(
+                uid: uid,
+                name: name,
+                avatarURL: "/avatar/\(uid).png",
+                level: lv,
+                bio: (bio?.isEmpty == true) ? nil : bio,
+                joinedText: (joined?.isEmpty == true) ? nil : joined,
+                postCount: jsonInt(item, ["nPost", "postCount"]),
+                commentCount: jsonInt(item, ["nComment", "commentCount"])
+            )
+        }
     }
 
     func hot(period: HotPeriod = .realtime) async throws -> [PostSummary] {

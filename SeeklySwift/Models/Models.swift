@@ -77,6 +77,26 @@ struct PostSummary: Identifiable, Hashable, Codable {
     var listID: String { rowKey ?? "\(id)" }
 }
 
+/// 搜索范围：帖子 / 用户（搜索页双胶囊切换，1.5）。
+enum SearchScope: String, CaseIterable, Identifiable {
+    case posts = "帖子"
+    case users = "用户"
+    var id: String { rawValue }
+}
+
+/// 用户搜索结果（GET /api/account/find/{keyword} -> memberList[]）。
+struct UserSearchItem: Identifiable, Hashable {
+    var uid: Int
+    var name: String
+    var avatarURL: String?
+    var level: Int?
+    var bio: String?
+    var joinedText: String?
+    var postCount: Int?
+    var commentCount: Int?
+    var id: Int { uid }
+}
+
 /// 正文/回复里的 @提及：name 为用户名（不含 @），uid 来自
 /// HTML 里 @链接的 /space/{uid}；纯文本 @ 时 uid 为 nil，点击时按名解析。
 struct Mention: Hashable {
