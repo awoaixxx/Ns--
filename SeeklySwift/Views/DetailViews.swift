@@ -2183,6 +2183,8 @@ private enum PostPDFExporter {
                 if case .video = b.kind {
                     // PDF 里视频只印封面图，媒体地址不是图片不收集。
                     if !b.text.isEmpty { imageURLs.insert(absolute(b.text)) }
+                } else if case .embed = b.kind {
+                    // 嵌入视频地址不是图片，PDF 只印原视频链接（1.6）。
                 } else if let u = b.imageURL {
                     imageURLs.insert(absolute(u))
                 }
@@ -2386,6 +2388,14 @@ private enum PostPDFExporter {
                             drawImage(url: b.text, sticker: b.sticker, indent: indent)
                         } else if let rawU = b.imageURL {
                             drawText("[动图 / 视频] \(absolute(rawU))",
+                                     font: .systemFont(ofSize: 12),
+                                     color: .secondaryLabel, indent: indent,
+                                     spacingAfter: 8)
+                        }
+                    case .embed:
+                        if let rawU = b.linkURL ?? b.imageURL {
+                            let label = b.text.isEmpty ? "嵌入视频" : b.text
+                            drawText("[\(label)] \(absolute(rawU))",
                                      font: .systemFont(ofSize: 12),
                                      color: .secondaryLabel, indent: indent,
                                      spacingAfter: 8)

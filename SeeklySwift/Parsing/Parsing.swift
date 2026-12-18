@@ -633,6 +633,114 @@ enum HTMLParse {
                 imageHeight: h
             ))
         }
+
+        /// 规范化 iframe 嵌入地址（补全 https:，并对
+        /// Bilibili/YouTube 关闭自动播放，1.6）。
+        func normalizedEmbedURL(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let low = trimmed.lowercased()
+            if low.hasPrefix("javascript:") || low.hasPrefix("about:")
+                || low.hasPrefix("data:") {
+                return nil
+            }
+            let abs: String
+            if trimmed.hasPrefix("//") {
+                abs = "https:" + trimmed
+            } else if trimmed.hasPrefix("/") {
+                abs = NSConfig.base + trimmed
+            } else if low.hasPrefix("http://") || low.hasPrefix("https://") {
+                abs = trimmed
+            } else {
+                return nil
+            }
+            guard var comps = URLComponents(string: abs),
+                  let host = comps.host?.lowercased() else { return abs }
+            if host.contains("bilibili.com") || host.contains("youtube.com")
+                || host.contains("youtube-nocookie.com") {
+                var items = comps.queryItems ?? []
+                items.removeAll { $0.name.lowercased() == "autoplay" }
+                items.append(URLQueryItem(name: "autoplay", value: "0"))
+                comps.queryItems = items
+                return comps.url?.absoluteString ?? abs
+            }
+            return abs
+        }
+        /// iframe 的 src（空时退 data-src；attr 缺失返回空串，
+        /// 不能用 ?? 兜底）。
+        func iframeRawSrc(_ ifr: Element) -> String {
+            let src = ((try? ifr.attr("src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !src.isEmpty { return src }
+            return ((try? ifr.attr("data-src")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        /// 从常见视频嵌入地址还原原视频观看链接与平台标签
+        /// （用于「打开原视频」按钮，1.6）。
+        func embedWatchInfo(from embedURL: String,
+                            iframeTitle: String) -> (label: String, watchURL: String) {
+            let comps = URLComponents(string: embedURL)
+            let host = comps?.host?.lowercased() ?? ""
+            if host.contains("bilibili.com") {
+                let bvid = comps?.queryItems?
+                    .first { $0.name.lowercased() == "bvid" }?.value
+                let aid = comps?.queryItems?
+                    .first { $0.name.lowercased() == "aid" }?.value
+                let watch: String
+                if let bvid, !bvid.isEmpty {
+                    watch = "https://www.bilibili.com/video/\(bvid)"
+                } else if let aid, !aid.isEmpty {
+                    watch = "https://www.bilibili.com/video/av\(aid)"
+                } else {
+                    watch = embedURL
+                }
+                return (iframeTitle.isEmpty ? "Bilibili 视频" : iframeTitle, watch)
+            }
+            if host.contains("youtube.com")
+                || host.contains("youtube-nocookie.com") {
+                let parts = (comps?.path ?? "").split(separator: "/").map(String.init)
+                if let idx = parts.firstIndex(of: "embed"), idx + 1 < parts.count {
+                    let vid = parts[idx + 1]
+                    return (iframeTitle.isEmpty ? "YouTube 视频" : iframeTitle,
+                            "https://www.youtube.com/watch?v=\(vid)")
+                }
+                return (iframeTitle.isEmpty ? "YouTube 视频" : iframeTitle, embedURL)
+            }
+            return (iframeTitle.isEmpty ? "嵌入视频" : iframeTitle, embedURL)
+        }
+        /// 解析 <iframe> 嵌入视频（Bilibili/YouTube 等），
+        /// 生成 .embed 块：imageURL 存嵌入地址，linkURL 存
+        /// 原视频观看地址，text 存平台/标题文案（1.6）。
+        func addIframe(_ ifr: Element) {
+            guard let embedURL = normalizedEmbedURL(iframeRawSrc(ifr)) else { return }
+            let rawTitle = ((try? ifr.attr("title")) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let info = embedWatchInfo(from: embedURL, iframeTitle: rawTitle)
+            let w = Double(((try? ifr.attr("width")) ?? "")
+                .trimmingCharacters(in: .whitespaces))
+            let h = Double(((try? ifr.attr("height")) ?? "")
+                .trimmingCharacters(in: .whitespaces))
+            out.append(ContentBlock(
+                kind: .embed,
+                text: info.label,
+                imageURL: embedURL,
+                imageWidth: (w ?? 0) > 0 ? w : nil,
+                imageHeight: (h ?? 0) > 0 ? h : nil,
+                linkURL: info.watchURL
+            ))
+        }
+        /// 折叠/Callout/表格内 iframe 编码为可点击链接行，
+        /// 不漏到容器外（1.6）。
+        func encodeEmbedMarkdown(_ ifr: Element) -> String? {
+            guard let embedURL = normalizedEmbedURL(iframeRawSrc(ifr)) else {
+                return nil
+            }
+            let info = embedWatchInfo(from: embedURL, iframeTitle: "")
+            let safeWatch = info.watchURL
+                .replacingOccurrences(of: " ", with: "%20")
+                .replacingOccurrences(of: ")", with: "%29")
+            return "[▶ \(info.label)](\(safeWatch))"
+        }
         /// 段落/容器内文本与图片按序发出。1.1.3 根因：含图段落走
         /// walk 只遍历子元素，文本节点被丢弃——正文段落整段消失、
         /// 只剩表情图撑满整宽（图1 对比网页图2）。现在先发文本
@@ -663,6 +771,7 @@ enum HTMLParse {
                 }
             }
             for vid in sel(child, "video") { addVideo(vid) }
+            for ifr in sel(child, "iframe") { addIframe(ifr) }
         }
         /// 代码块原始文本：文本节点原样拼接（保留空格/换行对齐），
         /// span[data-ansicode="27"] 还原为 ESC，其余 data-ansicode
@@ -703,6 +812,13 @@ enum HTMLParse {
                         }
                     }
                 }
+                // 折叠/Callout 内 iframe 编码为可点击链接，
+                // 不漏到折叠外（1.6）。
+                for ifr in sel(e, "iframe") {
+                    if let line = encodeEmbedMarkdown(ifr) {
+                        lines.append(line)
+                    }
+                }
                 return lines
             }
             func parts(of container: Element) -> [String] {
@@ -716,6 +832,12 @@ enum HTMLParse {
                         if let s = imgSrc(kid), !isSiteAvatarURL(s) {
                             out.append(encodeImageMarkdown(
                                 src: s, link: enclosingLinkHref(for: kid, imageSrc: s)))
+                        }
+                        continue
+                    }
+                    if tag == "iframe" {
+                        if let line = encodeEmbedMarkdown(kid) {
+                            out.append(line)
                         }
                         continue
                     }
@@ -845,6 +967,7 @@ enum HTMLParse {
                         if !q.isEmpty { add(.quote, q, from: child) }
                         for img in sel(child, "img") { addImage(img) }
                         for vid in sel(child, "video") { addVideo(vid) }
+                        for ifr in sel(child, "iframe") { addIframe(ifr) }
                     }
                 case "img":
                     addImage(child)
@@ -859,6 +982,8 @@ enum HTMLParse {
                     }
                 case "video":
                     addVideo(child)
+                case "iframe":
+                    addIframe(child)
                 case "ul", "ol":
                     // 有序列表显示序号（尊重 start 属性）、任务列表
                     // 显示 ☑/☐，其余无序圆点（1.1 补齐）。
@@ -879,6 +1004,7 @@ enum HTMLParse {
                         add(.listItem, prefix + inlineText(li), from: li)
                         for img in sel(li, "img") { addImage(img) }
                         for vid in sel(li, "video") { addVideo(vid) }
+                        for ifr in sel(li, "iframe") { addIframe(ifr) }
                     }
                 case "table":
                     // 单元格保留文字与图片：img 编码回 ![图片](url)
@@ -892,12 +1018,15 @@ enum HTMLParse {
                                 return encodeImageMarkdown(
                                     src: s, link: enclosingLinkHref(for: img, imageSrc: s))
                             }
+                            let embedMDs = sel(cell, "iframe")
+                                .compactMap { encodeEmbedMarkdown($0) }
                             let plain = inlineText(cell)
                                 .replacingOccurrences(of: "|", with: "｜")
                                 .replacingOccurrences(of: "\n", with: " ")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                            if imgMDs.isEmpty { return plain }
-                            let imgMD = imgMDs.joined(separator: " ")
+                            let mediaMDs = imgMDs + embedMDs
+                            if mediaMDs.isEmpty { return plain }
+                            let imgMD = mediaMDs.joined(separator: " ")
                             return plain.isEmpty ? imgMD : "\(plain) \(imgMD)"
                         }
                         return "| " + cells.joined(separator: " | ") + " |"
@@ -910,10 +1039,13 @@ enum HTMLParse {
                 case "a":
                     let imgs = sel(child, "img")
                     let vids = sel(child, "video")
+                    let ifrs = sel(child, "iframe")
                     if !imgs.isEmpty {
                         for img in imgs { addImage(img) }
                     } else if !vids.isEmpty {
                         for vid in vids { addVideo(vid) }
+                    } else if !ifrs.isEmpty {
+                        for ifr in ifrs { addIframe(ifr) }
                     } else {
                         let t = text(child)
                         if !t.isEmpty { add(.paragraph, t, from: child, linkURL: try? child.attr("href")) }
@@ -950,7 +1082,10 @@ enum HTMLParse {
                     // 表格单元格里的 ![图片](url) 已在网格内渲染，
                     // 兜底不能再竖着追加到文末重复一遍（1.2）。
                     let ns = b.text as NSString
-                    if let re = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\(([^)\s]+)\)"#) {
+                    // 折叠/Callout/表格内 iframe 编码为
+                    // [▶ 平台](原视频链接)，链接同样收集，
+                    // 文末兜底按 watchURL 判重不外泄（1.6）。
+                    if let re = try? NSRegularExpression(pattern: #"\[[^\]]*\]\(([^)\s]+)\)"#) {
                         let matches = re.matches(in: b.text, range: NSRange(location: 0, length: ns.length))
                         for m in matches where m.range(at: 1).location != NSNotFound {
                             let u = ns.substring(with: m.range(at: 1))
@@ -984,6 +1119,17 @@ enum HTMLParse {
         }
         if out.isEmpty {
             for vid in sel(el, "video") { addVideo(vid) }
+        }
+        // iframe 兜底（1.6）：嵌在特殊容器里被吞的嵌入视频
+        // 补到文末；已发出（embedURL 在 existing）或已编码进
+        // 折叠/Callout/表格（watchURL 在 existing）的不重复、
+        // 不外泄。
+        for ifr in sel(el, "iframe") {
+            guard let embedURL = normalizedEmbedURL(iframeRawSrc(ifr)),
+                  !existing.contains(embedURL) else { continue }
+            let info = embedWatchInfo(from: embedURL, iframeTitle: "")
+            if existing.contains(info.watchURL) { continue }
+            addIframe(ifr)
         }
         return out
     }

@@ -1044,6 +1044,17 @@ struct BlocksView: View {
                             declaredHeight: b.imageHeight
                         )
                     }
+                case .embed:
+                    if let u = b.imageURL {
+                        InlineEmbedVideoView(
+                            embedURL: u,
+                            watchURL: b.linkURL,
+                            title: b.text,
+                            declaredWidth: b.imageWidth,
+                            declaredHeight: b.imageHeight,
+                            onOpenLink: { handleLink($0) }
+                        )
+                    }
                 case .table:
                     MarkdownTableBlockView(raw: b.text,
                                            onOpenLink: { handleLink($0) })
@@ -1513,6 +1524,158 @@ private struct InlineVideoWebView: UIViewRepresentable {
             completionHandler: nil)
         wv.configuration.userContentController
             .removeScriptMessageHandler(forName: "videoMeta")
+        wv.loadHTMLString("", baseURL: nil)
+    }
+}
+
+// MARK: - 嵌入视频播放（iframe，1.6）
+
+/// 嵌入视频播放器（Bilibili / YouTube 等 `<iframe>`）：
+/// 16:9 内联 WKWebView 渲染（默认不自动播放，带
+/// nodeseek.com Referer），下方「打开原视频」快捷跳转。
+/// WebView 仅用于嵌入播放器这一窄例外，列表/详情仍原生。
+struct InlineEmbedVideoView: View {
+    var embedURL: String
+    var watchURL: String? = nil
+    var title: String = "嵌入视频"
+    var declaredWidth: Double? = nil
+    var declaredHeight: Double? = nil
+    var onOpenLink: ((URL) -> Void)? = nil
+
+    private var aspectRatio: CGFloat {
+        if let w = declaredWidth, let h = declaredHeight, w > 0, h > 0 {
+            let r = CGFloat(w / h)
+            return min(max(r, 0.5), 2.2)
+        }
+        return 16.0 / 9.0
+    }
+
+    private var resolvedWatchURL: URL? {
+        let raw = (watchURL?.isEmpty == false ? watchURL : embedURL) ?? embedURL
+        return RichLink.resolved(raw)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            InlineEmbedWebView(embedURL: embedURL)
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 12,
+                                            style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.secondary.opacity(0.18), lineWidth: 0.6)
+                )
+            if let target = resolvedWatchURL {
+                bottomBar(target: target)
+            }
+        }
+    }
+
+    private func bottomBar(target: URL) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "play.rectangle.fill")
+                .font(.system(size: 12))
+                .foregroundColor(Color.secondary)
+            Text(title.isEmpty ? "嵌入视频" : title)
+                .font(.caption)
+                .foregroundColor(Color.secondary)
+                .lineLimit(1)
+            Spacer()
+            Button {
+                if let onOpenLink {
+                    onOpenLink(target)
+                } else {
+                    ExternalLinkOpener.open(target)
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text("打开原视频")
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(.caption.weight(.medium))
+                .foregroundColor(Color.orange)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+private struct InlineEmbedWebView: UIViewRepresentable {
+    let embedURL: String
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var loadedURL = ""
+
+        func webView(_ webView: WKWebView,
+                     createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            // 播放器内部点击跳转（点 B 站标题/Logo）转交
+            // 外部打开，不白屏吞掉。
+            if let url = navigationAction.request.url {
+                Task { @MainActor in ExternalLinkOpener.open(url) }
+            }
+            return nil
+        }
+
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            // 仅拦截用户点击导致的主框架外跳；iframe 内部
+            // 加载全部放行。
+            if navigationAction.navigationType == .linkActivated,
+               navigationAction.targetFrame?.isMainFrame == true,
+               let url = navigationAction.request.url {
+                Task { @MainActor in ExternalLinkOpener.open(url) }
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.allowsPictureInPictureMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = [.all]
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.isOpaque = true
+        wv.backgroundColor = .black
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.bounces = false
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
+        return wv
+    }
+
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        guard context.coordinator.loadedURL != embedURL else { return }
+        context.coordinator.loadedURL = embedURL
+        let escaped = embedURL
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+        let html = """
+        <!doctype html><html><head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}iframe{width:100%;height:100%;border:0;display:block;}</style>
+        </head><body>
+        <iframe src="\(escaped)" frameborder="0" scrolling="no" allowfullscreen="true" allow="fullscreen; picture-in-picture" referrerpolicy="no-referrer-when-downgrade"></iframe>
+        </body></html>
+        """
+        wv.loadHTMLString(html, baseURL: URL(string: NSConfig.base + "/"))
+    }
+
+    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+        // 离屏/切页拆除时停播释放，避免滑走后仍出声。
+        wv.stopLoading()
         wv.loadHTMLString("", baseURL: nil)
     }
 }

@@ -2017,3 +2017,34 @@ SOFTWARE.
   加入天数跨天动态重算与主页回写真实数据、
   主页评论列表过滤与 rawCount 分页真实
   接口数据，未真机测过，以真机为准。
+
+## 1.6 记录（2026-12-18，版本重置后）
+
+- iframe 嵌入视频（Bilibili/YouTube 等）显示与播放支持
+  （sry 文档，1.5 发布后新版）：ContentBlock.Kind 新增
+  embed（imageURL 存规范化嵌入地址、linkURL 存还原的
+  原视频观看地址、text 存平台/标题文案）；解析层
+  addIframe 全路径接入（emitMixed/walk/blockquote/
+  ul/ol/a/文末兜底，Tabs 递归同路），规范化补全
+  https:、过滤 javascript:/about:/data:，Bilibili/
+  YouTube 强制 autoplay=0 不自动出声；Bilibili 按
+  bvid/aid 还原 bilibili.com/video 地址，YouTube 按
+  /embed/{id} 还原 watch 地址。折叠/Callout/表格内
+  iframe 编码为 [▶ 平台](原视频链接) 不漏到容器外，
+  文末兜底按 embedURL/watchURL 双判重（收集正则放宽
+  到 Markdown 链接）。渲染层新增 InlineEmbedVideoView
+  + InlineEmbedWebView：16:9（声明尺寸比例钳制
+  0.5–2.2）内联 WKWebView，loadHTMLString 以
+  nodeseek.com 为 baseURL 带 Referer，allowsInline/
+  PiP 开启、mediaTypesRequiringUserActionForPlayback
+  全开不自动播放，播放器内 target=_blank/主框架外跳
+  转交 ExternalLinkOpener，下方「打开原视频」走
+  BlocksView.handleLink，离屏 dismantle 停播释放。
+  WebView 仅用于嵌入播放器这一窄例外，列表/详情仍
+  原生，动图内联与图片灯箱不变。长图/PDF drawBlocks
+  补 .embed 分支输出 [平台] 原视频链接，图片收集排除
+  嵌入地址。
+- 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
+  不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
+  Referer 防盗链、PiP/全屏与滚动流畅度，未真机测过，
+  以真机为准。
