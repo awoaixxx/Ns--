@@ -309,10 +309,62 @@ final class HTTPClient {
         session = URLSession(configuration: cfg)
     }
 
+    /// 识别真正的 Cloudflare 拦截/验证页，避免讨论 Cloudflare 的正常帖子或评论误报：
+    /// 1) 含 NodeSeek 站点自身结构/配置标记的一律视为正常页面；
+    /// 2) 仅匹配 <title> 与 Cloudflare 拦截页专属 DOM/脚本标记，不对正文做宽泛词匹配。
     static func isCloudflare(_ html: String, status: Int) -> Bool {
         let h = html.lowercased()
-        return h.contains("just a moment") || h.contains("cf-challenge") || h.contains("challenges.cloudflare.com")
-            || (status == 403 && h.contains("cloudflare"))
+
+        // 1. 已包含 NodeSeek 正常页面标记：无论帖子正文提到什么词，都不是拦截页
+        let siteMarkers = [
+            "id=\"temp-script\"",
+            "id='temp-script'",
+            "id=\"nodeseek-captured-config\"",
+            "id=\"nsk-body\"",
+            "id=\"nsk-body-left\"",
+            "class=\"nsk-post\"",
+            "class=\"nsk-head\"",
+            "class=\"post-content\"",
+            "class=\"post-list\""
+        ]
+        if siteMarkers.contains(where: { h.contains($0) }) {
+            return false
+        }
+
+        // 2. 仅从 <title> 中提取标题判断，防止正文出现 "just a moment" 等字样误伤
+        if let tStart = h.range(of: "<title"),
+           let gt = h.range(of: ">", range: tStart.upperBound..<h.endIndex),
+           let tEnd = h.range(of: "</title>", range: gt.upperBound..<h.endIndex) {
+            let title = String(h[gt.upperBound..<tEnd.lowerBound])
+            if title.contains("just a moment")
+                || title.contains("attention required")
+                || title.contains("请稍候") {
+                return true
+            }
+        }
+
+        // 3. Cloudflare 拦截/验证页专属 DOM 或脚本标记
+        let challengeMarkers = [
+            "id=\"challenge-form\"",
+            "id=\"challenge-running\"",
+            "id=\"challenge-stage\"",
+            "id=\"cf-wrapper\"",
+            "id=\"cf-error-details\"",
+            "window._cf_chl_opt",
+            "/cdn-cgi/challenge-platform/"
+        ]
+        if challengeMarkers.contains(where: { h.contains($0) }) {
+            return true
+        }
+
+        // 4. 仅在非 NodeSeek 页面且实际状态码为 403/503 时兜底判断
+        if status == 403 || status == 503 {
+            return h.contains("cloudflare")
+                || h.contains("cf-ray")
+                || h.contains("challenges.cloudflare.com")
+        }
+
+        return false
     }
 
     @MainActor private func makeRequest(_ url: URL, method: String, body: Data?, json: Bool, extra: [String: String]) -> URLRequest {
@@ -453,6 +505,9 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     private var contentRuleList: WKContentRuleList?
     private var ruleListCompiled = false
     private var lastSyncedCookieHeader: String?
+    /// 主框架真实 HTTP 状态码：判定拦截页时用它，不再硬编码 403
+    /// （硬编码会让含 cloudflare 字样的正常帖子在降级里必误判）。
+    private var lastMainFrameStatus: Int = 200
 
     /// 屏蔽图片/媒体/字体/样式表子资源，只保留 document 与
     /// script（Cloudflare 过盾与 window.__config__ 不受影响），
@@ -528,6 +583,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         generation += 1
         let gen = generation
         finishing = false
+        lastMainFrameStatus = 200
         continuation = cont; targetURL = url; self.readySelector = readySelector
         Task { @MainActor [weak self] in
             guard let self, self.generation == gen else { return }
@@ -562,6 +618,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         webView = nil; targetURL = nil; readySelector = nil
         currentRequestID = nil
         finishing = false
+        lastMainFrameStatus = 200
         guard !waiters.isEmpty else { return }
         let next = waiters.removeFirst()
         start(id: next.id, url: next.url, readySelector: next.readySelector, cont: next.cont)
@@ -591,6 +648,17 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     })()
     """
 
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if webView === self.webView,
+           navigationResponse.isForMainFrame,
+           let http = navigationResponse.response as? HTTPURLResponse {
+            lastMainFrameStatus = http.statusCode
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         let gen = generation
@@ -611,7 +679,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
             // 2. 立即取一次 HTML：正常页面 0 等待直接返回，
             // 不再无条件硬睡 1.5s（旧版每次降级白等）。
             let html = (try? await webView.evaluateJavaScript(Self.capturedConfigScript)) as? String ?? ""
-            if !html.isEmpty && !HTTPClient.isCloudflare(html, status: 403) {
+            if !html.isEmpty && !HTTPClient.isCloudflare(html, status: self.lastMainFrameStatus) {
                 await self.finish(html, finalURL: webView.url, generation: gen)
                 return
             }
@@ -639,7 +707,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }  // merge, never wipe
         guard gen == generation, let c = continuation else { return }
         continuation = nil
-        if html.isEmpty || HTTPClient.isCloudflare(html, status: 403) {
+        if html.isEmpty || HTTPClient.isCloudflare(html, status: self.lastMainFrameStatus) {
             c.resume(throwing: NSErr.cloudflare)
         } else { c.resume(returning: (html, finalURL)) }
         advance()

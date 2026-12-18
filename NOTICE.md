@@ -1954,6 +1954,28 @@ SOFTWARE.
   挂菜单，灯箱/长图/表情点击不变。折叠/
   Callout、表格单元格（剥离不残留 [](url)）
   与编辑器 Markdown 预览同步支持。
+- 正常帖子误判被 Cloudflare 拦截修复（sry
+  文档，同版叠加）：isCloudflare 先识别
+  NodeSeek 正常页面标记（temp-script/
+  captured-config/nsk-body/nsk-post/
+  post-content/post-list 等）直接放行，
+  讨论 cloudflare/geosite:cloudflare/
+  challenges.cloudflare.com/just a moment
+  的帖子与评论不再误报；拦截判定收紧为
+  <title> 特征（just a moment/attention
+  required/请稍候）与拦截页专属 DOM/脚本
+  标记（challenge-form/running/stage、
+  cf-wrapper、_cf_chl_opt、challenge-
+  platform 等），cloudflare/cf-ray 兜底
+  仅在非正常页且状态码 403/503 时判定。
+  WebFallback 新增 lastMainFrameStatus
+  记录主框架真实状态码（请求开始/结束
+  重置 200），两处硬编码 status: 403
+  改为真实状态码，含 cloudflare 字样的
+  帖子降级加载不再白等 2.5 秒必报错。
+  真拦截仍走 WebFallback 等待过盾与
+  登录页验证提示，登录与 Cookie 同步
+  不变。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
@@ -1962,4 +1984,5 @@ SOFTWARE.
   刷新速度、最后编辑时间真实页面数据、
   滚动流畅度/板块预热、搜索真实结果与
   WebFallback 过盾、用户搜索/板块筛选
-  真实接口，未真机测过，以真机为准。
+  真实接口、真实 Cloudflare 拦截页判定，
+  未真机测过，以真机为准。
