@@ -397,30 +397,7 @@ struct PostRepository {
                                    requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         case "comments":
-            let obj = try await HTTPClient.shared.requestJSON("/api/content/list-comments?uid=\(uid)&page=\(p)")
-            try checkSuccess(obj)
-            let items = (obj as? [String: Any])?["comments"] as? [[String: Any]] ?? []
-            // 同一帖子多条评论 post_id 相同，必须给每行唯一 rowKey，
-            // 否则 ForEach id 重复、行布局错乱出现大片空白。
-            // 评论正文压成一行摘要放 meta，空行过滤掉。
-            return items.enumerated().compactMap { idx, d in
-                guard let pid = jsonInt(d, ["post_id"]) else { return nil }
-                let rawText = jsonStr(d, ["text", "content", "markdown"]) ?? ""
-                let cleanText = rawText
-                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = jsonStr(d, ["title"]) ?? ""
-                guard !title.isEmpty || !cleanText.isEmpty else { return nil }
-                let floor = jsonInt(d, ["floor_id", "floorId", "floor"]) ?? 0
-                return PostSummary(id: pid, title: title.isEmpty ? cleanText : title,
-                                   author: "", authorUID: uid,
-                                   avatarURL: "/avatar/\(uid).png", level: nil,
-                                   timeText: floor > 0 ? "#\(floor)" : "",
-                                   category: title.isEmpty ? "" : cleanText,
-                                   views: 0, comments: 0,
-                                   requiredLevel: jsonInt(d, ["rank"]), countsKnown: false,
-                                   rowKey: "c-\(pid)-\(floor)-\(p)-\(idx)")
-            }
+            return try await userCommentsPage(uid: uid, page: p).items
         case "following":
             // 关注名单接口 /api/fans/follow 只返回当前账号名单且是用户列表，
             // 无法映射成帖子列表；返回空，避免把 uid 当 postId 误跳。
@@ -448,6 +425,66 @@ struct PostRepository {
                                    requiredLevel: jsonInt(d, ["rank"]), countsKnown: false)
             }
         }
+    }
+
+    /// 用户评论分页：返回过滤后的评论列表与接口原始条数 rawCount。
+    /// NodeSeek 的 /api/content/list-comments 会混入用户自己发帖的 #0 主楼
+    /// （无 floor_id 且无 text），过滤掉后需按 rawCount 判断是否还有下一页，
+    /// 避免因本页有效条数减少而提前断页。
+    /// 同一帖子多条评论 post_id 相同，必须给每行唯一 rowKey，
+    /// 否则 ForEach id 重复、行布局错乱出现大片空白。
+    func userCommentsPage(uid: Int, page: Int) async throws -> (items: [PostSummary], rawCount: Int) {
+        let p = max(1, page)
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/content/list-comments?uid=\(uid)&page=\(p)",
+            extra: ["Referer": "\(NSConfig.base)/space/\(uid)#/comments"]
+        )
+        try checkSuccess(obj)
+        let rawItems = (obj as? [String: Any])?["comments"] as? [[String: Any]] ?? []
+        let parsed: [PostSummary] = rawItems.enumerated().compactMap { idx, d in
+            guard let pid = jsonInt(d, ["post_id", "postId", "pid"]) else { return nil }
+            let rawText = jsonStr(d, ["text", "content", "markdown", "body", "comment", "excerpt"]) ?? ""
+            let cleanText = Self.cleanCommentExcerpt(rawText)
+            let title = jsonStr(d, ["title", "post_title", "subject"]) ?? ""
+            let floor = jsonInt(d, ["floor_id", "floorId", "floor"]) ?? 0
+
+            // 接口混入的 #0 主楼记录（无楼层且无评论内容）：归属「主题帖」Tab，评论列表直接过滤。
+            if floor <= 0 && cleanText.isEmpty { return nil }
+            guard !title.isEmpty || !cleanText.isEmpty else { return nil }
+
+            let displayExcerpt: String
+            if !cleanText.isEmpty {
+                displayExcerpt = cleanText
+            } else {
+                displayExcerpt = "[无文本内容]"
+            }
+
+            return PostSummary(id: pid,
+                               title: title.isEmpty ? displayExcerpt : title,
+                               author: "",
+                               authorUID: uid,
+                               avatarURL: "/avatar/\(uid).png",
+                               level: nil,
+                               timeText: floor > 0 ? "#\(floor)" : "",
+                               category: title.isEmpty ? "" : displayExcerpt,
+                               views: 0,
+                               comments: 0,
+                               requiredLevel: jsonInt(d, ["rank"]),
+                               countsKnown: false,
+                               rowKey: "c-\(pid)-\(floor)-\(p)-\(idx)")
+        }
+        return (parsed, rawItems.count)
+    }
+
+    /// 清洗评论列表单行摘要：图片标签/Markdown 图片转为 [图片]，剥离 HTML 标签并压缩空白。
+    private static func cleanCommentExcerpt(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        return raw
+            .replacingOccurrences(of: #"<img\b[^>]*>"#, with: " [图片] ", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: " [图片] ", options: .regularExpression)
+            .replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 纯文本 @用户名解析 uid（HTML @链接已带 uid 时不走这里）。

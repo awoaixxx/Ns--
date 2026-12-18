@@ -2339,14 +2339,33 @@ struct MyContentListView: View {
         guard !loading, hasMore else { return }
         loading = true; defer { loading = false }
         do {
-            let more = try await PostRepository().userPosts(uid: uid, tab: tab, page: page)
-            let seen = Set(posts.map { $0.listID })
-            posts += more.filter { !seen.contains($0.listID) }
-            // 接口无总数：以见过的最大整页条数为页大小，返回不足
-            // 一整页（或为空）即末页，底部显示「没有更多了」。
-            pageSize = max(pageSize, more.count)
-            hasMore = !more.isEmpty && more.count >= pageSize
-            if !more.isEmpty { page += 1 }
+            if tab == "comments" {
+                // 评论按接口原始条数 rawCount 判断分页：过滤 #0 主楼后
+                // 整页有效评论为空时自动顺延，最多 3 页，避免提前断页。
+                var seen = Set(posts.map { $0.listID })
+                var addedAny = false
+                for _ in 0..<3 {
+                    let res = try await PostRepository().userCommentsPage(uid: uid, page: page)
+                    let fresh = res.items.filter { seen.insert($0.listID).inserted }
+                    if !fresh.isEmpty {
+                        posts += fresh
+                        addedAny = true
+                    }
+                    pageSize = max(pageSize, res.rawCount)
+                    hasMore = res.rawCount > 0 && res.rawCount >= pageSize
+                    if res.rawCount > 0 { page += 1 }
+                    if addedAny || !hasMore { break }
+                }
+            } else {
+                let more = try await PostRepository().userPosts(uid: uid, tab: tab, page: page)
+                let seen = Set(posts.map { $0.listID })
+                posts += more.filter { !seen.contains($0.listID) }
+                // 接口无总数：以见过的最大整页条数为页大小，返回不足
+                // 一整页（或为空）即末页，底部显示「没有更多了」。
+                pageSize = max(pageSize, more.count)
+                hasMore = !more.isEmpty && more.count >= pageSize
+                if !more.isEmpty { page += 1 }
+            }
             error = nil
         } catch { self.error = "加载失败：\(error.localizedDescription)" }
     }

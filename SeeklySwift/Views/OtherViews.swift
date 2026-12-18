@@ -2475,13 +2475,29 @@ struct UserProfileView: View {
         tabError = nil
         defer { if tab == currentTab && uid == currentUID { tabLoading = false } }
         do {
-            let list = try await PostRepository().userPosts(
-                uid: currentUID, tab: currentTab == 1 ? "posts" : "comments", page: 1)
-            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
             if currentTab == 1 {
+                let list = try await PostRepository().userPosts(
+                    uid: currentUID, tab: "posts", page: 1)
+                guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
                 posts = list; postsPage = 1; postsHasMore = !list.isEmpty
             } else {
-                comments = list; commentsPage = 1; commentsHasMore = !list.isEmpty
+                // 评论按接口原始条数 rawCount 判断分页：过滤 #0 主楼后
+                // 整页有效评论为空时自动顺延，最多 3 页，避免提前断页。
+                var pageNum = 1
+                var collected: [PostSummary] = []
+                var hasMore = false
+                for _ in 0..<3 {
+                    let res = try await PostRepository().userCommentsPage(
+                        uid: currentUID, page: pageNum)
+                    guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+                    collected.append(contentsOf: res.items)
+                    hasMore = res.rawCount > 0
+                    if !collected.isEmpty || !hasMore { break }
+                    pageNum += 1
+                }
+                comments = collected
+                commentsPage = pageNum
+                commentsHasMore = hasMore
             }
         } catch {
             guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
@@ -2500,22 +2516,38 @@ struct UserProfileView: View {
         tabError = nil
         defer { loadingMoreTab = false }
         do {
-            let list = try await PostRepository().userPosts(
-                uid: currentUID, tab: currentTab == 1 ? "posts" : "comments", page: nextPage)
-            guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
-            // 按行键去重：下一页为空或全是已见行即到底（接口无 hasMore 字段）。
             if currentTab == 1 {
+                let list = try await PostRepository().userPosts(
+                    uid: currentUID, tab: "posts", page: nextPage)
+                guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+                // 按行键去重：下一页为空或全是已见行即到底（接口无 hasMore 字段）。
                 let seen = Set(posts.map(\.listID))
                 let fresh = list.filter { !seen.contains($0.listID) }
                 posts.append(contentsOf: fresh)
                 postsPage = nextPage
                 postsHasMore = !fresh.isEmpty
             } else {
-                let seen = Set(comments.map(\.listID))
-                let fresh = list.filter { !seen.contains($0.listID) }
-                comments.append(contentsOf: fresh)
-                commentsPage = nextPage
-                commentsHasMore = !fresh.isEmpty
+                // 评论按 rawCount 判断分页，整页被 #0 主楼过滤为空时
+                // 自动顺延，最多 3 页。
+                var pageNum = nextPage
+                var seen = Set(comments.map(\.listID))
+                var addedAny = false
+                var hasMore = false
+                for _ in 0..<3 {
+                    let res = try await PostRepository().userCommentsPage(
+                        uid: currentUID, page: pageNum)
+                    guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
+                    let fresh = res.items.filter { seen.insert($0.listID).inserted }
+                    if !fresh.isEmpty {
+                        comments.append(contentsOf: fresh)
+                        addedAny = true
+                    }
+                    hasMore = res.rawCount > 0
+                    if addedAny || !hasMore { break }
+                    pageNum += 1
+                }
+                commentsPage = pageNum
+                commentsHasMore = hasMore
             }
         } catch {
             guard !Task.isCancelled, tab == currentTab, uid == currentUID else { return }
