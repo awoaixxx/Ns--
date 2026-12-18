@@ -1976,6 +1976,21 @@ SOFTWARE.
   真拦截仍走 WebFallback 等待过盾与
   登录页验证提示，登录与 Cookie 同步
   不变。
+- 帖子详情与用户主页加入天数不一致修复
+  （sry 文档，同版叠加）：AuthorMeta 新增
+  createdAt 保存原始注册时间，AuthorMetaCache
+  读取命中时（cachedMetas/metas/
+  metasStreaming 三处）用 createdAt 相对当前
+  时间动态重算 joinedDays（无 createdAt 时按
+  缓存写入时间戳补 elapsed 天数），不增加
+  网络请求、保持 0ms 首屏快填与 7 天缓存，
+  跨天自动 +1 与主页一致。缓存键升级
+  authorMetaCacheV1→V2 并在首次加载移除
+  旧键，清掉写死的静态旧天数。用户主页
+  user(uid:) 实时拉取成功后顺带回写
+  AuthorMetaCache（等级/标签/注册时间），
+  详情与主页保持一致；分批回填与不伪造
+  Lv0 不变。
 - 版本 1.5（build 6），本版只构建不发
   Release，已发布发行版不动。沙箱验证不了
   真机性能、切 Tab 出图速度、ANSI 布局、
@@ -1984,5 +1999,6 @@ SOFTWARE.
   刷新速度、最后编辑时间真实页面数据、
   滚动流畅度/板块预热、搜索真实结果与
   WebFallback 过盾、用户搜索/板块筛选
-  真实接口、真实 Cloudflare 拦截页判定，
+  真实接口、真实 Cloudflare 拦截页判定、
+  加入天数跨天动态重算与主页回写真实数据，
   未真机测过，以真机为准。

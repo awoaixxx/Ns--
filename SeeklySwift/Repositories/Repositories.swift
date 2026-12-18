@@ -164,9 +164,11 @@ struct PostRepository {
            let detail = d["detail"] as? [String: Any],
            let lv = jsonInt(detail, ["rank"])
                ?? levelFromCoin(jsonInt(detail, ["coin"])) {
+            let rawCreatedAt = jsonStr(detail, ["created_at", "createdAt"])
             return AuthorMeta(
                 level: lv,
-                joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
+                joinedDays: joinedDays(fromCreatedAt: rawCreatedAt),
+                createdAt: rawCreatedAt,
                 roles: roleNames(from: detail))
         }
         return nil
@@ -522,6 +524,18 @@ struct PostRepository {
                     lastError = NSErr.msg("资料不完整")
                     continue
                 }
+                let rawCreatedAt = jsonStr(detail, ["created_at", "createdAt"])
+                let computedDays = joinedDays(fromCreatedAt: rawCreatedAt)
+                let roles = roleNames(from: detail)
+                if let lv = level {
+                    let freshMeta = AuthorMeta(
+                        level: lv,
+                        joinedDays: computedDays,
+                        createdAt: rawCreatedAt,
+                        roles: roles
+                    )
+                    Task { await AuthorMetaCache.shared.update(uid: realUID, meta: freshMeta) }
+                }
                 return NSUser(uid: realUID,
                               name: sanitizedDisplayName(rawName, uid: realUID),
                               avatarURL: "/avatar/\(realUID).png",
@@ -536,8 +550,8 @@ struct PostRepository {
                               fans: jsonInt(detail, ["fans"]),
                               bio: jsonStrAllowEmpty(detail, ["bio"]),
                               readme: jsonStrAllowEmpty(detail, ["readme"]),
-                              joinedDays: joinedDays(fromCreatedAt: jsonStr(detail, ["created_at", "createdAt"])),
-                              roles: roleNames(from: detail))
+                              joinedDays: computedDays,
+                              roles: roles)
             } catch { lastError = error }
         }
         // getInfo 三种参数都失败才退回抓主页 HTML；解析不到等级保持 nil，
@@ -1904,10 +1918,13 @@ actor MentionUIDCache {
     func set(_ name: String, _ uid: Int) { cache[name.lowercased()] = uid }
 }
 
-/// 详情作者资料（等级+加入天数+特殊标签，同一 getInfo 请求取齐）。
+/// 详情作者资料（等级+加入天数+注册时间+特殊标签，同一 getInfo 请求取齐）。
 struct AuthorMeta: Codable, Hashable {
     var level: Int
     var joinedDays: Int? = nil
+    /// 原始注册时间（detail.created_at）：缓存读取时按当前时间动态重算
+    /// joinedDays，避免 7 天磁盘缓存导致帖子详情与用户主页天数相差数天。
+    var createdAt: String? = nil
     var roles: [String] = []
 }
 
@@ -1920,12 +1937,28 @@ actor AuthorMetaCache {
     // 当前时间，7 天过期才能真正生效。
     private var cache: [Int: Entry] = [:]
     private var loaded = false
-    private let key = "authorMetaCacheV1"
+    /// 升级至 V2：清掉 V1 写死的静态 joinedDays 旧缓存，统一存 createdAt 动态算天数。
+    private let key = "authorMetaCacheV2"
+    private let legacyKey = "authorMetaCacheV1"
     private struct Entry: Codable { var meta: AuthorMeta; var ts: Double }
     private func isFresh(_ e: Entry, now: Double) -> Bool { now - e.ts < 7 * 86400 }
+
+    /// 读取缓存时按当前时间动态重算加入天数，保证跨天后与用户主页完全一致。
+    private func resolvedMeta(from entry: Entry, now: Double) -> AuthorMeta {
+        var meta = entry.meta
+        if let raw = meta.createdAt, let dynamicDays = joinedDays(fromCreatedAt: raw) {
+            meta.joinedDays = dynamicDays
+        } else if let cachedDays = meta.joinedDays {
+            let elapsedDays = max(0, Int((now - entry.ts) / 86400))
+            meta.joinedDays = cachedDays + elapsedDays
+        }
+        return meta
+    }
+
     private func loadDisk() {
         guard !loaded else { return }
         loaded = true
+        UserDefaults.standard.removeObject(forKey: legacyKey)
         guard let data = UserDefaults.standard.data(forKey: key),
               let raw = try? JSONDecoder().decode([String: Entry].self, from: data) else { return }
         let now = Date().timeIntervalSince1970
@@ -1943,13 +1976,20 @@ actor AuthorMetaCache {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
+    /// 供用户主页实时拉取资料后回写最新元数据，保持详情与主页一致。
+    func update(uid: Int, meta: AuthorMeta) {
+        loadDisk()
+        cache[uid] = Entry(meta: meta, ts: Date().timeIntervalSince1970)
+        saveDisk()
+    }
+
     /// 仅读取内存/磁盘已命中的新鲜缓存，绝不发网络请求（首屏 0ms 快填用）。
     func cachedMetas(for uids: [Int]) -> [Int: AuthorMeta] {
         loadDisk()
         let now = Date().timeIntervalSince1970
         var out: [Int: AuthorMeta] = [:]
         for u in uids {
-            if let e = cache[u], isFresh(e, now: now) { out[u] = e.meta }
+            if let e = cache[u], isFresh(e, now: now) { out[u] = resolvedMeta(from: e, now: now) }
         }
         return out
     }
@@ -1960,7 +2000,7 @@ actor AuthorMetaCache {
         var out: [Int: AuthorMeta] = [:]
         var todo: [Int] = []
         for u in uids {
-            if let e = cache[u], isFresh(e, now: now) { out[u] = e.meta }
+            if let e = cache[u], isFresh(e, now: now) { out[u] = resolvedMeta(from: e, now: now) }
             else { todo.append(u) }
         }
         guard !todo.isEmpty else { return out }
@@ -2001,7 +2041,7 @@ actor AuthorMetaCache {
         var seen = Set<Int>()
         for u in uids where seen.insert(u).inserted {
             if let e = cache[u], isFresh(e, now: now) {
-                cachedOut[u] = e.meta
+                cachedOut[u] = resolvedMeta(from: e, now: now)
             } else {
                 todo.append(u)
             }
