@@ -83,8 +83,8 @@ final class HomeViewModel: ObservableObject {
         if reset { cur.page = 1; cur.ended = false }
         let requestPage = reset ? 1 : (targetPage ?? cur.page)
         let requestSort = sort
-        // 仅冷启动空列表首次加载才阻塞预热首屏头像（同帧同出）；
-        // 已有列表的下拉刷新/切排序/翻页不再等待，头像后台补齐。
+        // 冷启动与前台刷新/切排序均有界预热首屏头像（同帧同出）；
+        // 冷启动预算更长，刷新预算较短（1.6 头像滞后优化文档）。
         let isColdLoad = reset && !cur.loadedOnce && cur.posts.isEmpty && !silent
         if !silent {
             cur.loading = true
@@ -107,14 +107,25 @@ final class HomeViewModel: ObservableObject {
                 if silent && self.sort != requestSort { return false }
 
                 let list = result.posts
-                let firstScreen = (result.pinned + Array(list.prefix(12))).map {
+                let firstScreen = (result.pinned + Array(list.prefix(16))).map {
                     (uid: $0.authorUID, pageURL: $0.avatarURL)
                 }
-                if isColdLoad {
-                    // 冷启动空列表：上屏前预热置顶 + 首屏前 12 条
-                    // 头像（上限 0.55s），文字与头像同一帧同出；
-                    // 刷新/切排序/翻页跳过等待，立刻上屏收转圈。
-                    await ImageLoader.shared.warmUpAvatars(firstScreen, timeout: 0.55)
+                if !silent {
+                    if reset {
+                        // 冷启动、下拉刷新、悬浮刷新、切排序统一预热
+                        // 首屏前 16 条：命中内存/磁盘毫秒级返回；4G
+                        // 弱网下有新头像时最多等待 0.65s/0.90s，让
+                        // 帖子文字与头像尽量同帧上屏。
+                        let budget: TimeInterval = isColdLoad ? 0.90 : 0.65
+                        await ImageLoader.shared.warmUpAvatars(firstScreen, timeout: budget)
+                    } else if !list.isEmpty {
+                        // 翻页新数据上屏前轻量预热前 10 条（上限
+                        // 0.25s），减少底部加载闪占位。
+                        let pageHead = list.prefix(10).map {
+                            (uid: $0.authorUID, pageURL: $0.avatarURL)
+                        }
+                        await ImageLoader.shared.warmUpAvatars(pageHead, timeout: 0.25)
+                    }
                     guard self.generation == gen,
                           self.loadTokens[targetCat] == nextToken,
                           !Task.isCancelled else { return false }
@@ -142,20 +153,19 @@ final class HomeViewModel: ObservableObject {
                 // （原地更新，不改变浏览顺序）。
                 LocalStore.shared.syncHistory(from: result.pinned + list)
 
-                // 后台异步预取头像：冷启动只预取首屏之后；
-                // 刷新/切排序连同首屏未命中一起后台预取，
-                // 翻页预取新页前 8 条（均不阻塞上屏）。
+                // 后台补齐本页剩余帖子头像（静默预热相邻板块时
+                // 连同首屏一起预取，均不阻塞上屏）。
                 let bgBatch: [(uid: Int?, pageURL: String?)]
-                if isColdLoad {
-                    bgBatch = list.dropFirst(12).prefix(16).map {
+                if silent {
+                    bgBatch = (result.pinned + list).map {
                         (uid: $0.authorUID, pageURL: $0.avatarURL)
                     }
                 } else if reset {
-                    bgBatch = firstScreen + list.dropFirst(12).prefix(16).map {
+                    bgBatch = list.dropFirst(16).map {
                         (uid: $0.authorUID, pageURL: $0.avatarURL)
                     }
                 } else {
-                    bgBatch = list.prefix(8).map {
+                    bgBatch = list.dropFirst(10).map {
                         (uid: $0.authorUID, pageURL: $0.avatarURL)
                     }
                 }
@@ -217,6 +227,25 @@ final class HomeViewModel: ObservableObject {
                   self.refreshBanner?.id == banner.id else { return }
             self.refreshBanner = nil
         }
+    }
+
+    /// 滚动前置预取：当前行进入视口时，提前把其后 12 行未命中
+    /// 内存的头像送入独立头像通道，避免快速滑动时滚到眼前才
+    /// 开始下载（1.6 头像滞后优化文档）。
+    func prefetchAvatarsAhead(category cat: Category, current: PostSummary) {
+        let posts = state(for: cat).posts
+        guard let idx = posts.firstIndex(of: current) else { return }
+        let start = idx + 1
+        guard start < posts.count else { return }
+        let end = min(posts.count, start + 12)
+        let upcoming = posts[start..<end].compactMap { post -> (uid: Int?, pageURL: String?)? in
+            if ImageLoader.shared.cachedAvatarSync(uid: post.authorUID, pageURL: post.avatarURL) != nil {
+                return nil
+            }
+            return (uid: post.authorUID, pageURL: post.avatarURL)
+        }
+        guard !upcoming.isEmpty else { return }
+        Task { await ImageLoader.shared.prefetchAvatars(upcoming) }
     }
 
     func loadMoreIfNeeded(category cat: Category, current: PostSummary) async {
@@ -607,6 +636,7 @@ private struct CategoryFeedPage: View {
                             Divider().padding(.leading, 16)
                         }
                         .task {
+                            vm.prefetchAvatarsAhead(category: category, current: post)
                             await vm.loadMoreIfNeeded(category: category,
                                                       current: post)
                         }

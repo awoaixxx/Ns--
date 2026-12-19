@@ -729,6 +729,16 @@ actor ImageLoader {
         return c
     }()
 
+    /// 头像专用内存缓存：与 2400px 正文大图彻底隔离，
+    /// 避免看几张帖子大图就把列表头像全部挤出内存
+    /// （1.6 头像滞后优化文档）。
+    nonisolated let avatarMemory: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 500
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
+
     /// 同步读取内存缓存（key 与 image(url:maxPixel:) 一致）。
     nonisolated func cachedSync(url: String, maxPixel: CGFloat) -> UIImage? {
         memory.object(forKey: "v2|\(url)|\(Int(maxPixel))" as NSString)
@@ -748,7 +758,7 @@ actor ImageLoader {
     /// 不闪默认人像（1.5 头像提速文档）。
     nonisolated func cachedAvatarSync(uid: Int?, pageURL: String?) -> UIImage? {
         guard let key = Self.avatarCacheKey(uid: uid, pageURL: pageURL) else { return nil }
-        return memory.object(forKey: key as NSString)
+        return avatarMemory.object(forKey: key as NSString)
     }
 
     /// 后台预加载正文/Tabs 图片（maxPixel 与 RemoteImageView
@@ -780,6 +790,13 @@ actor ImageLoader {
     private func store(_ img: UIImage, key: String) {
         let cost = Int(img.size.width * img.scale * img.size.height * img.scale) * 4
         memory.setObject(img, forKey: key as NSString, cost: max(1, cost))
+    }
+    private func cachedAvatar(_ key: String) -> UIImage? {
+        avatarMemory.object(forKey: key as NSString)
+    }
+    private func storeAvatar(_ img: UIImage, key: String) {
+        let cost = Int(img.size.width * img.scale * img.size.height * img.scale) * 4
+        avatarMemory.setObject(img, forKey: key as NSString, cost: max(1, cost))
     }
 
     /// 异步清理磁盘缓存：首次加载时查一次，之后每写 20 个文件查一次。
@@ -888,9 +905,9 @@ actor ImageLoader {
         guard !candidates.isEmpty,
               let key = Self.avatarCacheKey(uid: uid, pageURL: pageURL) else { return nil }
         scheduleDiskCleanupIfNeeded()
-        if let m = cached(key) { return m }
+        if let m = cachedAvatar(key) { return m }
         if let t = inflight[key] { return await t.value }
-        let targetMaxPixel = max(256, maxPixel)
+        let targetMaxPixel = max(160, maxPixel)
         let dir = diskDir
         let task = Task<UIImage?, Never> {
             await self.loadAvatar(key: key, candidates: candidates, maxPixel: targetMaxPixel, dir: dir)
@@ -901,12 +918,19 @@ actor ImageLoader {
         return result
     }
 
-    /// 预取列表头像：前 12 条高优（首屏优先），其余低优，
-    /// 上限 24 条，避免预取抢占首屏可见头像（1.5 文档）。
+    /// 预取列表头像：前 16 条高优（覆盖首屏及紧邻行），其余低优，
+    /// 上限 36 条（覆盖整页 30 条 + 置顶），按缓存 key 去重
+    /// （1.6 头像滞后优化文档）。
     func prefetchAvatars(_ items: [(uid: Int?, pageURL: String?)]) {
-        for (idx, item) in items.prefix(24).enumerated() {
-            if cachedAvatarSync(uid: item.uid, pageURL: item.pageURL) != nil { continue }
-            let prio: TaskPriority = idx < 12 ? .userInitiated : .utility
+        var seen = Set<String>()
+        var queued = 0
+        for item in items {
+            guard queued < 36 else { break }
+            guard let key = Self.avatarCacheKey(uid: item.uid, pageURL: item.pageURL),
+                  seen.insert(key).inserted else { continue }
+            if avatarMemory.object(forKey: key as NSString) != nil { continue }
+            let prio: TaskPriority = queued < 16 ? .userInitiated : .utility
+            queued += 1
             Task.detached(priority: prio) {
                 _ = await ImageLoader.shared.avatar(uid: item.uid, pageURL: item.pageURL)
             }
@@ -928,7 +952,7 @@ actor ImageLoader {
         for item in items {
             guard let key = Self.avatarCacheKey(uid: item.uid, pageURL: item.pageURL),
                   seen.insert(key).inserted else { continue }
-            if memory.object(forKey: key as NSString) != nil { continue }
+            if avatarMemory.object(forKey: key as NSString) != nil { continue }
             pending.append(item)
         }
         guard !pending.isEmpty else { return }
@@ -972,7 +996,7 @@ actor ImageLoader {
         }.value
 
         if let diskImage {
-            store(diskImage, key: key)
+            storeAvatar(diskImage, key: key)
             return diskImage
         }
 
@@ -991,7 +1015,7 @@ actor ImageLoader {
                 }.value
                 if let decoded {
                     scheduleDiskCleanupIfNeeded(afterWrite: true)
-                    store(decoded, key: key)
+                    storeAvatar(decoded, key: key)
                     return decoded
                 }
             }
@@ -1176,6 +1200,7 @@ actor ImageLoader {
     /// 换头像后清掉该 uid 的内存+磁盘缓存，下次显示重新拉新头像。
     func invalidateAvatar(uid: Int) {
         let key = "avatar-uid-\(uid)"
+        avatarMemory.removeObject(forKey: key as NSString)
         memory.removeObject(forKey: key as NSString)
         let file = diskDir.appendingPathComponent(
             SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img")
@@ -1188,6 +1213,7 @@ actor ImageLoader {
         // silently until relaunch and avatars stop being cached.
         try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
         memory.removeAllObjects()
+        avatarMemory.removeAllObjects()
     }
 }
 
@@ -1292,7 +1318,10 @@ final class SVGAvatarRenderer: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            // 头像（forceSquare）内联 base64 且尺寸固定，等待缩短；
+            // 正文非正方形 SVG 保持 120ms（1.6 头像滞后优化文档）。
+            let delayNs: UInt64 = self.forceSquare ? 40_000_000 : 120_000_000
+            try? await Task.sleep(nanoseconds: delayNs)
             guard let wv = self.webView, !self.finished else { return }
 
             if !self.forceSquare && self.knownSize == nil {
