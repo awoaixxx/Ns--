@@ -2817,46 +2817,71 @@ enum MarkdownRender {
                 }
                 out.append(ContentBlock(kind: .table, text: tableLines.joined(separator: "\n")))
             }
-            else if let parsedImg = linkedOrPlainImage(in: t) {
-                let textOnly = t
-                    .replacingOccurrences(of: #"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)"#,
-                                          with: "", options: .regularExpression)
-                    .replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#,
-                                          with: "", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespaces)
-                if !textOnly.isEmpty { out.append(ContentBlock(kind: .paragraph, text: textOnly)) }
-                let low = parsedImg.imageURL.lowercased()
-                out.append(ContentBlock(kind: .image, text: "",
-                                        imageURL: parsedImg.imageURL,
-                                        sticker: low.contains("/sticker/")
-                                            || low.contains("/emoji/"),
-                                        linkURL: parsedImg.linkURL))
+            else if let extracted = extractImages(in: t), !extracted.images.isEmpty {
+                if !extracted.remainingText.isEmpty {
+                    out.append(ContentBlock(kind: .paragraph, text: extracted.remainingText))
+                }
+                for item in extracted.images {
+                    let low = item.imageURL.lowercased()
+                    out.append(ContentBlock(kind: .image, text: "",
+                                            imageURL: item.imageURL,
+                                            sticker: low.contains("/sticker/")
+                                                || low.contains("/emoji/"),
+                                            linkURL: item.linkURL))
+                }
             }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }
         }
         return out
     }
-    /// 本地 Markdown 预览图片：优先 [![alt](img)](link) 带
-    /// 链接形态，其次普通 ![alt](img)（1.5）。
-    private static func linkedOrPlainImage(in t: String) -> (imageURL: String, linkURL: String?)? {
-        let ns = t as NSString
-        if let re = try? NSRegularExpression(
-            pattern: #"\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)"#),
-           let m = re.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
-           m.range(at: 1).location != NSNotFound,
-           m.range(at: 2).location != NSNotFound {
-            let img = ns.substring(with: m.range(at: 1))
-                .trimmingCharacters(in: .whitespaces)
-            let link = ns.substring(with: m.range(at: 2))
-                .trimmingCharacters(in: .whitespaces)
-            if !img.isEmpty { return (img, link.isEmpty ? nil : link) }
+
+    /// 本地 Markdown / 个人主页 Readme 图片提取：
+    /// 按出现顺序提取单行内的全部图片（支持 [![alt](img)](link)、![alt](img)、
+    /// <a href="..."><img src="..."></a> 与 <img src="...">），并清理剥离后的空容器标签。
+    private static func extractImages(in line: String) -> (images: [(imageURL: String, linkURL: String?)], remainingText: String)? {
+        let pattern = #"\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)|!\[[^\]]*\]\(([^)\s]+)\)|<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*<img\b[^>]*src=["']([^"']+)["'][^>]*\/?>\s*</a>|<img\b[^>]*src=["']([^"']+)["'][^>]*\/?>"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
         }
-        guard let open = t.range(of: "!["),
-              let mid = t.range(of: "](", range: open.upperBound..<t.endIndex),
-              let close = t.range(of: ")", range: mid.upperBound..<t.endIndex) else { return nil }
-        let url = String(t[mid.upperBound..<close.lowerBound])
-            .trimmingCharacters(in: .whitespaces)
-        return url.isEmpty ? nil : (url, nil)
+        let ns = line as NSString
+        let matches = re.matches(in: line, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return nil }
+
+        var images: [(imageURL: String, linkURL: String?)] = []
+        for m in matches {
+            if m.range(at: 1).location != NSNotFound {
+                let img = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                let link = m.range(at: 2).location != NSNotFound
+                    ? ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+                    : ""
+                if !img.isEmpty { images.append((img, link.isEmpty ? nil : link)) }
+            } else if m.range(at: 3).location != NSNotFound {
+                let img = ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
+                if !img.isEmpty { images.append((img, nil)) }
+            } else if m.range(at: 5).location != NSNotFound {
+                let link = m.range(at: 4).location != NSNotFound
+                    ? ns.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespaces)
+                    : ""
+                let img = ns.substring(with: m.range(at: 5)).trimmingCharacters(in: .whitespaces)
+                if !img.isEmpty { images.append((img, link.isEmpty ? nil : link)) }
+            } else if m.range(at: 6).location != NSNotFound {
+                let img = ns.substring(with: m.range(at: 6)).trimmingCharacters(in: .whitespaces)
+                if !img.isEmpty { images.append((img, nil)) }
+            }
+        }
+        guard !images.isEmpty else { return nil }
+
+        var remaining = re.stringByReplacingMatches(
+            in: line,
+            range: NSRange(location: 0, length: ns.length),
+            withTemplate: ""
+        )
+        // 清理常见 HTML 图片居中包裹标签，避免仅含 HTML 卡片的行残留裸标签文字
+        remaining = remaining
+            .replacingOccurrences(of: #"</?(?:p|div|center|span|br)\b[^>]*>"#,
+                                  with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (images, remaining)
     }
     private static func isTabsStart(_ t: String) -> Bool {
         guard t.hasPrefix("::::") else { return false }

@@ -2044,7 +2044,20 @@ SOFTWARE.
   原生，动图内联与图片灯箱不变。长图/PDF drawBlocks
   补 .embed 分支输出 [平台] 原视频链接，图片收集排除
   嵌入地址。
+- 用户主页 Readme 访客卡片/图片不显示修复（sry 文档，
+  2026-12-19）：主页概况 readme 由 RichTextView 纯富
+  文本改为 BlocksView(blocks: MarkdownRender.blocks)
+  块级渲染，与帖子正文同一套（图片/带链接图片/标题/
+  列表/引用/表格/折叠/Callout/@提及/站内帖跳转），
+  不再把 ![alt](url) 退化成 alt 文字。MarkdownRender
+  图片提取由 linkedOrPlainImage 单图升级为
+  extractImages：按顺序提取单行全部图片
+  （[![alt](img)](link)、![alt](img)、
+  <a href><img src></a>、<img src>），剩余文字作段落
+  在前，剥离 p/div/center/span/br 空容器标签不残留
+  裸 HTML。编辑器预览共用同一提取，带链接图片单击
+  跳转/长按菜单不变。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
-  Referer 防盗链、PiP/全屏与滚动流畅度，未真机测过，
-  以真机为准。
+  Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
+  真实主页 readme 卡片数据，未真机测过，以真机为准。

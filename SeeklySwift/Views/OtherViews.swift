@@ -2363,9 +2363,12 @@ struct UserProfileView: View {
                              onPost: { target = .post(pid: $0) })
             }
             if let readme = user?.readme, !readme.isEmpty {
-                RichTextView(text: readme, fontSize: 14, color: .secondary,
-                             onMention: { target = .mention(uid: $0, name: $1) },
-                             onPost: { target = .post(pid: $0) })
+                // Readme 用块级渲染（与帖子正文同一套）：访客卡/
+                // IP 卡等图片、带链接图片、表格/折叠都能显示，
+                // 纯富文本会把 ![alt](url) 退化成 alt 文字（1.6）。
+                BlocksView(blocks: MarkdownRender.blocks(readme),
+                           onMention: { target = .mention(uid: $0, name: $1) },
+                           onPost: { target = .post(pid: $0) })
             }
             if (user?.bio ?? "").isEmpty && (user?.signature ?? "").isEmpty
                 && (user?.readme ?? "").isEmpty && !loading {
