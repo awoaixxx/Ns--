@@ -114,7 +114,7 @@ struct ContentTab: Identifiable, Hashable {
 }
 
 struct ContentBlock: Identifiable, Hashable {
-    enum Kind: Hashable { case paragraph, heading(Int), code, ansiCode, quote, image, video, embed, table, listItem, divider, taskItem(Bool), details(String), callout(String), tabs([ContentTab]) }
+    enum Kind: Hashable { case paragraph, heading(Int), code, ansiCode, quote, image, video, embed, vote(Int), table, listItem, divider, taskItem(Bool), details(String), callout(String), tabs([ContentTab]) }
     var id = UUID()
     var kind: Kind
     var text: String
@@ -541,4 +541,37 @@ func englishRelative(_ raw: String) -> String {
         if let d = df.date(from: String(s.prefix(19))) { return relative(d) }
     }
     return s
+}
+
+/// 帖子内嵌投票（GET /api/vote/info/{id}）。
+/// 投票状态与票数因当前登录账号而异，不落本地持久化缓存，每次现拉。
+struct VoteInfo: Identifiable, Hashable {
+    var id: Int
+    var title: String
+    var ownerUID: Int
+    var isPublic: Bool
+    var locked: Bool
+    var multiple: Bool
+    var items: [VoteOption]
+
+    /// 当前账号是否已投过票。
+    var hasVoted: Bool { items.contains { $0.voted } }
+
+    /// 总票数：任一选项未下发 count 时返回 nil（未投票前服务端隐藏票数，不伪造 0）。
+    var totalCount: Int? {
+        var sum = 0
+        for item in items {
+            guard let c = item.count else { return nil }
+            sum += c
+        }
+        return sum
+    }
+}
+
+struct VoteOption: Identifiable, Hashable {
+    var id: Int          // vote_item_id
+    var text: String
+    var voted: Bool
+    var count: Int?      // 未投票前为 nil
+    var voters: [Int] = []
 }

@@ -822,6 +822,7 @@ struct PostRow: View {
         } preview: {
             PostLongPressPreviewView(summary: post)
                 .environmentObject(settings)
+                .environmentObject(SessionStore.shared)
                 .environmentObject(LocalStore.shared)
         }
     }
@@ -1055,6 +1056,8 @@ struct BlocksView: View {
                             onOpenLink: { handleLink($0) }
                         )
                     }
+                case .vote(let voteID):
+                    VoteCardView(voteID: voteID)
                 case .table:
                     MarkdownTableBlockView(raw: b.text,
                                            onOpenLink: { handleLink($0) })
@@ -1133,6 +1136,8 @@ struct BlocksView: View {
                 case .text(let t):
                     richView(RichTextStyle.attributed(t, mentions: b.mentions),
                              size: size, color: color)
+                case .vote(let voteID):
+                    VoteCardView(voteID: voteID)
                 case .image(let u, let link):
                     let low = u.lowercased()
                     RemoteImageView(url: u,
@@ -1147,6 +1152,7 @@ struct BlocksView: View {
     private enum BodySegment {
         case text(String)
         case image(String, linkURL: String?)
+        case vote(Int)
     }
     private static func bodySegments(_ text: String) -> [BodySegment] {
         var out: [BodySegment] = []
@@ -1173,6 +1179,37 @@ struct BlocksView: View {
                 if !imgU.isEmpty {
                     flush()
                     out.append(.image(imgU, linkURL: linkU.isEmpty ? nil : linkU))
+                    continue
+                }
+            }
+            // 折叠/Callout 内的投票标记拆成投票卡片，不漏裸文本（1.6）。
+            if t.lowercased().contains("nsapp://vote"),
+               let voteRe = try? NSRegularExpression(
+                   pattern: #"(?:\[[^\]]*\]\(\s*nsapp://vote\?id=(\d+)[^)]*\)|nsapp://vote\?id=(\d+))"#,
+                   options: [.caseInsensitive]) {
+                let vns = t as NSString
+                let vmatches = voteRe.matches(in: t, range: NSRange(location: 0, length: vns.length))
+                if !vmatches.isEmpty {
+                    flush()
+                    var cursor = 0
+                    for m in vmatches {
+                        if m.range.location > cursor {
+                            let before = vns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !before.isEmpty { out.append(.text(before)) }
+                        }
+                        let idRange = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+                        if idRange.location != NSNotFound,
+                           let voteID = Int(vns.substring(with: idRange)), voteID > 0 {
+                            out.append(.vote(voteID))
+                        }
+                        cursor = m.range.location + m.range.length
+                    }
+                    if cursor < vns.length {
+                        let tail = vns.substring(from: cursor)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !tail.isEmpty { out.append(.text(tail)) }
+                    }
                     continue
                 }
             }
@@ -1677,6 +1714,248 @@ private struct InlineEmbedWebView: UIViewRepresentable {
         // 离屏/切页拆除时停播释放，避免滑走后仍出声。
         wv.stopLoading()
         wv.loadHTMLString("", baseURL: nil)
+    }
+}
+
+// MARK: - 帖子内嵌投票卡片（nsapp://vote?id=N，1.6）
+
+/// 支持单选/多选提交、已投/锁定结果进度条展示与失败重试。
+/// 未投票前服务端不下发 count，不伪造 0 票；提交失败显示
+/// 真实错误不假成功，成功后重新拉取票数。
+struct VoteCardView: View {
+    let voteID: Int
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var session: SessionStore
+    @State private var info: VoteInfo?
+    @State private var loading = true
+    @State private var errorMsg: String?
+    @State private var selectedIDs: Set<Int> = []
+    @State private var submitting = false
+    @State private var submitError: String?
+    @State private var retryTick = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let info {
+                loadedCard(info)
+            } else if loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在加载投票 #\(voteID)…")
+                        .font(settings.font(14))
+                        .foregroundColor(Color.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 14)
+            } else {
+                VStack(spacing: 8) {
+                    Text(errorMsg ?? "投票加载失败")
+                        .font(settings.font(13))
+                        .foregroundColor(Color.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") { retryTick += 1 }
+                        .font(settings.font(13, weight: .semibold))
+                        .foregroundColor(settings.accent)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+            }
+        }
+        .padding(14)
+        .background(Color.secondary.opacity(0.06))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.secondary.opacity(0.16), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // 切号后投票状态因账号而异，task id 带 currentID 自动重拉。
+        .task(id: "\(voteID)-\(retryTick)-\(session.currentID)") {
+            await loadVote()
+        }
+    }
+
+    @ViewBuilder
+    private func loadedCard(_ info: VoteInfo) -> some View {
+        let canVote = !info.hasVoted && !info.locked
+        let showResults = info.hasVoted || info.locked || info.totalCount != nil
+        header(info)
+        VStack(spacing: 8) {
+            ForEach(info.items) { item in
+                if canVote {
+                    selectableRow(item: item, multiple: info.multiple)
+                } else {
+                    resultRow(item: item, total: showResults ? info.totalCount : nil)
+                }
+            }
+        }
+        if let submitError {
+            Text(submitError)
+                .font(settings.font(12.5))
+                .foregroundColor(Color.red)
+        }
+        if canVote {
+            submitButton
+        }
+        footer(info)
+    }
+
+    private func header(_ info: VoteInfo) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(info.title)
+                    .font(settings.font(16, weight: .semibold))
+                    .foregroundColor(Color.primary)
+                Spacer(minLength: 4)
+                Text(info.multiple ? "可多选" : "单选")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(settings.accent)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(settings.accent.opacity(0.12))
+                    .cornerRadius(5)
+                if info.locked {
+                    Text("已锁定")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Color.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12))
+                        .cornerRadius(5)
+                }
+            }
+            Divider()
+        }
+    }
+
+    private func selectableRow(item: VoteOption, multiple: Bool) -> some View {
+        let isSelected = selectedIDs.contains(item.id)
+        return Button {
+            if multiple {
+                if isSelected { _ = selectedIDs.remove(item.id) }
+                else { _ = selectedIDs.insert(item.id) }
+            } else {
+                selectedIDs = [item.id]
+            }
+            submitError = nil
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: multiple
+                      ? (isSelected ? "checkmark.square.fill" : "square")
+                      : (isSelected ? "largecircle.fill.circle" : "circle"))
+                    .font(.system(size: 18))
+                    .foregroundColor(isSelected ? settings.accent : Color.secondary)
+                Text(item.text)
+                    .font(settings.font(15))
+                    .foregroundColor(Color.primary)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+            .background(isSelected ? settings.accent.opacity(0.08)
+                                   : Color(.systemBackground).opacity(0.7))
+            .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+        .disabled(submitting)
+    }
+
+    private var submitButton: some View {
+        Button {
+            Task { await submit() }
+        } label: {
+            HStack(spacing: 6) {
+                if submitting { ProgressView().controlSize(.small).tint(Color.white) }
+                Text(submitting ? "提交中…" : "提交投票")
+                    .font(settings.font(14, weight: .semibold))
+            }
+            .foregroundColor(Color.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(selectedIDs.isEmpty || submitting
+                        ? Color.secondary.opacity(0.35) : settings.accent)
+            .cornerRadius(10)
+        }
+        .buttonStyle(.plain)
+        .disabled(selectedIDs.isEmpty || submitting)
+    }
+
+    private func footer(_ info: VoteInfo) -> some View {
+        HStack {
+            Text(verbatim: "nsapp://vote?id=\(info.id)（\(info.isPublic ? "公开投票" : "匿名投票")）")
+            Spacer()
+            if let total = info.totalCount {
+                Text(verbatim: "共 \(total) 票")
+            }
+        }
+        .font(.system(size: 11.5))
+        .foregroundColor(Color.secondary)
+    }
+
+    private func resultRow(item: VoteOption, total: Int?) -> some View {
+        let ratio: Double = {
+            guard let c = item.count, let t = total, t > 0 else { return 0 }
+            return min(1, max(0, Double(c) / Double(t)))
+        }()
+        return ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill((item.voted ? settings.accent : Color.secondary).opacity(0.14))
+                    .frame(width: geo.size.width * ratio)
+            }
+            HStack(spacing: 8) {
+                if item.voted {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundColor(settings.accent)
+                }
+                Text(item.text)
+                    .font(settings.font(14.5, weight: item.voted ? .semibold : .regular))
+                    .foregroundColor(Color.primary)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if let c = item.count {
+                    let pct = (total ?? 0) > 0 ? Int((ratio * 100).rounded()) : 0
+                    Text(verbatim: "\(c) 票 (\(pct)%)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(item.voted ? settings.accent : Color.secondary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 9)
+        }
+        .background(Color(.systemBackground).opacity(0.7))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func loadVote() async {
+        loading = true
+        errorMsg = nil
+        selectedIDs.removeAll()
+        submitError = nil
+        do {
+            let fresh = try await ActionRepository().voteInfo(id: voteID)
+            guard !Task.isCancelled else { return }
+            info = fresh
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMsg = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func submit() async {
+        guard session.isLoggedIn else {
+            submitError = "请先登录后再投票"
+            return
+        }
+        guard !selectedIDs.isEmpty, !submitting else { return }
+        submitting = true
+        submitError = nil
+        defer { submitting = false }
+        do {
+            try await ActionRepository().submitVote(itemIDs: selectedIDs.sorted())
+            selectedIDs.removeAll()
+            info = try await ActionRepository().voteInfo(id: voteID)
+        } catch {
+            submitError = error.localizedDescription
+        }
     }
 }
 
@@ -2830,9 +3109,53 @@ enum MarkdownRender {
                                             linkURL: item.linkURL))
                 }
             }
+            else if t.lowercased().contains("nsapp://vote") {
+                // 本地 Markdown 预览（编辑器/Readme）同样拆投票
+                // 卡片，与详情一致，不显示裸标记（1.6）。
+                out.append(contentsOf: voteSplitBlocks(t))
+            }
             else { out.append(ContentBlock(kind: .paragraph, text: t)) }
         }
         return out
+    }
+
+    /// 把一行里的 nsapp://vote?id=N 拆成段落 + .vote 块。
+    private static func voteSplitBlocks(_ t: String) -> [ContentBlock] {
+        let pattern = #"(?:\[[^\]]*\]\(\s*nsapp://vote\?id=(\d+)[^)]*\)|nsapp://vote\?id=(\d+))"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return [ContentBlock(kind: .paragraph, text: t)]
+        }
+        let ns = t as NSString
+        let matches = re.matches(in: t, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return [ContentBlock(kind: .paragraph, text: t)]
+        }
+        var blocks: [ContentBlock] = []
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                let before = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !before.isEmpty {
+                    blocks.append(ContentBlock(kind: .paragraph, text: before))
+                }
+            }
+            let idRange = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+            if idRange.location != NSNotFound,
+               let voteID = Int(ns.substring(with: idRange)), voteID > 0 {
+                blocks.append(ContentBlock(kind: .vote(voteID),
+                                           text: "nsapp://vote?id=\(voteID)"))
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty {
+                blocks.append(ContentBlock(kind: .paragraph, text: tail))
+            }
+        }
+        return blocks
     }
 
     /// 本地 Markdown / 个人主页 Readme 图片提取：

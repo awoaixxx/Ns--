@@ -2084,9 +2084,31 @@ SOFTWARE.
   不变。LocalStore.recordView 入历史前清掉
   targetFloor/rowKey 瞬态字段，历史记录重开同帖不
   误跳旧楼层。
+- 帖子内嵌投票 nsapp://vote?id= 显示与投票交互
+  （sry 文档，2026-12-20）：此前详情只显示裸文本
+  nsapp://vote?id=N、数据层只有创建投票。ContentBlock
+  .Kind 新增 vote(voteID)，解析层 add() 对段落拆分
+  裸文本与 Markdown 链接两种标记、前后文字保留；
+  折叠/Callout 内与本地 Markdown 预览（编辑器/
+  Readme）同样拆投票卡片不漏裸文本。数据层新增
+  voteInfo（GET /api/vote/info/{id}，x-dynamic-sign
+  签名 body 为空串）与 submitVote（POST
+  /api/vote/voteforitem，{"ids":[...]} 单选也传数组，
+  签名与发送同一份 sortedKeys JSON），失败抛真实
+  错误不假成功。未投票前服务端不下发 count，保留
+  nil 不伪造 0 票，总票数任一缺失即 nil。渲染层
+  VoteCardView：标题+单选/可多选/已锁定徽标、选项
+  单选多选勾选、提交按钮（未登录提示登录、防重复
+  提交）、已投/锁定结果进度条+票数百分比+已选勾选、
+  底栏公开/匿名与总票数、加载失败重试；切号按
+  currentID 自动重拉投票状态。长按预览补注入
+  SessionStore 防投票卡缺环境崩溃。创建投票既有
+  流程不变。长图/PDF drawBlocks 补 .vote 输出
+  [投票] nsapp://vote?id=N。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
   Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
   真实主页 readme 卡片数据、真机弱网下头像同帧/滚动
-  预取效果与主页评论点跳楼层定位，未真机测过，
+  预取效果、主页评论点跳楼层定位与真实投票接口
+  （读取/提交/票数下发时机），未真机测过，
   以真机为准。

@@ -1109,6 +1109,104 @@ struct ActionRepository {
         throw NSErr.msg("投票已提交但未返回投票编号")
     }
 
+    private static func jsonBool(_ d: [String: Any], _ key: String) -> Bool {
+        if let b = d[key] as? Bool { return b }
+        if let n = d[key] as? Int { return n != 0 }
+        if let s = d[key] as? String {
+            return s.lowercased() == "true" || s == "1"
+        }
+        return false
+    }
+
+    /// 获取投票详情：GET /api/vote/info/{id}（需 x-dynamic-sign，
+    /// GET 时签名 body 为空串，未登录也可读；未投票前 items
+    /// 不下发 count，保留 nil 不伪造 0）。
+    func voteInfo(id: Int) async throws -> VoteInfo {
+        let path = "/api/vote/info/\(id)"
+        let sign = DynamicSign.sign(method: "GET", url: NSConfig.base + path, body: "")
+        let extra: [String: String] = [
+            "Accept": "application/json",
+            "Referer": "\(NSConfig.base)/",
+            "X-Requested-With": "XMLHttpRequest",
+            "x-dynamic-sign": sign
+        ]
+        let (data, status) = try await HTTPClient.shared.request(
+            path, method: "GET", body: nil, extra: extra)
+        let text = String(decoding: data, as: UTF8.self)
+        if HTTPClient.isCloudflare(text, status: status) {
+            throw NSErr.cloudflare
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSErr.http(status, text)
+        }
+        try checkSuccess(obj)
+        if status >= 400 {
+            throw NSErr.http(status, jsonStr(obj, ["message", "msg", "error"]) ?? text)
+        }
+        guard let vote = obj["vote"] as? [String: Any] else {
+            throw NSErr.msg("投票数据格式异常")
+        }
+        let rawItems = vote["items"] as? [[String: Any]] ?? []
+        let options: [VoteOption] = rawItems.compactMap { item in
+            guard let itemID = jsonInt(item, ["vote_item_id", "voteItemId", "id"]) else { return nil }
+            let optText = jsonStrAllowEmpty(item, ["text", "title", "name"]) ?? ""
+            let voted = Self.jsonBool(item, "voted")
+            // 未投票前服务端不返回 count 字段，保留为 nil 不伪造 0
+            let count = jsonInt(item, ["count"])
+            let voters: [Int] = (item["voters"] as? [Any] ?? []).compactMap { v in
+                if let i = v as? Int { return i }
+                if let s = v as? String { return Int(s) }
+                return nil
+            }
+            return VoteOption(id: itemID, text: optText, voted: voted, count: count, voters: voters)
+        }
+        return VoteInfo(
+            id: jsonInt(vote, ["id"]) ?? id,
+            title: jsonStr(vote, ["title"]) ?? "投票 #\(id)",
+            ownerUID: jsonInt(vote, ["uid", "owner_uid"]) ?? 0,
+            isPublic: Self.jsonBool(vote, "isPublic"),
+            locked: Self.jsonBool(vote, "locked"),
+            multiple: Self.jsonBool(vote, "multiple"),
+            items: options
+        )
+    }
+
+    /// 提交投票：POST /api/vote/voteforitem，body {"ids":[...]}
+    /// （单选也传单元素数组），需 x-dynamic-sign，签名与发送
+    /// 用同一份 sortedKeys JSON 字节。失败抛真实错误不假成功。
+    func submitVote(itemIDs: [Int]) async throws {
+        guard !itemIDs.isEmpty else { throw NSErr.msg("请先选择投票选项") }
+        let path = "/api/vote/voteforitem"
+        let payload: [String: Any] = ["ids": itemIDs]
+        let bodyData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        let bodyStr = String(decoding: bodyData, as: UTF8.self)
+        let sign = DynamicSign.sign(method: "POST", url: NSConfig.base + path, body: bodyStr)
+        let extra: [String: String] = [
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Referer": "\(NSConfig.base)/",
+            "Origin": NSConfig.base,
+            "X-Requested-With": "XMLHttpRequest",
+            "x-dynamic-sign": sign
+        ]
+        let (data, status) = try await HTTPClient.shared.request(
+            path, method: "POST", body: bodyData, extra: extra)
+        let text = String(decoding: data, as: UTF8.self)
+        if HTTPClient.isCloudflare(text, status: status) {
+            throw NSErr.cloudflare
+        }
+        if status == 401 { throw NSErr.notLoggedIn }
+        // 优先解析 JSON 里的真实错误文案（403/422/500 均带 message）
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            try checkSuccess(obj)
+            if status >= 400 {
+                throw NSErr.http(status, jsonStr(obj, ["message", "msg", "error"]) ?? text)
+            }
+            return
+        }
+        if status >= 400 { throw NSErr.http(status, text) }
+    }
+
     /// 星辰记录：GET /api/stardust/list?member_id=&count=20&before_id=cursor
     /// （对照 NS Connect loadStardust，cursor 分页不能用页码代替）。
     func stardustRecords(uid: Int, beforeID: Int? = nil)

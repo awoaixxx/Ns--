@@ -2400,6 +2400,11 @@ private enum PostPDFExporter {
                                      color: .secondaryLabel, indent: indent,
                                      spacingAfter: 8)
                         }
+                    case .vote(let voteID):
+                        drawText("[投票] nsapp://vote?id=\(voteID)",
+                                 font: .systemFont(ofSize: 12),
+                                 color: .secondaryLabel, indent: indent,
+                                 spacingAfter: 8)
                     }
                 }
             }

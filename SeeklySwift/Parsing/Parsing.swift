@@ -533,8 +533,47 @@ enum HTMLParse {
                  imageURL: String? = nil, linkURL: String? = nil) {
             let ms: [Mention]
             switch kind {
-            case .code, .ansiCode, .table, .tabs: ms = []
+            case .code, .ansiCode, .table, .tabs, .vote: ms = []
             default: ms = el.map { mentions(in: $0) } ?? []
+            }
+            // 帖子内嵌投票 nsapp://vote?id=N（裸文本与 Markdown
+            // 链接两种写法）：从段落中拆出独立 .vote 块渲染投票
+            // 卡片，前后普通文字保留为段落（1.6）。
+            if case .paragraph = kind, text.lowercased().contains("nsapp://vote") {
+                let pattern = #"(?:\[[^\]]*\]\(\s*nsapp://vote\?id=(\d+)[^)]*\)|nsapp://vote\?id=(\d+))"#
+                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    let ns = text as NSString
+                    let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+                    if !matches.isEmpty {
+                        var cursor = 0
+                        for m in matches {
+                            if m.range.location > cursor {
+                                let before = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !before.isEmpty {
+                                    out.append(ContentBlock(kind: .paragraph, text: before,
+                                                            imageURL: imageURL, linkURL: linkURL, mentions: ms))
+                                }
+                            }
+                            let idRange = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
+                            if idRange.location != NSNotFound,
+                               let voteID = Int(ns.substring(with: idRange)), voteID > 0 {
+                                out.append(ContentBlock(kind: .vote(voteID),
+                                                        text: "nsapp://vote?id=\(voteID)"))
+                            }
+                            cursor = m.range.location + m.range.length
+                        }
+                        if cursor < ns.length {
+                            let tail = ns.substring(from: cursor)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !tail.isEmpty {
+                                out.append(ContentBlock(kind: .paragraph, text: tail,
+                                                        imageURL: imageURL, linkURL: linkURL, mentions: ms))
+                            }
+                        }
+                        return
+                    }
+                }
             }
             out.append(ContentBlock(kind: kind, text: text, imageURL: imageURL,
                                     linkURL: linkURL, mentions: ms))
