@@ -2327,11 +2327,41 @@ enum RichLink {
     /// .destination 第一步 URL(string:relativeTo:baseURL)），
     /// /space/{uid}、space/{name}、post-{id}、//www.nodeseek.com/…
     /// 统一成绝对 URL 再判定，不靠字符串前缀猜形态。
-    static func resolved(_ link: String) -> URL? {
-        let t = link.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// 规范化任意链接字符串：补全 // 协议、处理含中文/空格的
+    /// 未编码 URL、识别漏写 https:// 的外站域名（避免误拼到
+    /// nodeseek.com 域名下进站内 WebView 白屏）。
+    static func normalizedURL(from raw: String) -> URL? {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
-        if t.hasPrefix("//") { return URL(string: "https:" + t) }
+        if t.hasPrefix("//") {
+            t = "https:" + t
+        } else if !t.contains("://"), !t.hasPrefix("/"), !t.hasPrefix("#"),
+                  !t.hasPrefix("mailto:"), !t.hasPrefix("tel:") {
+            let firstSeg = t.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            let lowerFirst = firstSeg.lowercased()
+            let isNSRelative = lowerFirst.hasPrefix("post-")
+                || lowerFirst == "space" || lowerFirst == "member"
+                || lowerFirst == "jump" || lowerFirst == "lucky"
+            if !isNSRelative, firstSeg.contains("."), !firstSeg.hasPrefix(".") {
+                t = "https://" + t
+            }
+        }
+        if let u = URL(string: t), u.scheme != nil {
+            return u
+        }
+        // 已含 %XX 时避免二次编码：先解码再按合法字符集统一编码
+        // （中文文件名/空格在此补编码，Safari 才打得开）。
+        let decoded = t.removingPercentEncoding ?? t
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.insert(charactersIn: "#[]@!$&'()*+,;=:/?")
+        if let encoded = decoded.addingPercentEncoding(withAllowedCharacters: allowed),
+           let u = URL(string: encoded), u.scheme != nil {
+            return u
+        }
         return URL(string: t, relativeTo: URL(string: NSConfig.base + "/"))?.absoluteURL
+    }
+    static func resolved(_ link: String) -> URL? {
+        normalizedURL(from: link)
     }
     /// 照 NS Connect NodeSeekSite.isNodeSeekHost：本域或子域，
     /// 不认 evilnodeseek.com 这类后缀冒充。
@@ -2371,8 +2401,7 @@ enum RichLink {
             }
             return .handled
         }
-        guard let resolved = URL(string: url.relativeString,
-                                 relativeTo: URL(string: NSConfig.base + "/"))?.absoluteURL
+        guard let resolved = normalizedURL(from: url.relativeString)
         else { return nil }
         guard isInternalHost(resolved) else { return nil }
         let path = resolved.path
@@ -2382,8 +2411,9 @@ enum RichLink {
         if path == "/jump" {
             let to = URLComponents(url: resolved, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "to" }?.value
-            if let to, let target = URL(string: to),
-               target.scheme == "http" || target.scheme == "https" {
+            if let to, let target = normalizedURL(from: to),
+               let scheme = target.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
                 ExternalLinkOpener.open(target)
             } else {
                 ExternalLinkOpener.open(resolved)
@@ -2781,6 +2811,15 @@ struct RichTextUIView: UIViewRepresentable {
                                  .underlineStyle: linkUnderline
                                      ? NSUnderlineStyle.single.rawValue : 0]
         tv.delegate = context.coordinator
+        // 短链接/特殊 URL 在 ScrollView 里可能不触发 UITextView
+        // 链接委托（渲染成橙色却点不动）：挂不拦截滚动与选字的
+        // tap 兜底，Coordinator 内精确命中字符 + 0.35s 去重，
+        // 与委托回调不会双触发。
+        let tap = UITapGestureRecognizer(target: context.coordinator,
+                                         action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+        tv.addGestureRecognizer(tap)
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return tv
     }
@@ -2813,13 +2852,60 @@ struct RichTextUIView: UIViewRepresentable {
         return CGSize(width: maxW, height: ceil(fit.height))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate,
+                           UIGestureRecognizerDelegate {
         var onLink: (URL) -> Void
+        private var lastLinkKey: String?
+        private var lastLinkAt: Date = .distantPast
         init(onLink: @escaping (URL) -> Void) { self.onLink = onLink }
+        /// 委托回调与 tap 兜底统一入口：同链接 0.35s 内只派发
+        /// 一次，防两路同时命中弹出两个页面。
+        private func triggerLink(_ url: URL) {
+            let now = Date()
+            let key = url.absoluteString
+            if lastLinkKey == key,
+               now.timeIntervalSince(lastLinkAt) < 0.35 { return }
+            lastLinkKey = key
+            lastLinkAt = now
+            onLink(url)
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended,
+                  let tv = gesture.view as? UITextView,
+                  let attr = tv.attributedText, attr.length > 0 else { return }
+            let pt = gesture.location(in: tv)
+            guard let pos = tv.closestPosition(to: pt),
+                  let range = tv.tokenizer.rangeEnclosingPosition(
+                      pos, with: .character,
+                      inDirection: UITextDirection(
+                          rawValue: UITextLayoutDirection.right.rawValue))
+                  ?? tv.tokenizer.rangeEnclosingPosition(
+                      pos, with: .character,
+                      inDirection: UITextDirection(
+                          rawValue: UITextLayoutDirection.left.rawValue))
+            else { return }
+            // 校验点击点确实落在字符边界内（带小容差），
+            // 点行尾/链接旁空白不误触发。
+            let glyphRect = tv.firstRect(for: range).insetBy(dx: -6, dy: -4)
+            guard glyphRect.contains(pt) else { return }
+            let offset = tv.offset(from: tv.beginningOfDocument, to: range.start)
+            guard offset >= 0, offset < attr.length else { return }
+            let raw = attr.attribute(.link, at: offset, effectiveRange: nil)
+            if let url = raw as? URL {
+                triggerLink(url)
+            } else if let str = raw as? String,
+                      let url = RichLink.normalizedURL(from: str) ?? URL(string: str) {
+                triggerLink(url)
+            }
+        }
         func textView(_ textView: UITextView, shouldInteractWith URL: URL,
                       in characterRange: NSRange,
                       interaction: UITextItemInteraction) -> Bool {
-            onLink(URL)
+            triggerLink(URL)
             return false
         }
         @available(iOS 17.0, *)
@@ -2827,7 +2913,7 @@ struct RichTextUIView: UIViewRepresentable {
                       primaryActionFor textItem: UITextItem,
                       defaultAction: UIAction) -> UIAction? {
             if case .link(let url) = textItem.content {
-                return UIAction { [weak self] _ in self?.onLink(url) }
+                return UIAction { [weak self] _ in self?.triggerLink(url) }
             }
             return defaultAction
         }
@@ -3544,14 +3630,18 @@ struct ShareSheet: UIViewControllerRepresentable {
 @MainActor
 enum ExternalLinkOpener {
     static func open(_ url: URL) {
-        let scheme = url.scheme?.lowercased() ?? ""
+        // 统一规范化：// 协议相对、缺协议域名、中文/空格未编码
+        // 都补全再开，Safari/系统浏览器不再静默失败。
+        let target = RichLink.normalizedURL(from: url.absoluteString) ?? url
+        let scheme = target.scheme?.lowercased() ?? ""
         let isWeb = (scheme == "http" || scheme == "https")
         guard isWeb, AppSettings.shared.openLinksInAppBrowser,
-              let presenter = topViewController() else {
-            UIApplication.shared.open(url)
+              let presenter = topViewController(),
+              !presenter.isBeingDismissed else {
+            UIApplication.shared.open(target)
             return
         }
-        let safari = SFSafariViewController(url: url)
+        let safari = SFSafariViewController(url: target)
         safari.preferredControlTintColor = UIColor(AppSettings.shared.accent)
         safari.dismissButtonStyle = .close
         safari.modalPresentationStyle = .pageSheet

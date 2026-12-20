@@ -2105,10 +2105,27 @@ SOFTWARE.
   SessionStore 防投票卡缺环境崩溃。创建投票既有
   流程不变。长图/PDF drawBlocks 补 .vote 输出
   [投票] nsapp://vote?id=N。
+- 正文文件/特殊链接点击无响应修复（sry 文档，
+  2026-12-20）：RichLink 新增 normalizedURL 统一规范化
+  （补 // 协议、缺 https:// 的外站域名不再误拼到
+  nodeseek.com 下、中文文件名/空格未编码补百分号编码
+  且不二次编码已有 %XX），resolved 改走它；handle 入口
+  同样先规范化（链接属性保留原始相对 URL，只改
+  resolved 到不了点击链路），/jump?to= 解码后经规范化
+  还原目标。ExternalLinkOpener 打开前统一规范化，
+  presenter 退场中回退系统浏览器不丢点击。
+  RichTextUIView 补 tap 兜底：短链接/特殊 URL 不触发
+  UITextView 链接委托时，精确命中字符（容差校验防点
+  空白误触发）派发，委托与兜底经 triggerLink 0.35s
+  去重不双弹，不拦截滚动与长按选字。SiteWebView 新增
+  decidePolicyFor navigationResponse：attachment 或
+  无法渲染的 MIME 转交系统浏览器下载，不再白屏。
+  站内帖子/@/主页原生跳转与外链打开方式设置不变。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
   Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
   真实主页 readme 卡片数据、真机弱网下头像同帧/滚动
-  预取效果、主页评论点跳楼层定位与真实投票接口
-  （读取/提交/票数下发时机），未真机测过，
+  预取效果、主页评论点跳楼层定位、真实投票接口
+  （读取/提交/票数下发时机）与短链接/特殊链接真机
+  点击及站内附件下载转交，未真机测过，
   以真机为准。

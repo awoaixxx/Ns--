@@ -894,6 +894,26 @@ struct SiteWebView: UIViewRepresentable {
             }
             return popup
         }
+        /// 站内文件/附件下载：Content-Disposition: attachment 或
+        /// WKWebView 无法渲染的 MIME 不再停在空白页，转交系统
+        /// 浏览器/下载器打开。
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            let http = navigationResponse.response as? HTTPURLResponse
+            let disposition = (http?.value(
+                forHTTPHeaderField: "Content-Disposition") ?? "").lowercased()
+            let isAttachment = disposition.contains("attachment")
+            if !navigationResponse.canShowMIMEType || isAttachment,
+               let url = navigationResponse.response.url {
+                decisionHandler(.cancel)
+                Task { @MainActor in
+                    UIApplication.shared.open(url)
+                }
+                return
+            }
+            decisionHandler(.allow)
+        }
         func webViewDidClose(_ webView: WKWebView) {
             guard webView === popupWebView else { return }
             popupWebView?.removeFromSuperview()
