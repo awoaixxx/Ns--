@@ -1007,15 +1007,29 @@ struct PostDetailView: View {
         let opName = d.author.isEmpty ? summary.author : d.author
         let isSelfOP = opUID != nil && opUID == session.currentUser?.uid
         VStack(alignment: .leading, spacing: 14) {
+            // 标题用 RichTextUIView（不可编辑可选择 UITextView）渲染，
+            // 支持长按自由划词选局部、全选复制与查询/翻译；
+            // 字号缩放/字体设计/行距与 settings.font(20, .bold) 一致。
+            // 有权限徽标时 shrinkToFit 按内容收缩，徽标紧邻不被压缩。
+            let titleText = d.title.isEmpty ? summary.title : d.title
+            let reqLevel = d.requiredLevel ?? summary.requiredLevel
+            let hasLevelBadge = (reqLevel ?? 0) > 0
             HStack(alignment: .top, spacing: 8) {
-                Text(d.title.isEmpty ? summary.title : d.title)
-                    .font(settings.font(20, weight: .bold)).lineSpacing(3)
-                if let r = d.requiredLevel ?? summary.requiredLevel, r > 0 {
+                RichTextUIView(
+                    attr: AttributedString(titleText),
+                    size: 20,
+                    weight: .bold,
+                    color: Color.primary,
+                    lineSpacing: 3,
+                    shrinkToFit: hasLevelBadge
+                ) { _ in }
+                if let r = reqLevel, r > 0 {
                     Text(r == 255 ? "私密" : "Lv.\(r)")
                         .font(.system(size: 12, weight: .medium)).foregroundColor(.orange)
                         .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(Color.orange.opacity(0.14)).cornerRadius(5)
                         .padding(.top, 3)
+                        .fixedSize()
                 }
             }
             HStack(spacing: 10) {
@@ -1073,6 +1087,7 @@ struct PostDetailView: View {
             }
             if let translated {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
+                    .textSelection(.enabled)
                     .padding(12).background(Color.orange.opacity(0.07)).cornerRadius(10)
             } else {
                 BlocksView(blocks: d.blocks,

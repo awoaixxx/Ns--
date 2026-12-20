@@ -2121,11 +2121,21 @@ SOFTWARE.
   decidePolicyFor navigationResponse：attachment 或
   无法渲染的 MIME 转交系统浏览器下载，不再白屏。
   站内帖子/@/主页原生跳转与外链打开方式设置不变。
+- 帖子详情页标题支持选择复制（sry 文档，
+  2026-12-20）：主楼标题由普通 SwiftUI Text 改为复用
+  RichTextUIView（不可编辑可选择 UITextView），长按可
+  自由划词选局部、全选复制与查询/翻译，字号缩放/
+  字体设计/行距与原 settings.font(20, .bold) 一致；
+  有 Lv.X/私密权限徽标时 shrinkToFit 按内容收缩、
+  徽标 fixedSize 紧邻不被压缩折行，无徽标长标题撑满
+  整行正常换行。翻译结果文本顺带加
+  .textSelection(.enabled) 便于复制译文。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
   Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
   真实主页 readme 卡片数据、真机弱网下头像同帧/滚动
   预取效果、主页评论点跳楼层定位、真实投票接口
   （读取/提交/票数下发时机）与短链接/特殊链接真机
-  点击及站内附件下载转交，未真机测过，
+  点击及站内附件下载转交、标题长按划词与徽标排版，
+  未真机测过，
   以真机为准。
