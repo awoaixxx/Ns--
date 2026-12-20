@@ -222,7 +222,7 @@ extension View {
         navigationDestination(item: target) { t in
             switch t {
             case .post(let post):
-                PostDetailView(summary: post)
+                PostDetailView(summary: post, initialFloor: post.targetFloor)
             case .user(let uid, let name):
                 UserProfileView(uid: uid, name: name)
             }

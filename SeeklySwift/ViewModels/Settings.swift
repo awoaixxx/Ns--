@@ -569,8 +569,13 @@ final class LocalStore: ObservableObject {
         }
     }
     func recordView(_ p: PostSummary) {
-        history.removeAll { $0.id == p.id }
-        history.insert(p, at: 0)
+        // 清掉瞬态字段再入历史：从「我的评论」看过某条回复后，
+        // 日后从历史记录再点该帖不应误跳到旧楼层。
+        var clean = p
+        clean.targetFloor = nil
+        clean.rowKey = nil
+        history.removeAll { $0.id == clean.id }
+        history.insert(clean, at: 0)
         if history.count > 200 { history = Array(history.prefix(200)) }
         readOrder.removeAll { $0 == p.id }
         readOrder.append(p.id)

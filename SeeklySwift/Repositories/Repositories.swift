@@ -471,7 +471,8 @@ struct PostRepository {
                                comments: 0,
                                requiredLevel: jsonInt(d, ["rank"]),
                                countsKnown: false,
-                               rowKey: "c-\(pid)-\(floor)-\(p)-\(idx)")
+                               rowKey: "c-\(pid)-\(floor)-\(p)-\(idx)",
+                               targetFloor: floor > 0 ? floor : nil)
         }
         return (parsed, rawItems.count)
     }

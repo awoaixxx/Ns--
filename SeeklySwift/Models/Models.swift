@@ -74,6 +74,8 @@ struct PostSummary: Identifiable, Hashable, Codable {
     /// 列表行唯一键：评论 tab 同一帖子多条评论 post_id 相同，
     /// ForEach 用 id 会重复导致行布局错乱大片空白，故单独给行键。
     var rowKey: String? = nil
+    /// 目标跳转楼层（用户资料页/我的评论列表点击进入帖子详情时自动定位高亮）。
+    var targetFloor: Int? = nil
     var listID: String { rowKey ?? "\(id)" }
 }
 

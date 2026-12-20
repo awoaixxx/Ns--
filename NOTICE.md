@@ -2072,8 +2072,21 @@ SOFTWARE.
   prefetchAvatarsAhead 前置预取后方 12 行未命中头像。
   默认 SVG 头像（forceSquare）截图等待 120→40ms，
   正文 SVG 不变。头像失败不缓存、独立 12 并发通道不变。
+- 用户主页评论点击跳转对应楼层修复（sry 文档，
+  2026-12-20）：PostSummary 新增可选 targetFloor
+  （带默认值，兼容现有构造与历史/收藏 Codable 缓存）；
+  userCommentsPage 构造评论摘要时写入结构化楼层号
+  （此前只拼进 timeText/rowKey）；UserProfileView
+  评论/主题帖跳转与公用 postListDestination（我的
+  评论）传入 initialFloor，复用详情页已有的自动翻页
+  加载、楼中楼展开、滚动定位与高亮。主题帖
+  targetFloor 为 nil 仍停主楼顶部，普通列表点击行为
+  不变。LocalStore.recordView 入历史前清掉
+  targetFloor/rowKey 瞬态字段，历史记录重开同帖不
+  误跳旧楼层。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
   Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
-  真实主页 readme 卡片数据与真机弱网下头像同帧/滚动
-  预取效果，未真机测过，以真机为准。
+  真实主页 readme 卡片数据、真机弱网下头像同帧/滚动
+  预取效果与主页评论点跳楼层定位，未真机测过，
+  以真机为准。

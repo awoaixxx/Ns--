@@ -2093,7 +2093,9 @@ struct UserProfileView: View {
         .navigationBarHidden(true)
         .background(SwipeBackEnabler())
         .safeAreaInset(edge: .top) { topBar }
-        .navigationDestination(item: $selected) { PostDetailView(summary: $0) }
+        .navigationDestination(item: $selected) {
+            PostDetailView(summary: $0, initialFloor: $0.targetFloor)
+        }
         // @/签名链接照视频正常推入，不用 fullScreenCover
         .navigationDestination(item: $target) { t in
             switch t {
