@@ -401,6 +401,7 @@ final class DetailViewModel: ObservableObject {
         nd.chickened = old.chickened; nd.disliked = old.disliked
         nd.mainCommentID = old.mainCommentID
         if nd.editedTimeText == nil { nd.editedTimeText = old.editedTimeText }
+        if nd.signature == nil { nd.signature = old.signature }
     }
     /// 主楼三动作成功后即时更新数量与选中态（单向 add）。
     /// current 为服务端返回的最新数量，没带时按 +1（不低于 0）。
@@ -1097,6 +1098,14 @@ struct PostDetailView: View {
             if let lottery = LotteryInfo(detail: d, fallbackTitle: summary.title) {
                 LotteryCard(info: lottery,
                             onMention: { target = .mention(uid: $0, name: $1) })
+            }
+            if settings.showSignature, let sig = d.signature, !sig.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Divider().frame(width: 60)
+                    RichTextView(text: sig, fontSize: 14, color: .orange,
+                                 onMention: { target = .mention(uid: $0, name: $1) },
+                                 onPost: { target = .post(pid: $0) })
+                }
             }
             actionRow(d)
         }

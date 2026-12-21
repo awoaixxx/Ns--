@@ -1362,7 +1362,10 @@ enum HTMLParse {
             for child in el.children() where ((try? child.className()) ?? "").split(separator: " ").contains("signature") {
                 sig = inlineText(child); break
             }
-            if sig?.isEmpty == true { sig = nil }
+            if sig == nil, let nestedSig = sel(el, ".signature").first {
+                sig = inlineText(nestedSig)
+            }
+            if sig?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { sig = nil }
             let contentEl = sel(el, "article.post-content, div.post-content").first ?? el
             let blks = blocks(from: contentEl)
             let markdown = cfgStr(cfg, ["markdown"])
@@ -1413,6 +1416,7 @@ enum HTMLParse {
         var opLevel: Int?; var opTime = ""; var opEditedTime: String?
         var opBlocks: [ContentBlock] = []
         var opRoles: [String] = []
+        var opSignature: String?
         var mainCommentID: Int?
         var rawContent = ""
         var likes = 0, chicken = 0, dislikes = 0
@@ -1422,7 +1426,7 @@ enum HTMLParse {
             opAuthor = main.author; opUID = main.authorUID; opAvatar = main.avatarURL
             opLevel = main.level; opTime = main.timeText
             opEditedTime = main.editedTimeText; opBlocks = main.blocks
-            opRoles = main.roles
+            opRoles = main.roles; opSignature = main.signature
             mainCommentID = main.commentID; rawContent = main.rawText
             likes = main.likes; chicken = main.chicken; dislikes = main.dislikes
             upvoted = main.upvoted; chickened = main.chickened
@@ -1518,6 +1522,7 @@ enum HTMLParse {
         detail.requiredLevel = cfgInt(postData, ["rank"])
         detail.categorySlug = cfgStr(postData, ["category"])
         detail.rawContent = rawContent
+        detail.signature = opSignature
         return detail
     }
 

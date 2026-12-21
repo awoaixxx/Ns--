@@ -206,6 +206,8 @@ struct PostDetail {
     var categorySlug: String? = nil
     /// 主楼 Markdown 原文（编辑帖子回填正文）。
     var rawContent: String = ""
+    /// 楼主签名（对应主楼 DOM 的 .signature，受 settings.showSignature 控制）。
+    var signature: String? = nil
 }
 
 /// 开奖页中奖名单一行（原站 /lucky 结果 .rank-row）。

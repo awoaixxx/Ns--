@@ -2130,12 +2130,27 @@ SOFTWARE.
   徽标 fixedSize 紧邻不被压缩折行，无徽标长标题撑满
   整行正常换行。翻译结果文本顺带加
   .textSelection(.enabled) 便于复制译文。
+- 主题帖主楼显示楼主签名修复（sry 文档，
+  2026-12-22）：此前评论楼层按「显示签名」设置展示
+  作者签名，主楼正文下方始终不显示楼主签名（解析
+  parseItem 已统一解析 .signature，但 PostDetail 无
+  signature 字段、组装时丢弃 main.signature，主楼
+  视图也未渲染）。PostDetail 新增 signature 字段；
+  parseItem 保留直接子元素 .signature 查找、未命中
+  兜底嵌套 .signature 节点，空白签名归 nil；组装
+  PostDetail 时写入 opSignature。主楼 mainPostSection
+  在抽奖卡与操作栏之间渲染签名，样式与 CommentCard
+  完全一致（60pt 分割线 + 橙色 RichTextView，链接与
+  @ 可点），受 settings.showSignature 控制，无签名
+  不留分割线/空白，关闭开关主楼与评论同步隐藏。
+  preserveMain 补保留主楼签名，分页模式切第 2 页
+  不丢失。
 - 版本 1.6（build 7），未发布，已发布 v1.0–v1.5
   不动。沙箱验证不了 Bilibili/YouTube 嵌入真实播放、
   Referer 防盗链、PiP/全屏与滚动流畅度，也验证不了
   真实主页 readme 卡片数据、真机弱网下头像同帧/滚动
   预取效果、主页评论点跳楼层定位、真实投票接口
   （读取/提交/票数下发时机）与短链接/特殊链接真机
-  点击及站内附件下载转交、标题长按划词与徽标排版，
-  未真机测过，
+  点击及站内附件下载转交、标题长按划词与徽标排版、
+  主楼签名真实帖子显示与分页保留，未真机测过，
   以真机为准。
