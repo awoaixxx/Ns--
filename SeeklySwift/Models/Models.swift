@@ -442,6 +442,10 @@ struct MessageThread: Identifiable, Hashable {
     var lastText: String
     var timeText: String
     var unread: Int = 0
+    /// 最后一条私信是否为自己发出。
+    var lastMine: Bool = false
+    /// 最后一条私信的服务端已读标记（lastMine == true 时用于展示对方是否已读）。
+    var lastViewed: Bool = true
 }
 
 struct ChatMessage: Identifiable, Hashable {

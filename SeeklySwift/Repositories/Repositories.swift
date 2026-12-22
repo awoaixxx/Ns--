@@ -1685,6 +1685,21 @@ struct MessageRepository {
         try checkSuccess(obj)
     }
 
+    /// 将全部未读私信标记为已读。
+    func markAllMessagesViewed() async throws {
+        let obj = try await HTTPClient.shared.requestJSON(
+            "/api/notification/message/markViewed?all=true",
+            method: "POST",
+            body: [:],
+            extra: [
+                "Referer": "\(NSConfig.base)/notification",
+                "Origin": NSConfig.base,
+                "csrf-token": DynamicSign.csrfToken()
+            ]
+        )
+        try checkSuccess(obj)
+    }
+
     func threads() async throws -> [MessageThread] {
         // {success, msgArray:[{receiver_id,sender_id,content,created_at,viewed,sender_name,receiver_name}]}
         let obj = try await HTTPClient.shared.requestJSON(
@@ -1699,6 +1714,7 @@ struct MessageRepository {
             let mine = myUID != nil && sender == myUID
             let peer = mine ? receiver : sender
             guard peer > 0 else { return nil }
+            let viewed = (jsonInt(d, ["viewed"]) ?? 1) != 0
             return MessageThread(
                 uid: peer,
                 name: sanitizedDisplayName(
@@ -1707,7 +1723,9 @@ struct MessageRepository {
                 avatarURL: "/avatar/\(peer).png",
                 lastText: jsonStr(d, ["content"]) ?? "",
                 timeText: englishRelative(jsonStr(d, ["created_at"]) ?? ""),
-                unread: (!mine && (jsonInt(d, ["viewed"]) ?? 1) == 0) ? 1 : 0)
+                unread: (!mine && !viewed) ? 1 : 0,
+                lastMine: mine,
+                lastViewed: viewed)
         }
     }
 

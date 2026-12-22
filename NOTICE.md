@@ -2155,3 +2155,26 @@ SOFTWARE.
   点击及站内附件下载转交、标题长按划词与徽标排版、
   主楼签名真实帖子显示与分页保留，未真机测过，
   以真机为准。
+- 消息已读状态与一键全部已读（sry 文档，
+  2026-12-22）：MessageThread 新增 lastMine/lastViewed
+  （带默认值，现有构造兼容），threads() 保留末条私信
+  的 mine/viewed；新增 markAllMessagesViewed()
+  （POST /api/notification/message/markViewed?all=true，
+  与既有 at-me/reply-to-me 全部已读同形）。消息主页
+  有未读（回复/@/私信）时右上角出现液态玻璃胶囊
+  「全部已读」，只对有未读的分类并发调用
+  markViewed?all=true，成功分类本地清零并广播
+  nsUnreadDidChange，任一失败静默刷新按服务端状态
+  回滚不假清；私信未读判定除列表行红点外并入
+  unread-count 的 message 总数，末条是自己发出但
+  更早私信未读时入口不缺席。私信列表自己末条所在
+  行副标题右侧显示「已读/未读」（对方未读仍红点
+  数字）。对话页自己气泡左侧底部显示已读回执
+  （未读主题色、已读灰色），新发私信初始 viewed
+  =false 显示「未读」；10 秒轮询新增 viewed 翻转
+  检测，对方读了未回复也刷新回执，且不重复
+  markViewed/广播/滚底。
+- 版本 1.7（build 8），未发布。沙箱验证不了真实
+  私信 viewed 下发与翻转时机、message/markViewed
+  ?all=true 服务端行为、一键全部已读后冷启动保持
+  与底栏角标同步，未真机测过，以真机为准。

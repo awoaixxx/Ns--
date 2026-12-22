@@ -666,6 +666,15 @@ struct MessagesView: View {
     @State private var showLogin = false
     @State private var unreadReply = 0
     @State private var unreadAtMe = 0
+    /// 服务端私信未读总数：末条是自己发出时列表行不亮红点，
+    /// 但更早的对方私信仍可能未读，全部已读入口要能覆盖。
+    @State private var unreadMessage = 0
+    @State private var markingAll = false
+
+    private var hasAnyUnread: Bool {
+        unreadReply > 0 || unreadAtMe > 0 || unreadMessage > 0
+            || threads.contains { $0.unread > 0 }
+    }
     /// 上次加载所属账号：切号后先清旧账号列表与角标，
     /// 免得加载失败时还留着上个号的私信/未读数。
     @State private var loadedAccountID: String?
@@ -760,6 +769,34 @@ struct MessagesView: View {
             .appPageBackground()
             .navigationTitle(settings.t("消息"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isLoggedIn && hasAnyUnread {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await markAllRead() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if markingAll {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "checkmark.circle")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                Text(settings.t("全部已读"))
+                                    .font(settings.font(13, weight: .semibold))
+                            }
+                            .foregroundColor(.primary)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                        }
+                        .buttonStyle(.plain)
+                        .glassCapsule(radius: 18)
+                        .disabled(markingAll)
+                        .accessibilityLabel("全部已读")
+                    }
+                }
+            }
             .sheet(isPresented: $showLogin) { LoginSheet() }
             .navigationDestination(item: $msgTarget) { t in
                 switch t {
@@ -951,6 +988,11 @@ struct MessagesView: View {
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.red)
                             .clipShape(Capsule())
+                    } else if t.lastMine {
+                        Text(t.lastViewed ? "已读" : "未读")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(t.lastViewed ? Color.secondary.opacity(0.75) : settings.accent)
+                            .fixedSize()
                     }
                 }
             }
@@ -966,12 +1008,14 @@ struct MessagesView: View {
             threads = []
             unreadReply = 0
             unreadAtMe = 0
+            unreadMessage = 0
             loadedAccountID = accountID
         }
         guard isLoggedIn else {
             threads = []
             unreadReply = 0
             unreadAtMe = 0
+            unreadMessage = 0
             loading = false
             error = nil
             return
@@ -994,6 +1038,65 @@ struct MessagesView: View {
         guard !Task.isCancelled, session.currentID == accountID else { return }
         unreadReply = counts.reply
         unreadAtMe = counts.atMe
+        unreadMessage = counts.message
+    }
+
+    /// 一键全部已读：只对存在未读的分类并发调用
+    /// markViewed?all=true（回复/@/私信）；成功的分类本地
+    /// 立即清零，任一失败不假清，静默刷新按服务端真实
+    /// 状态回滚展示。成功后广播刷新底栏总未读角标。
+    private func markAllRead() async {
+        guard !markingAll, hasAnyUnread else { return }
+        let accountID = session.currentID
+        markingAll = true
+        defer { markingAll = false }
+
+        let needReply = unreadReply > 0
+        let needAtMe = unreadAtMe > 0
+        let needMessage = unreadMessage > 0 || threads.contains { $0.unread > 0 }
+        let repo = MessageRepository()
+
+        var replyOK = !needReply
+        var atMeOK = !needAtMe
+        var messageOK = !needMessage
+        await withTaskGroup(of: (String, Bool).self) { group in
+            if needReply {
+                group.addTask { ("reply", (try? await repo.markAllNoticesViewed(type: "reply")) != nil) }
+            }
+            if needAtMe {
+                group.addTask { ("mention", (try? await repo.markAllNoticesViewed(type: "mention")) != nil) }
+            }
+            if needMessage {
+                group.addTask { ("message", (try? await repo.markAllMessagesViewed()) != nil) }
+            }
+            for await (kind, ok) in group {
+                switch kind {
+                case "reply": replyOK = ok
+                case "mention": atMeOK = ok
+                default: messageOK = ok
+                }
+            }
+        }
+
+        // 切号后不把旧账号的清零结果写到新账号界面上。
+        guard session.currentID == accountID else { return }
+        if replyOK { unreadReply = 0 }
+        if atMeOK { unreadAtMe = 0 }
+        if messageOK {
+            unreadMessage = 0
+            for idx in threads.indices {
+                threads[idx].unread = 0
+            }
+        }
+        if replyOK && atMeOK && messageOK {
+            error = nil
+        } else {
+            await refreshSilently()
+            if session.currentID == accountID {
+                error = "部分标记已读失败，已按服务端状态刷新"
+            }
+        }
+        NotificationCenter.default.post(name: .nsUnreadDidChange, object: nil)
     }
 
     /// 前台静默刷新三宫格未读角标与私信列表
@@ -1008,6 +1111,7 @@ struct MessagesView: View {
         if let counts {
             unreadReply = counts.reply
             unreadAtMe = counts.atMe
+            unreadMessage = counts.message
         }
         if let list {
             threads = list
@@ -1717,8 +1821,17 @@ struct ChatView: View {
         do {
             let latest = try await MessageRepository().conversation(uid: thread.uid)
             guard !Task.isCancelled, session.currentID == accountID else { return }
-            if latest.count != messages.count || latest.last?.id != messages.last?.id {
+            let hasContentChange = latest.count != messages.count
+                || latest.last?.id != messages.last?.id
+            // 对方读了消息但未回复：条数/末条不变，只有 viewed
+            // 翻转，也要刷新气泡旁「未读 → 已读」回执；此时不
+            // 重复 markMessagesViewed、不广播、不触发滚底
+            // （滚底监听 messages.count）。
+            let hasViewedChange = !hasContentChange
+                && zip(latest, messages).contains { $0.id != $1.id || $0.viewed != $1.viewed }
+            if hasContentChange || hasViewedChange {
                 messages = latest
+                guard hasContentChange else { return }
                 let unreadIDs = latest
                     .filter { !$0.mine && !$0.viewed }
                     .compactMap { Int($0.id) }
@@ -1747,7 +1860,8 @@ struct ChatView: View {
                     mine: true,
                     text: trimmed,
                     timeText: "刚刚",
-                    createdAt: Date()
+                    createdAt: Date(),
+                    viewed: false
                 )
             )
             text = ""
@@ -1795,13 +1909,21 @@ private struct ChatMessageRow: View {
     let myAvatarURL: String?
     let onTapPeerAvatar: () -> Void
     let onLink: (URL) -> Void
+    @EnvironmentObject var settings: AppSettings
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             if message.mine {
                 Spacer(minLength: 44)
-                ChatBubbleContent(text: message.text, mine: true,
-                                  isGroupStart: isGroupStart, onLink: onLink)
+                HStack(alignment: .bottom, spacing: 6) {
+                    Text(message.viewed ? "已读" : "未读")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(message.viewed ? Color.secondary.opacity(0.7) : settings.accent)
+                        .fixedSize()
+                        .padding(.bottom, 3)
+                    ChatBubbleContent(text: message.text, mine: true,
+                                      isGroupStart: isGroupStart, onLink: onLink)
+                }
                 if isGroupStart && myUID > 0 {
                     AvatarView(uid: myUID, pageURL: myAvatarURL, size: 34, name: myName)
                 } else {
