@@ -2174,7 +2174,21 @@ SOFTWARE.
   =false 显示「未读」；10 秒轮询新增 viewed 翻转
   检测，对方读了未回复也刷新回执，且不重复
   markViewed/广播/滚底。
+- 表格单元格链接点击无响应修复（sry 文档，
+  2026-12-22）：MarkdownTableBlockView.cellView 文字
+  部分由 SwiftUI Text 改走 RichTextUIView，站内
+  seekly:// 伪协议链接与外链统一经 onOpenLink 原生
+  路由与短链接 tap 兜底（0.35s 去重），不再交系统
+  openURL 静默失败；无 onOpenLink 时回退
+  ExternalLinkOpener。RichTextUIView 新增可选
+  alignment 参数（默认 .natural，既有调用零侵入），
+  表头传 .center 保持居中、内容行左对齐；字号
+  13/13.5 与字重、颜色与原 Text 一致，字体缩放
+  同走 baseFontSize。含图单元格文字链接与图片
+  预览/跳转互不干扰。
 - 版本 1.7（build 8），未发布。沙箱验证不了真实
   私信 viewed 下发与翻转时机、message/markViewed
   ?all=true 服务端行为、一键全部已读后冷启动保持
-  与底栏角标同步，未真机测过，以真机为准。
+  与底栏角标同步，也验证不了表格单元格链接真机
+  点击（站内帖子/外链/含图单元格）与表头居中、
+  多行换行排版，未真机测过，以真机为准。

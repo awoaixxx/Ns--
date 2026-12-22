@@ -2790,6 +2790,8 @@ struct RichTextUIView: UIViewRepresentable {
     /// 链接下划线（默认无，与既有调用一致；自己气泡白字链接开启）。
     var linkUnderline: Bool = false
     var lineSpacing: CGFloat = 0
+    /// 段落对齐（表格表头传 .center，默认 .natural 兼容旧调用）。
+    var alignment: NSTextAlignment = .natural
     /// 按内容收缩宽度（私信短消息气泡不拉满整行）；默认撑满，
     /// 正文/签名等旧调用零侵入。
     var shrinkToFit: Bool = false
@@ -2830,7 +2832,8 @@ struct RichTextUIView: UIViewRepresentable {
                                      ? NSUnderlineStyle.single.rawValue : 0]
         let ns = Self.nsAttributed(attr, size: size * settings.baseFontSize / 16.0,
                                    weight: weight, design: settings.fontName,
-                                   color: UIColor(color), lineSpacing: lineSpacing)
+                                   color: UIColor(color), lineSpacing: lineSpacing,
+                                   alignment: alignment)
         if tv.attributedText != ns { tv.attributedText = ns }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView,
@@ -2956,10 +2959,12 @@ struct RichTextUIView: UIViewRepresentable {
     private static func nsAttributed(_ attr: AttributedString, size: CGFloat,
                                      weight: UIFont.Weight, design: String,
                                      color: UIColor,
-                                     lineSpacing: CGFloat) -> NSAttributedString {
+                                     lineSpacing: CGFloat,
+                                     alignment: NSTextAlignment = .natural) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let para = NSMutableParagraphStyle()
         para.lineSpacing = lineSpacing
+        para.alignment = alignment
         for run in attr.runs {
             let text = String(attr[run.range].characters)
             if text.isEmpty { continue }
@@ -3469,16 +3474,24 @@ private struct MarkdownTableBlockView: View {
         let plainText = Self.stripImageMarkdown(from: cell)
         VStack(alignment: isHeader ? .center : .leading, spacing: 6) {
             if !plainText.isEmpty {
-                // 表格单元格走富文本渲染，禁止单行省略，确保多行完整展示
-                Text(RichTextStyle.attributed(plainText))
-                    .font(settings.font(isHeader ? 13 : 13.5,
-                                        weight: isHeader ? .semibold : .regular))
-                    .foregroundColor(isHeader ? .primary : .secondary)
-                    .multilineTextAlignment(isHeader ? .center : .leading)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity,
-                           alignment: isHeader ? .center : .leading)
+                // 表格单元格统一走 RichTextUIView：站内 seekly:// 链接与外链
+                // 均走 onOpenLink 委托与 tap 兜底，修复 SwiftUI Text 点不动问题，
+                // 并保持多行完整换行与表头居中。
+                RichTextUIView(
+                    attr: RichTextStyle.attributed(plainText),
+                    size: isHeader ? 13 : 13.5,
+                    weight: isHeader ? .semibold : .regular,
+                    color: isHeader ? .primary : .secondary,
+                    alignment: isHeader ? .center : .natural
+                ) { url in
+                    if let onOpenLink {
+                        onOpenLink(url)
+                    } else {
+                        ExternalLinkOpener.open(url)
+                    }
+                }
+                .frame(maxWidth: .infinity,
+                       alignment: isHeader ? .center : .leading)
             }
             ForEach(Array(imgItems.enumerated()), id: \.offset) { _, item in
                 RemoteImageView(url: item.imageURL, maxHeight: 220,
