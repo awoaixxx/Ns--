@@ -15,9 +15,8 @@ struct HistoryView: View {
                         Text("暂无浏览历史").foregroundColor(.secondary).padding(40)
                     }
                     ForEach(local.history, id: \.listID) { post in
-                        PostRow(post: post,
-                                onOpen: { target = .post(post) })
-                            .themedFeedRow()
+                        FeedPostRow(post: post,
+                                    onOpen: { target = .post(post) })
                     }
                     Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
@@ -250,10 +249,9 @@ struct SearchView: View {
                                 .padding(.vertical, 48)
                         } else {
                             ForEach(visibleResults, id: \.listID) { post in
-                                PostRow(post: post,
-                                        isRead: local.readIDs.contains(post.id),
-                                        onOpen: { target = .post(post); local.recordView(post) })
-                                    .themedFeedRow()
+                                FeedPostRow(post: post,
+                                            isRead: local.readIDs.contains(post.id),
+                                            onOpen: { target = .post(post); local.recordView(post) })
                             }
                         }
                     }

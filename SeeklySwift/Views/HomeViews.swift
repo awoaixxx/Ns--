@@ -309,6 +309,7 @@ final class HomeViewModel: ObservableObject {
 }
 
 struct HomeView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
@@ -320,6 +321,14 @@ struct HomeView: View {
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
     @State private var scrollTopTick = 0
+
+    private var homeCanvasColor: Color {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        if settings.feedTemplate == .modernCard && theme.id == .liquid && !settings.hasCustomPageBackground {
+            return theme.separatorColor
+        }
+        return theme.pageBackground
+    }
 
     var body: some View {
         let curState = vm.state(for: vm.category)
@@ -354,9 +363,25 @@ struct HomeView: View {
 
                 floatingButtons(refreshing: curState.refreshing)
             }
-            .appPageBackground()
+            .background(homeCanvasColor.ignoresSafeArea())
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
+                    // 顶部柔光羽化遮罩：让滚上来的列表在悬浮胶囊后方自然淡出，
+                    // 不直接硬撞胶囊边缘；遮罩独立位于玻璃下层，不破坏液态折射。
+                    LinearGradient(
+                        colors: [
+                            homeCanvasColor.opacity(0.94),
+                            homeCanvasColor.opacity(0.72),
+                            homeCanvasColor.opacity(0.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: settings.topBarH + 26)
+                    .frame(maxWidth: .infinity)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+
                     Group {
                         if let banner = vm.refreshBanner {
                             Text(banner.text)
@@ -586,7 +611,7 @@ private struct CategoryFeedPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    Color.clear.frame(height: settings.topBarH + 16).id("home-top")
+                    Color.clear.frame(height: settings.topBarH + 22).id("home-top")
                     // 刷新动画只包裹提示条，不挂整棵 LazyVStack，
                     // 避免刷新开关触发全列表布局动画插值。
                     Group {
@@ -629,10 +654,9 @@ private struct CategoryFeedPage: View {
                         .padding(30)
                     }
                     ForEach(visiblePosts, id: \.listID) { post in
-                        PostRow(post: post,
-                                isRead: local.readIDs.contains(post.id),
-                                onOpen: { onOpen(post) })
-                            .themedFeedRow()
+                        FeedPostRow(post: post,
+                                    isRead: local.readIDs.contains(post.id),
+                                    onOpen: { onOpen(post) })
                             .task {
                                 vm.prefetchAvatarsAhead(category: category, current: post)
                                 await vm.loadMoreIfNeeded(category: category,
@@ -755,12 +779,14 @@ private struct PinnedPostCarousel: View {
     }
 
     private var rowHeight: CGFloat {
-        // 紧凑高度：兼容两行标题 + 元信息行不裁切，去掉多余底部留白
+        // 容纳顶部「置顶精选」标签行 + 两行标题 + 元信息行
         let scale = max(1, settings.baseFontSize / 16.0)
-        return 76 * settings.layout * scale
+        return 92 * settings.layout * scale
     }
 
     var body: some View {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let shape = RoundedRectangle(cornerRadius: max(theme.cardCornerRadius, 14), style: .continuous)
         VStack(spacing: 0) {
             if count == 1, let first = posts.first {
                 PinnedPostRow(
@@ -783,14 +809,18 @@ private struct PinnedPostCarousel: View {
 
                 pageDots
             }
-
-            if settings.resolvedTheme(dark: scheme == .dark).listLayout == .flush {
-                Divider()
-                    .overlay(settings.resolvedTheme(dark: scheme == .dark).dividerColor)
-                    .padding(.leading, 16)
-            }
         }
-        .themedFeedRow(showDivider: false)
+        .background(
+            theme.accent.opacity(theme.isDark ? 0.10 : 0.055),
+            in: shape
+        )
+        .overlay(
+            shape.stroke(theme.accent.opacity(theme.isDark ? 0.28 : 0.18), lineWidth: 0.8)
+                .allowsHitTesting(false)
+        )
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        .padding(.bottom, 8)
         .onAppear {
             isVisible = true
             let ids = posts.map(\.id)
@@ -964,75 +994,77 @@ private struct PinnedPostRow: View {
     let post: PostSummary
     var onOpen: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
 
-    private var metaRest: String {
-        let rest = [englishRelative(post.timeText), post.category].filter { !$0.isEmpty }.joined(separator: " · ")
-        if rest.isEmpty { return "" }
-        return post.author.isEmpty ? rest : "· \(rest)"
-    }
+    private var timeLabel: String { englishRelative(post.timeText) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12 * settings.layout) {
-            AvatarView(
-                uid: post.authorUID,
-                pageURL: post.avatarURL,
-                size: 38 * settings.layout,
-                name: post.author
-            )
-            VStack(alignment: .leading, spacing: 6 * settings.layout) {
-                HStack(alignment: .top, spacing: 6) {
-                    if post.locked {
-                        Label("已锁定", systemImage: "lock.fill")
-                            .font(.system(size: 11)).foregroundColor(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.14)).cornerRadius(5)
-                    }
-                    Text(post.title)
-                        .font(settings.font(16 * settings.layoutFontScale, weight: .medium))
-                        .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "bookmark.fill")
-                        .foregroundColor(settings.accent)
-                        .font(.system(size: 13.5))
-                        .padding(.top, 2)
-                    if let r = post.requiredLevel, r > 0 {
-                        Text(r == 255 ? "私密" : "Lv.\(r)")
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(settings.accent)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(settings.accent.opacity(0.14)).cornerRadius(5)
-                    }
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let isRead = local.readIDs.contains(post.id)
+        VStack(alignment: .leading, spacing: 6 * settings.layout) {
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                    Text("置顶")
+                        .font(.system(size: 10, weight: .bold))
                 }
-                HStack(spacing: 4) {
-                    if !post.author.isEmpty {
-                        Text(post.author)
-                            .font(settings.font(12.5 * settings.layoutFontScale))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .padding(.vertical, 1)
+                .foregroundColor(.white)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(settings.accent, in: Capsule())
+
+                if !post.author.isEmpty {
+                    Text(post.author)
+                        .font(settings.font(11.5 * settings.layoutFontScale, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                if !timeLabel.isEmpty {
+                    Text("· \(timeLabel)")
+                        .font(settings.font(11.5 * settings.layoutFontScale))
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let r = post.requiredLevel, r > 0 {
+                    Text(r == 255 ? "私密" : "Lv.\(r)")
+                        .font(.system(size: 10, weight: .semibold)).foregroundColor(settings.accent)
+                        .padding(.horizontal, 5.5).padding(.vertical, 2)
+                        .background(settings.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                }
+                if post.countsKnown != false {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bubble.right")
+                            .font(.system(size: 10))
+                        Text(verbatim: formatCount(post.comments))
+                            .font(settings.font(11.5 * settings.layoutFontScale, weight: .medium).monospacedDigit())
                     }
-                    if !metaRest.isEmpty {
-                        Text(metaRest)
-                            .font(settings.font(12.5 * settings.layoutFontScale))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    if post.countsKnown != false {
-                        Image(systemName: "eye").font(.system(size: 11.5)).foregroundColor(.secondary.opacity(0.85))
-                        Text(formatCount(post.views)).font(settings.font(12.5 * settings.layoutFontScale)).foregroundColor(.secondary)
-                        Image(systemName: "bubble.right").font(.system(size: 11.5)).foregroundColor(.secondary.opacity(0.85)).padding(.leading, 4)
-                        Text(verbatim: String(post.comments)).font(settings.font(12.5 * settings.layoutFontScale)).foregroundColor(.secondary)
-                    }
+                    .foregroundColor(theme.accent)
                 }
             }
+
+            HStack(alignment: .top, spacing: 6) {
+                if post.locked {
+                    Label("锁定", systemImage: "lock.fill")
+                        .font(.system(size: 10)).foregroundColor(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                }
+                Text(post.title)
+                    .font(settings.font(15.5 * settings.layoutFontScale, weight: isRead ? .medium : .semibold))
+                    .lineSpacing(2.5)
+                    .foregroundColor(isRead ? .secondary : .primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10 * settings.layout)
-        .padding(.bottom, 4 * settings.layout)
+        .padding(.horizontal, 14)
+        .padding(.top, 11 * settings.layout)
+        .padding(.bottom, 6 * settings.layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }

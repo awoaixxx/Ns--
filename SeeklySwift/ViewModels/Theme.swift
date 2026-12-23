@@ -130,6 +130,71 @@ enum ThemeListLayout: String {
     case bordered // 描边轻量卡片（纸感 / 极客终端）
 }
 
+/// 帖子列表排版模板：与色彩主题完全正交，任意主题 × 任意模板自由组合
+enum FeedTemplate: String, CaseIterable, Identifiable {
+    case editorial    = "editorial"     // 杂志精排（三层信息层级 + 板块胶囊 + 热帖回复胶囊）
+    case modernCard   = "modern_card"   // 精致卡片（独立圆角卡片 + 头部头像行 + 无双倍边距）
+    case compactBoard = "compact_board" // 论坛榜单（高密度 + 右侧醒目回复数方标）
+    case timeline     = "timeline"      // 轻盈杂志（无头像大字标题 + 顶部彩色圆点）
+    case classic      = "classic"       // 经典原版（保留原有 PostRow 样式）
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .editorial:    return "杂志精排"
+        case .modernCard:   return "精致卡片"
+        case .compactBoard: return "论坛榜单"
+        case .timeline:     return "轻盈杂志"
+        case .classic:      return "经典原版"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .editorial:    return "三层层级 · 板块胶囊"
+        case .modernCard:   return "独立卡片 · 舒展留白"
+        case .compactBoard: return "高密扫读 · 回复方标"
+        case .timeline:     return "无头像 · 大字标题"
+        case .classic:      return "保留原版列表排版"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .editorial:    return "text.below.photo.fill"
+        case .modernCard:   return "rectangle.stack.fill"
+        case .compactBoard: return "list.number"
+        case .timeline:     return "newspaper.fill"
+        case .classic:      return "list.bullet"
+        }
+    }
+
+    /// 板块徽标低饱和度语义配色（兼顾浅/深模式与主题协调）
+    static func categoryTint(for category: String, accent: Color, dark: Bool) -> Color {
+        switch category {
+        case "技术":
+            return dark ? Color(red: 0.42, green: 0.68, blue: 0.98) : Color(red: 0.16, green: 0.45, blue: 0.82)
+        case "情报":
+            return dark ? Color(red: 0.98, green: 0.64, blue: 0.34) : Color(red: 0.82, green: 0.40, blue: 0.08)
+        case "测评":
+            return dark ? Color(red: 0.38, green: 0.82, blue: 0.72) : Color(red: 0.09, green: 0.56, blue: 0.47)
+        case "交易":
+            return dark ? Color(red: 0.95, green: 0.52, blue: 0.56) : Color(red: 0.76, green: 0.24, blue: 0.29)
+        case "拼车":
+            return dark ? Color(red: 0.72, green: 0.58, blue: 0.96) : Color(red: 0.44, green: 0.28, blue: 0.76)
+        case "推广":
+            return dark ? Color(red: 0.86, green: 0.68, blue: 0.32) : Color(red: 0.64, green: 0.46, blue: 0.08)
+        case "生活", "日常":
+            return dark ? Color(red: 0.55, green: 0.78, blue: 0.52) : Color(red: 0.24, green: 0.54, blue: 0.24)
+        case "内版", "沙盒":
+            return Color.secondary
+        default:
+            return accent
+        }
+    }
+}
+
 /// 单套色板（浅色或深色）
 struct ThemePalette {
     let pageBg: Color

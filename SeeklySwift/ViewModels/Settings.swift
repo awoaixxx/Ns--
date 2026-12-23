@@ -93,6 +93,7 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
     @AppStorage("set.themeID") var themeIDRaw = ThemeID.liquid.rawValue
+    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.editorial.rawValue
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）
@@ -388,6 +389,12 @@ final class AppSettings: ObservableObject {
     var themeID: ThemeID {
         get { ThemeID(rawValue: themeIDRaw) ?? .liquid }
         set { themeIDRaw = newValue.rawValue }
+    }
+
+    /// 当前激活的列表排版模板（与色彩主题正交）
+    var feedTemplate: FeedTemplate {
+        get { FeedTemplate(rawValue: feedTemplateRaw) ?? .editorial }
+        set { feedTemplateRaw = newValue.rawValue }
     }
 
     /// 解析当前主题的完整令牌（自动合并自定义底色派生与主色）

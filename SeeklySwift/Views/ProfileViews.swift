@@ -447,7 +447,7 @@ struct ProfileView: View {
                     rowIcon("paintpalette.fill", settings.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("外观与主题").foregroundColor(.primary)
-                        Text("主题套件、配色、字体与玻璃栏样式")
+                        Text("\(settings.themeID.name) · \(settings.feedTemplate.name)")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }
@@ -459,9 +459,6 @@ struct ProfileView: View {
                                 .overlay(Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
                         }
                     }
-                    Text(settings.themeID.name)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.footnote)
                         .foregroundColor(.secondary)
@@ -3461,7 +3458,16 @@ struct ThemeSettingsView: View {
             } header: {
                 Text("主题套件")
             } footer: {
-                Text("切换主题会同步更新配色、列表排版形态（通栏/圆角卡片/描边卡片）、顶底栏与悬浮按钮材质以及推荐字体；下方仍可自由微调。")
+                Text("切换主题会同步更新配色、容器风格、顶底栏与悬浮按钮材质以及推荐字体；下方仍可自由微调。")
+            }
+
+            // 1.5 独立列表排版模板（与主题自由组合）
+            Section {
+                templateGrid
+            } header: {
+                Text("列表排版模板")
+            } footer: {
+                Text("可与任意主题自由组合（共 25 种搭配），实时作用于首页、搜索与历史列表。")
             }
 
             // 2. 基础外观（微调覆盖）
@@ -3648,10 +3654,66 @@ struct ThemeSettingsView: View {
         .buttonStyle(.plain)
     }
 
+    private var templateGrid: some View {
+        let cols = [GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)]
+        return LazyVGrid(columns: cols, spacing: 10) {
+            ForEach(FeedTemplate.allCases) { tpl in
+                templateCard(tpl)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func templateCard(_ tpl: FeedTemplate) -> some View {
+        let selected = settings.feedTemplate == tpl
+        return Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                settings.feedTemplate = tpl
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: tpl.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(selected ? .white : settings.accent)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        selected ? settings.accent : settings.accent.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tpl.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(tpl.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                selected ? settings.accent.opacity(0.10) : activeTheme.surfaceBackground,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(selected ? settings.accent : activeTheme.borderColor,
+                            lineWidth: selected ? 1.6 : 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var themePreviewCard: some View {
         let theme = activeTheme
-        let rowSpacing: CGFloat = theme.listLayout == .flush ? 0 : 8
-        return VStack(spacing: 10) {
+        let previewCanvas = (settings.feedTemplate == .modernCard && theme.id == .liquid && !settings.hasCustomPageBackground)
+            ? theme.separatorColor
+            : theme.pageBackground
+        return VStack(spacing: 8) {
             // 模拟顶栏分类胶囊
             HStack(spacing: 10) {
                 Text("全部").font(settings.font(11)).foregroundColor(.primary)
@@ -3664,64 +3726,19 @@ struct ThemeSettingsView: View {
                 Text("情报").font(settings.font(11)).foregroundColor(.primary)
             }
             .padding(.horizontal, 12)
-            .frame(height: 30)
-            .chromeGlassCapsule(radius: 15, fallbackIntensity: 100, slot: .top)
+            .frame(height: 28)
+            .chromeGlassCapsule(radius: 14, fallbackIntensity: 100, slot: .top)
 
-            // 模拟 2 条列表项（直观呈现通栏 / 圆角卡片 / 描边卡片差异）
-            VStack(spacing: rowSpacing) {
-                previewRow(title: "NodeSeek 主题系统预览效果", meta: "alice · 2分钟前 · 技术", showDivider: theme.listLayout == .flush)
-                previewRow(title: "切换套件可同时改变排版与材质", meta: "bob · 8分钟前 · 测评", showDivider: false)
-            }
+            // 模拟 2 条当前选中模板的列表项
+            FeedTemplatePreviewSample(template: settings.feedTemplate, theme: theme)
         }
         .padding(10)
         .frame(maxWidth: .infinity)
-        .background(theme.pageBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(previewCanvas, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(theme.borderColor, lineWidth: 0.7)
         )
-    }
-
-    private func previewRow(title: String, meta: String, showDivider: Bool) -> some View {
-        let theme = activeTheme
-        let row = HStack(spacing: 8) {
-            Circle()
-                .fill(settings.accent.opacity(0.24))
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(settings.font(12.5, weight: .medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                Text(meta)
-                    .font(settings.font(10.5))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-
-        if theme.listLayout == .flush {
-            return AnyView(
-                VStack(spacing: 0) {
-                    row.background(theme.surfaceBackground)
-                    if showDivider {
-                        Divider().overlay(theme.dividerColor).padding(.leading, 42)
-                    }
-                }
-            )
-        } else {
-            let shape = RoundedRectangle(cornerRadius: min(theme.cardCornerRadius, 12), style: .continuous)
-            return AnyView(
-                row
-                    .background(theme.surfaceBackground, in: shape)
-                    .overlay(shape.stroke(theme.borderColor, lineWidth: theme.cardBorderWidth))
-                    .shadow(color: theme.cardHasShadow ? Color.black.opacity(0.05) : .clear,
-                            radius: theme.cardHasShadow ? 4 : 0, x: 0, y: theme.cardHasShadow ? 1 : 0)
-            )
-        }
     }
 }
 
