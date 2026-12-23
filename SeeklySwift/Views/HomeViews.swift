@@ -324,7 +324,8 @@ struct HomeView: View {
 
     private var homeCanvasColor: Color {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
-        if settings.feedTemplate == .modernCard && theme.id == .liquid && !settings.hasCustomPageBackground {
+        if (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
+            && theme.id == .liquid && !settings.hasCustomPageBackground {
             return theme.separatorColor
         }
         return theme.pageBackground
@@ -366,18 +367,21 @@ struct HomeView: View {
             .background(homeCanvasColor.ignoresSafeArea())
             .overlay(alignment: .top) {
                 ZStack(alignment: .top) {
-                    // 顶部柔光羽化遮罩：让滚上来的列表在悬浮胶囊后方自然淡出，
-                    // 不直接硬撞胶囊边缘；遮罩独立位于玻璃下层，不破坏液态折射。
+                    // 顶部柔光羽化遮罩：按真实顶部安全区 + 顶栏高度 + 38pt 羽化区计算，
+                    // 完整覆盖状态栏与胶囊底部，让滚动内容平滑隐入后方，绝不硬截断。
+                    let safeTop = AppSettings.deviceSafeTop
+                    let scrimH = safeTop + settings.topBarH + 38
                     LinearGradient(
-                        colors: [
-                            homeCanvasColor.opacity(0.94),
-                            homeCanvasColor.opacity(0.72),
-                            homeCanvasColor.opacity(0.0)
+                        stops: [
+                            .init(color: homeCanvasColor, location: 0.0),
+                            .init(color: homeCanvasColor.opacity(0.95), location: Double((safeTop + 8) / max(scrimH, 1))),
+                            .init(color: homeCanvasColor.opacity(0.72), location: Double((safeTop + settings.topBarH + 6) / max(scrimH, 1))),
+                            .init(color: homeCanvasColor.opacity(0.0), location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: settings.topBarH + 26)
+                    .frame(height: scrimH)
                     .frame(maxWidth: .infinity)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
@@ -390,8 +394,8 @@ struct HomeView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 7)
                                 .background(settings.accent, in: Capsule())
-                                .shadow(color: settings.accent.opacity(0.28), radius: 8, y: 3)
-                                .padding(.top, settings.topBarH + 14)
+                                .shadow(color: settings.accent.opacity(0.22), radius: 6, y: 2)
+                                .padding(.top, settings.topBarH + 18)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                                 .allowsHitTesting(false)
                         }
@@ -537,7 +541,7 @@ struct HomeView: View {
             ZStack {
                 ScrollViewReader { barProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
+                        HStack(spacing: 3) {
                             ForEach(settings.visibleCategories) { c in
                                 Button {
                                     withAnimation(.spring(response: 0.30,
@@ -547,14 +551,14 @@ struct HomeView: View {
                                     chrome.expand()
                                 } label: {
                                     Text(c.rawValue)
-                                        .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
-                                        .foregroundColor(vm.category == c ? settings.accent : .primary)
-                                        .padding(.horizontal, 14)
+                                        .font(settings.font(14.5, weight: vm.category == c ? .semibold : .regular))
+                                        .foregroundColor(vm.category == c ? settings.accent : .primary.opacity(0.82))
+                                        .padding(.horizontal, 13.5)
                                         .padding(.vertical, pillVPad)
                                         .background {
                                             if vm.category == c {
                                                 Capsule()
-                                                    .fill(settings.accent.opacity(0.26))
+                                                    .fill(settings.accent.opacity(0.14))
                                                     .matchedGeometryEffect(
                                                         id: "categoryPill",
                                                         in: categoryNS)
@@ -579,7 +583,7 @@ struct HomeView: View {
             .frame(height: barH)
             .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
         }
-        .padding(.horizontal, 14).padding(.top, 6)
+        .padding(.horizontal, 16).padding(.top, 8)
         // 只靠位移隐藏，绝不套 .opacity（1.5 修复）；位移由
         // 局部修饰器监听 chrome，不重绘 HomeView。
         .topChromeOffset(chrome)
@@ -611,7 +615,7 @@ private struct CategoryFeedPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    Color.clear.frame(height: settings.topBarH + 22).id("home-top")
+                    Color.clear.frame(height: settings.topBarH + 32).id("home-top")
                     // 刷新动画只包裹提示条，不挂整棵 LazyVStack，
                     // 避免刷新开关触发全列表布局动画插值。
                     Group {
@@ -779,15 +783,16 @@ private struct PinnedPostCarousel: View {
     }
 
     private var rowHeight: CGFloat {
-        // 容纳顶部「置顶精选」标签行 + 两行标题 + 元信息行
+        // 容纳顶部元信息行 + 舒适两行标题 + 底部数据行
         let scale = max(1, settings.baseFontSize / 16.0)
-        return 92 * settings.layout * scale
+        return 96 * settings.layout * scale
     }
 
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let isCard = (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
         let shape = RoundedRectangle(cornerRadius: max(theme.cardCornerRadius, 14), style: .continuous)
-        VStack(spacing: 0) {
+        let inner = VStack(spacing: 0) {
             if count == 1, let first = posts.first {
                 PinnedPostRow(
                     post: first,
@@ -810,17 +815,31 @@ private struct PinnedPostCarousel: View {
                 pageDots
             }
         }
-        .background(
-            theme.accent.opacity(theme.isDark ? 0.10 : 0.055),
-            in: shape
-        )
-        .overlay(
-            shape.stroke(theme.accent.opacity(theme.isDark ? 0.28 : 0.18), lineWidth: 0.8)
-                .allowsHitTesting(false)
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 2)
-        .padding(.bottom, 8)
+        Group {
+            if isCard {
+                inner
+                    .background(
+                        theme.id == .liquid && !theme.isDark && !settings.hasCustomPageBackground
+                            ? Color.white
+                            : theme.surfaceBackground,
+                        in: shape
+                    )
+                    .overlay(
+                        shape.stroke(theme.borderColor.opacity(0.8), lineWidth: 0.6)
+                            .allowsHitTesting(false)
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            } else {
+                VStack(spacing: 0) {
+                    inner
+                    Divider()
+                        .overlay(theme.dividerColor)
+                        .padding(.horizontal, 18)
+                }
+                .padding(.bottom, 2)
+            }
+        }
         .onAppear {
             isVisible = true
             let ids = posts.map(\.id)
@@ -1002,21 +1021,23 @@ private struct PinnedPostRow: View {
 
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let isCard = (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
         let isRead = local.readIDs.contains(post.id)
-        VStack(alignment: .leading, spacing: 6 * settings.layout) {
+        VStack(alignment: .leading, spacing: 7 * settings.layout) {
             HStack(spacing: 6) {
-                HStack(spacing: 3) {
+                HStack(spacing: 2.5) {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 8.5, weight: .semibold))
                     Text("置顶")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10.5, weight: .semibold))
                 }
-                .foregroundColor(.white)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2.5)
-                .background(settings.accent, in: Capsule())
+                .foregroundColor(theme.accent)
 
                 if !post.author.isEmpty {
+                    Text("·")
+                        .foregroundColor(.secondary.opacity(0.5))
+                    AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                               size: 16 * settings.layout, name: post.author)
                     Text(post.author)
                         .font(settings.font(11.5 * settings.layoutFontScale, weight: .medium))
                         .foregroundColor(.secondary)
@@ -1025,46 +1046,57 @@ private struct PinnedPostRow: View {
                 if !timeLabel.isEmpty {
                     Text("· \(timeLabel)")
                         .font(settings.font(11.5 * settings.layoutFontScale))
-                        .foregroundColor(.secondary.opacity(0.85))
+                        .foregroundColor(.secondary.opacity(0.75))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if let r = post.requiredLevel, r > 0 {
-                    Text(r == 255 ? "私密" : "Lv.\(r)")
-                        .font(.system(size: 10, weight: .semibold)).foregroundColor(settings.accent)
-                        .padding(.horizontal, 5.5).padding(.vertical, 2)
-                        .background(settings.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                }
-                if post.countsKnown != false {
-                    HStack(spacing: 3) {
-                        Image(systemName: "bubble.right")
-                            .font(.system(size: 10))
-                        Text(verbatim: formatCount(post.comments))
-                            .font(settings.font(11.5 * settings.layoutFontScale, weight: .medium).monospacedDigit())
-                    }
-                    .foregroundColor(theme.accent)
+                if !post.category.isEmpty {
+                    Text(post.category)
+                        .font(settings.font(11 * settings.layoutFontScale, weight: .medium))
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(1)
                 }
             }
 
-            HStack(alignment: .top, spacing: 6) {
+            Text(post.title)
+                .font(settings.font(15.5 * settings.layoutFontScale, weight: isRead ? .regular : .medium))
+                .lineSpacing(3)
+                .foregroundColor(isRead ? .secondary : .primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 10) {
                 if post.locked {
-                    Label("锁定", systemImage: "lock.fill")
-                        .font(.system(size: 10)).foregroundColor(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundColor(.secondary.opacity(0.8))
                 }
-                Text(post.title)
-                    .font(settings.font(15.5 * settings.layoutFontScale, weight: isRead ? .medium : .semibold))
-                    .lineSpacing(2.5)
-                    .foregroundColor(isRead ? .secondary : .primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let r = post.requiredLevel, r > 0 {
+                    Text(r == 255 ? "私密" : "Lv.\(r)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(theme.accent.opacity(0.9))
+                }
+                if post.countsKnown != false {
+                    HStack(spacing: 3) {
+                        Image(systemName: "eye").font(.system(size: 10))
+                        Text(formatCount(post.views))
+                            .font(settings.font(11 * settings.layoutFontScale).monospacedDigit())
+                    }
+                    .foregroundColor(.secondary.opacity(0.72))
+                    HStack(spacing: 3) {
+                        Image(systemName: "bubble.right").font(.system(size: 10))
+                        Text(verbatim: formatCount(post.comments))
+                            .font(settings.font(11 * settings.layoutFontScale).monospacedDigit())
+                    }
+                    .foregroundColor(.secondary.opacity(0.78))
+                }
+                Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isCard ? 14 : 18)
         .padding(.top, 11 * settings.layout)
-        .padding(.bottom, 6 * settings.layout)
+        .padding(.bottom, 5 * settings.layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }

@@ -93,7 +93,7 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
     @AppStorage("set.themeID") var themeIDRaw = ThemeID.liquid.rawValue
-    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.editorial.rawValue
+    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.calm.rawValue
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）
@@ -307,6 +307,14 @@ final class AppSettings: ObservableObject {
     var topBarH: CGFloat { CGFloat(min(max(topBarHeight, 36), 60)) }
     var bottomBarH: CGFloat { CGFloat(min(max(bottomBarHeight, 52), 80)) }
 
+    /// 设备顶部安全区（灵动岛约 59，刘海约 47，非全面屏 20）。
+    static var deviceSafeTop: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?
+            .safeAreaInsets.top ?? 59
+    }
     /// 设备底部安全区（全面屏 34，非全面屏 0）。
     static var deviceSafeBottom: CGFloat {
         UIApplication.shared.connectedScenes
@@ -393,7 +401,7 @@ final class AppSettings: ObservableObject {
 
     /// 当前激活的列表排版模板（与色彩主题正交）
     var feedTemplate: FeedTemplate {
-        get { FeedTemplate(rawValue: feedTemplateRaw) ?? .editorial }
+        get { FeedTemplate(rawValue: feedTemplateRaw) ?? .calm }
         set { feedTemplateRaw = newValue.rawValue }
     }
 

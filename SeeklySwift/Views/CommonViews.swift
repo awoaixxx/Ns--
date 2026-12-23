@@ -760,63 +760,63 @@ struct PostRow: View {
                 AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
                            size: 38 * settings.layout * (dense ? 0.88 : 1), name: post.author)
             }
-            VStack(alignment: .leading, spacing: 6 * settings.layout) {
+            VStack(alignment: .leading, spacing: 6.5 * settings.layout) {
                 HStack(alignment: .top, spacing: 6) {
                     if post.locked {
-                        Label("已锁定", systemImage: "lock.fill")
-                            .font(.system(size: 11)).foregroundColor(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary.opacity(0.8))
+                            .padding(.top, 3)
                     }
                     Text(post.title)
-                        .font(settings.font(16 * settings.layoutFontScale, weight: .regular))
-                        .lineSpacing(2.5)
+                        .font(settings.font(15.5 * settings.layoutFontScale, weight: readFlag ? .regular : .medium))
+                        .lineSpacing(3.2)
                         .foregroundColor(readFlag ? .secondary : .primary)
                         .lineLimit(titleLines)
                     if post.pinned {
                         Image(systemName: "bookmark.fill")
-                            .foregroundColor(settings.accent)
-                            .font(.system(size: 13.5))
-                            .padding(.top, 2)
+                            .foregroundColor(settings.accent.opacity(0.9))
+                            .font(.system(size: 12.5))
+                            .padding(.top, 3)
                     }
                     // 阅读等级徽标（发帖人设置）：Lv.1–Lv.6 / 私密，公开不显示
                     if let r = post.requiredLevel, r > 0 {
                         Text(r == 255 ? "私密" : "Lv.\(r)")
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(settings.accent)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(settings.accent.opacity(0.14)).cornerRadius(5)
-                            .padding(.top, 1)
+                            .font(.system(size: 10.5, weight: .medium)).foregroundColor(settings.accent)
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .background(settings.accent.opacity(0.11)).cornerRadius(4)
+                            .padding(.top, 1.5)
                     }
                 }
                 if hasMetaRow {
                     HStack(spacing: 4) {
                         if showAuthor, !post.author.isEmpty {
                             Text(post.author)
-                                .font(settings.font(12.5 * settings.layoutFontScale))
-                                .foregroundColor(.secondary)
+                                .font(settings.font(12 * settings.layoutFontScale))
+                                .foregroundColor(.secondary.opacity(0.9))
                                 .lineLimit(1)
                         }
                         if !metaRest.isEmpty {
                             Text(metaRest)
-                                .font(settings.font(12.5 * settings.layoutFontScale))
-                                .foregroundColor(.secondary)
+                                .font(settings.font(12 * settings.layoutFontScale))
+                                .foregroundColor(.secondary.opacity(0.78))
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 6)
                         if post.countsKnown != false {
                             Image(systemName: "eye")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary.opacity(0.85))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary.opacity(0.7))
                             Text(formatCount(post.views))
-                                .font(settings.font(12.5 * settings.layoutFontScale))
-                                .foregroundColor(.secondary)
+                                .font(settings.font(12 * settings.layoutFontScale).monospacedDigit())
+                                .foregroundColor(.secondary.opacity(0.78))
                             Image(systemName: "bubble.right")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary.opacity(0.85))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary.opacity(0.7))
                                 .padding(.leading, 4)
                             Text(verbatim: String(post.comments))
-                                .font(settings.font(12.5 * settings.layoutFontScale))
-                                .foregroundColor(.secondary)
+                                .font(settings.font(12 * settings.layoutFontScale).monospacedDigit())
+                                .foregroundColor(.secondary.opacity(0.82))
                         }
                     }
                 }
@@ -824,7 +824,7 @@ struct PostRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, (dense ? 9 : 12) * settings.layout)
+        .padding(.vertical, (dense ? 10 : 13) * settings.layout)
         .contentShape(Rectangle())
         .onTapGesture { onOpen?() }
         // 长按 Peek & Pop：浮出主楼正文预览卡片 + 快捷操作；

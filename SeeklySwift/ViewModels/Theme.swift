@@ -130,18 +130,25 @@ enum ThemeListLayout: String {
     case bordered // 描边轻量卡片（纸感 / 极客终端）
 }
 
-/// 帖子列表排版模板：与色彩主题完全正交，任意主题 × 任意模板自由组合
+/// 帖子列表排版模板：与色彩主题完全正交，任意主题 × 任意模板自由组合。
+/// 所有模板均完整保留：标题、头像与作者、发布时间、板块、阅读量、评论数。
 enum FeedTemplate: String, CaseIterable, Identifiable {
-    case editorial    = "editorial"     // 杂志精排（三层信息层级 + 板块胶囊 + 热帖回复胶囊）
-    case modernCard   = "modern_card"   // 精致卡片（独立圆角卡片 + 头部头像行 + 无双倍边距）
-    case compactBoard = "compact_board" // 论坛榜单（高密度 + 右侧醒目回复数方标）
-    case timeline     = "timeline"      // 轻盈杂志（无头像大字标题 + 顶部彩色圆点）
-    case classic      = "classic"       // 经典原版（保留原有 PostRow 样式）
+    case calm         = "calm"          // 舒雅留白（推荐：去噪克制、纯灰元信息、极高可读性）
+    case splitMeta    = "split_meta"    // 右置数据（左标题+元信息 / 右纯数字对齐阅读与回复）
+    case softCard     = "soft_card"     // 柔光卡片（低对比细框轻卡片 + 舒展留白）
+    case editorial    = "editorial"     // 杂志精排（三层清晰层级 + 克制中性板块标签）
+    case modernCard   = "modern_card"   // 精致卡片（独立圆角卡片 + 头部大头像）
+    case compactBoard = "compact_board" // 论坛榜单（高密度扫读 + 右侧柔和回复方标）
+    case timeline     = "timeline"      // 轻盈杂志（大字标题 + 顶部细点索引 + 小头像）
+    case classic      = "classic"       // 经典原版（优化字重与呼吸感后的原版排版）
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
+        case .calm:         return "舒雅留白"
+        case .splitMeta:    return "右置数据"
+        case .softCard:     return "柔光卡片"
         case .editorial:    return "杂志精排"
         case .modernCard:   return "精致卡片"
         case .compactBoard: return "论坛榜单"
@@ -152,20 +159,26 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .editorial:    return "三层层级 · 板块胶囊"
-        case .modernCard:   return "独立卡片 · 舒展留白"
-        case .compactBoard: return "高密扫读 · 回复方标"
-        case .timeline:     return "无头像 · 大字标题"
-        case .classic:      return "保留原版列表排版"
+        case .calm:         return "克制留白 · 耐看舒适"
+        case .splitMeta:    return "左文右数 · 齐整扫读"
+        case .softCard:     return "轻框卡片 · 柔和层次"
+        case .editorial:    return "三层层级 · 轻量胶囊"
+        case .modernCard:   return "圆角独立 · 头像置顶"
+        case .compactBoard: return "高密列表 · 回复方标"
+        case .timeline:     return "大字标题 · 彩点索引"
+        case .classic:      return "原版结构 · 细节优化"
         }
     }
 
     var icon: String {
         switch self {
-        case .editorial:    return "text.below.photo.fill"
-        case .modernCard:   return "rectangle.stack.fill"
+        case .calm:         return "doc.plaintext"
+        case .splitMeta:    return "rectangle.split.2x1"
+        case .softCard:     return "rectangle.portrait.on.rectangle.portrait"
+        case .editorial:    return "text.below.photo"
+        case .modernCard:   return "rectangle.stack"
         case .compactBoard: return "list.number"
-        case .timeline:     return "newspaper.fill"
+        case .timeline:     return "newspaper"
         case .classic:      return "list.bullet"
         }
     }

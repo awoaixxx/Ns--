@@ -3467,7 +3467,7 @@ struct ThemeSettingsView: View {
             } header: {
                 Text("列表排版模板")
             } footer: {
-                Text("可与任意主题自由组合（共 25 种搭配），实时作用于首页、搜索与历史列表。")
+                Text("可与任意主题自由组合（共 40 种搭配），均保留标题、头像作者、时间、板块、阅读量与评论数。")
             }
 
             // 2. 基础外观（微调覆盖）
@@ -3710,20 +3710,21 @@ struct ThemeSettingsView: View {
 
     private var themePreviewCard: some View {
         let theme = activeTheme
-        let previewCanvas = (settings.feedTemplate == .modernCard && theme.id == .liquid && !settings.hasCustomPageBackground)
+        let previewCanvas = ((settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
+                             && theme.id == .liquid && !settings.hasCustomPageBackground)
             ? theme.separatorColor
             : theme.pageBackground
-        return VStack(spacing: 8) {
+        return VStack(spacing: 10) {
             // 模拟顶栏分类胶囊
             HStack(spacing: 10) {
-                Text("全部").font(settings.font(11)).foregroundColor(.primary)
+                Text("全部").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
                 Text("日常")
                     .font(settings.font(11, weight: .semibold))
                     .foregroundColor(settings.accent)
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(settings.accent.opacity(0.22), in: Capsule())
-                Text("技术").font(settings.font(11)).foregroundColor(.primary)
-                Text("情报").font(settings.font(11)).foregroundColor(.primary)
+                    .background(settings.accent.opacity(0.14), in: Capsule())
+                Text("技术").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
+                Text("情报").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
             }
             .padding(.horizontal, 12)
             .frame(height: 28)
