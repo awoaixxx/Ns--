@@ -92,6 +92,7 @@ struct ChromeColorPreset: Identifiable {
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
+    @AppStorage("set.themeID") var themeIDRaw = ThemeID.liquid.rawValue
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）
@@ -383,7 +384,44 @@ final class AppSettings: ObservableObject {
         ChromeColorPreset(id: "oled",     name: "纯黑",     hex: "#000000", previewColor: .black),
     ]
 
-    /// 是否设置了自定义页面背景（空 = 随系统，各页保留原有默认底）
+    /// 当前激活的主题
+    var themeID: ThemeID {
+        get { ThemeID(rawValue: themeIDRaw) ?? .liquid }
+        set { themeIDRaw = newValue.rawValue }
+    }
+
+    /// 解析当前主题的完整令牌（自动合并自定义底色派生与主色）
+    func resolvedTheme(dark: Bool) -> AppTheme {
+        AppTheme.resolve(
+            id: themeID,
+            dark: dark,
+            customBgHex: pageBackgroundHex,
+            accent: accent,
+            chromeStyle: topChromeGlassStyle
+        )
+    }
+
+    /// 一键切换主题：同步切换色板、列表形态、推荐材质、推荐字体与配色
+    func applyTheme(_ id: ThemeID) {
+        themeIDRaw = id.rawValue
+        appearance = id.recommendedAppearance
+        accentIndex = id.defaultAccentIndex
+        fontName = id.defaultFontName
+        pageBackgroundHex = ""
+        chromeGlassStyleRaw = id.defaultChromeStyle.rawValue
+        topChromeGlassStyleRaw = id.defaultChromeStyle.rawValue
+        bottomChromeGlassStyleRaw = id.defaultChromeStyle.rawValue
+        chromeTintHex = ""
+        chromeTintAlpha = id.defaultChromeTintAlpha
+        chromeBorderAlpha = id.defaultChromeBorderAlpha
+    }
+
+    /// 将当前外观微调重置回所选主题的默认值
+    func resetToCurrentThemeDefaults() {
+        applyTheme(themeID)
+    }
+
+    /// 是否设置了自定义页面背景（空 = 跟随当前主题底色）
     var hasCustomPageBackground: Bool {
         UIColor(chromeHex: pageBackgroundHex) != nil
     }
@@ -392,35 +430,37 @@ final class AppSettings: ObservableObject {
         if let custom = UIColor(chromeHex: pageBackgroundHex) {
             return custom
         }
-        return .systemBackground
+        return UIColor(AppTheme.basePalette(for: themeID, dark: dark).pageBg)
     }
 
     func resolvedPageBackground(dark: Bool) -> Color {
-        Color(uiColor: resolvedPageBackgroundUIColor(dark: dark))
+        if let custom = UIColor(chromeHex: pageBackgroundHex) {
+            return Color(uiColor: custom)
+        }
+        return AppTheme.basePalette(for: themeID, dark: dark).pageBg
     }
 
     func resetPageBackground() {
         pageBackgroundHex = ""
     }
 
-    /// 根据当前日夜模式和用户设置解析出 UIColor（不含 alpha）
+    /// 根据当前日夜模式、主题和用户设置解析出 UIColor（不含 alpha）
     func resolvedChromeTintBaseColor(dark: Bool) -> UIColor {
         if let custom = UIColor(chromeHex: chromeTintHex) {
             return custom
         }
-        return dark
-            ? UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1)
-            : UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 1)
+        return AppTheme.basePalette(for: themeID, dark: dark).chromeTint
     }
 
-    /// 恢复顶栏与底栏默认外观与滚动行为
+    /// 恢复顶栏与底栏当前主题默认外观与滚动行为
     func resetChromeBarAppearance() {
-        chromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
-        topChromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
-        bottomChromeGlassStyleRaw = ChromeGlassStyle.liquidRegular.rawValue
+        let t = themeID
+        chromeGlassStyleRaw = t.defaultChromeStyle.rawValue
+        topChromeGlassStyleRaw = t.defaultChromeStyle.rawValue
+        bottomChromeGlassStyleRaw = t.defaultChromeStyle.rawValue
         chromeTintHex = ""
-        chromeTintAlpha = 0.58
-        chromeBorderAlpha = 0.10
+        chromeTintAlpha = t.defaultChromeTintAlpha
+        chromeBorderAlpha = t.defaultChromeBorderAlpha
         topBarAutoHide = true
         bottomBarAutoHide = true
         topBarHeight = 46.0

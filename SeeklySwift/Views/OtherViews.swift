@@ -5,6 +5,7 @@ import PhotosUI
 struct HistoryView: View {
     let chrome: ScrollChromeController
     @EnvironmentObject var local: LocalStore
+    @EnvironmentObject var settings: AppSettings
     @State private var target: PostListTarget?
     var body: some View {
         NavigationStack {
@@ -14,11 +15,9 @@ struct HistoryView: View {
                         Text("暂无浏览历史").foregroundColor(.secondary).padding(40)
                     }
                     ForEach(local.history, id: \.listID) { post in
-                        VStack(spacing: 0) {
-                            PostRow(post: post,
-                                    onOpen: { target = .post(post) })
-                            Divider().padding(.leading, 16)
-                        }
+                        PostRow(post: post,
+                                onOpen: { target = .post(post) })
+                            .themedFeedRow()
                     }
                     Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
@@ -26,7 +25,7 @@ struct HistoryView: View {
             }
             .scrollChrome(chrome, id: "history")
             .appPageBackground()
-            .navigationTitle("历史")
+            .navigationTitle(settings.t("历史"))
             .toolbar {
                 if !local.history.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -251,12 +250,10 @@ struct SearchView: View {
                                 .padding(.vertical, 48)
                         } else {
                             ForEach(visibleResults, id: \.listID) { post in
-                                VStack(spacing: 0) {
-                                    PostRow(post: post,
-                                            isRead: local.readIDs.contains(post.id),
-                                            onOpen: { target = .post(post); local.recordView(post) })
-                                    Divider().padding(.leading, 16)
-                                }
+                                PostRow(post: post,
+                                        isRead: local.readIDs.contains(post.id),
+                                        onOpen: { target = .post(post); local.recordView(post) })
+                                    .themedFeedRow()
                             }
                         }
                     }
@@ -1459,9 +1456,7 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            .background((settings.hasCustomPageBackground
-                         ? settings.resolvedPageBackground(dark: scheme == .dark)
-                         : Color(uiColor: .systemGroupedBackground)).ignoresSafeArea())
+            .background(chatPageBackground.ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await load() }
             .onChange(of: messages.count) { _, _ in
@@ -1623,15 +1618,21 @@ struct ChatView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(uiColor: .systemGroupedBackground),
-                    Color(uiColor: .systemGroupedBackground).opacity(0.88),
-                    Color(uiColor: .systemGroupedBackground).opacity(0)
+                    chatPageBackground,
+                    chatPageBackground.opacity(0.88),
+                    chatPageBackground.opacity(0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea(edges: .top)
         )
+    }
+
+    private var chatPageBackground: Color {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        if settings.hasCustomPageBackground { return theme.pageBackground }
+        return theme.id == .liquid ? theme.separatorColor : theme.pageBackground
     }
 
     // MARK: - 方案 A 悬浮液态玻璃胶囊底栏
@@ -1649,9 +1650,9 @@ struct ChatView: View {
         .background(
             LinearGradient(
                 colors: [
-                    Color(uiColor: .systemGroupedBackground).opacity(0),
-                    Color(uiColor: .systemGroupedBackground).opacity(0.92),
-                    Color(uiColor: .systemGroupedBackground)
+                    chatPageBackground.opacity(0),
+                    chatPageBackground.opacity(0.92),
+                    chatPageBackground
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -1954,6 +1955,7 @@ private struct ChatBubbleContent: View {
     let mine: Bool
     let isGroupStart: Bool
     let onLink: (URL) -> Void
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
 
     private enum Segment: Identifiable {
@@ -2022,10 +2024,10 @@ private struct ChatBubbleContent: View {
     }
 
     /// 解析消息中的 Markdown 链接 [文本](url) 与裸链接，生成
-    /// 可点击富文本；对方气泡橙色、自己气泡白色带下划线保对比度。
+    /// 可点击富文本；对方气泡跟随主题色、自己气泡白色带下划线保对比度。
     /// 长按复制仍用原始文本 str，不受渲染影响。
     private func chatAttributedText(_ raw: String, mine: Bool) -> AttributedString {
-        let linkTint: Color = mine ? Color.white : Color.orange
+        let linkTint: Color = mine ? Color.white : settings.accent
         let pattern = #"\[([^\]]+)\]\((https?://[^)\s]+|/[^)\s]+)\)|(https?://[^\s<>()]+)"#
         guard let re = try? NSRegularExpression(pattern: pattern) else {
             return AttributedString(raw)
@@ -2086,6 +2088,7 @@ private struct ChatBubbleContent: View {
 
     @ViewBuilder
     private func textBubble(_ str: String) -> some View {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
         let accentGradient = LinearGradient(
             colors: [settings.accent, settings.accent.opacity(0.86)],
             startPoint: .topLeading,
@@ -2095,7 +2098,7 @@ private struct ChatBubbleContent: View {
             attr: chatAttributedText(str, mine: mine),
             size: 15,
             color: mine ? Color.white : Color.primary,
-            linkColor: mine ? Color.white : Color.orange,
+            linkColor: mine ? Color.white : settings.accent,
             linkUnderline: mine,
             lineSpacing: 3,
             shrinkToFit: true,
@@ -2107,15 +2110,15 @@ private struct ChatBubbleContent: View {
                 if mine {
                     bubbleShape.fill(accentGradient)
                 } else {
-                    bubbleShape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    bubbleShape.fill(theme.surfaceBackground)
                 }
             }
             .overlay {
                 if !mine {
-                    bubbleShape.stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+                    bubbleShape.stroke(theme.borderColor, lineWidth: max(theme.cardBorderWidth, 0.6))
                 }
             }
-            .shadow(color: Color.black.opacity(mine ? 0.06 : 0.03), radius: 3, x: 0, y: 1)
+            .shadow(color: theme.id == .minimal ? .clear : Color.black.opacity(mine ? 0.06 : 0.03), radius: 3, x: 0, y: 1)
             .contextMenu {
                 Button {
                     UIPasteboard.general.string = str
@@ -2134,7 +2137,9 @@ struct UserProfileView: View {
     var name: String
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) var dismiss
+    private var activeTheme: AppTheme { settings.resolvedTheme(dark: scheme == .dark) }
     @State private var user: NSUser?
     @State private var tab = 0   // 0概况 1主题帖 2评论（照 Seekly 别人主页）
     @State private var posts: [PostSummary] = []
@@ -2209,8 +2214,12 @@ struct UserProfileView: View {
             }
             .padding(.top, 8)
         }
-        .background(Color.secondary.opacity(0.06))
-        .appPageBackground()
+        .background(
+            (settings.hasCustomPageBackground
+                ? activeTheme.pageBackground
+                : (activeTheme.id == .liquid ? activeTheme.separatorColor : activeTheme.pageBackground))
+                .ignoresSafeArea()
+        )
         .hidesBottomBar()
         .navigationBarHidden(true)
         .background(SwipeBackEnabler())
@@ -2397,8 +2406,12 @@ struct UserProfileView: View {
             }
         }
         .padding(16)
-        .background(Color(.systemBackground))
-        .cornerRadius(16)
+        .background(activeTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: max(activeTheme.cardCornerRadius, 14), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: max(activeTheme.cardCornerRadius, 14), style: .continuous)
+                .stroke(activeTheme.borderColor, lineWidth: max(activeTheme.cardBorderWidth, 0.5))
+                .allowsHitTesting(false)
+        )
         .padding(.horizontal, 12)
     }
     private var metaLine: String {
@@ -2445,10 +2458,10 @@ struct UserProfileView: View {
             } label: {
                 Text("私信").font(settings.font(15, weight: .semibold))
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
-                    .background(Color(.systemBackground))
+                    .background(activeTheme.surfaceBackground)
                     .foregroundColor(.primary)
                     .overlay(RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.secondary.opacity(0.25)))
+                        .stroke(activeTheme.borderColor, lineWidth: max(activeTheme.cardBorderWidth, 0.8)))
                     .cornerRadius(12)
             }
         }.padding(.horizontal, 12)
@@ -2462,7 +2475,7 @@ struct UserProfileView: View {
                     Text(title).font(settings.font(14, weight: tab == i ? .semibold : .regular))
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
                         .background(tab == i ? Color.primary : Color.clear)
-                        .foregroundColor(tab == i ? Color(.systemBackground) : .secondary)
+                        .foregroundColor(tab == i ? activeTheme.pageBackground : .secondary)
                         .cornerRadius(10)
                 }.buttonStyle(.plain)
             }
@@ -2482,7 +2495,7 @@ struct UserProfileView: View {
                              onPost: { target = .post(pid: $0) })
             }
             if let sig = user?.signature, !sig.isEmpty {
-                RichTextView(text: sig, fontSize: 14, color: .orange,
+                RichTextView(text: sig, fontSize: 14, color: settings.accent,
                              onMention: { target = .mention(uid: $0, name: $1) },
                              onPost: { target = .post(pid: $0) })
             }
@@ -2501,8 +2514,12 @@ struct UserProfileView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(.systemBackground))
-        .cornerRadius(16)
+        .background(activeTheme.surfaceBackground, in: RoundedRectangle(cornerRadius: max(activeTheme.cardCornerRadius, 14), style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: max(activeTheme.cardCornerRadius, 14), style: .continuous)
+                .stroke(activeTheme.borderColor, lineWidth: max(activeTheme.cardBorderWidth, 0.5))
+                .allowsHitTesting(false)
+        )
         .padding(.horizontal, 12)
     }
     /// 主题帖行补作者 meta（list-discussions 不回作者/时间，框内只有

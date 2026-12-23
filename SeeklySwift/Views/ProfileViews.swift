@@ -227,9 +227,9 @@ struct ProfileView: View {
                     Color.clear.frame(height: 110 - AppSettings.bottomBarDownShift)
                 }
             }
-            .background(settings.hasCustomPageBackground
-                        ? settings.resolvedPageBackground(dark: scheme == .dark)
-                        : Color(.systemGroupedBackground))
+            .background(activeTheme.id == .liquid && !settings.hasCustomPageBackground
+                        ? activeTheme.separatorColor
+                        : activeTheme.pageBackground)
             // 顶栏标题是用户名，未登录显示「我的」
             .navigationTitle(user?.displayName ?? settings.t("我的"))
             .navigationBarTitleDisplayMode(.inline)
@@ -276,16 +276,21 @@ struct ProfileView: View {
         }
     }
 
+    private var activeTheme: AppTheme {
+        settings.resolvedTheme(dark: scheme == .dark)
+    }
+
     private var separator: some View {
-        Color(.systemGroupedBackground).frame(height: 8)
+        let isCard = activeTheme.listLayout != .flush
+        return (isCard ? Color.clear : activeTheme.separatorColor)
+            .frame(height: isCard ? 10 : 8)
     }
     private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(spacing: 0) { content() }
+        let theme = activeTheme
+        let isCard = theme.listLayout != .flush
+        return VStack(spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // 自定义背景底色时分区跟随，未设置保持系统白底（1.5）
-            .background(settings.hasCustomPageBackground
-                        ? settings.resolvedPageBackground(dark: scheme == .dark)
-                        : Color(.systemBackground))
+            .themedSurface(cornerRadius: theme.cardCornerRadius, useOuterPadding: isCard)
     }
 
     // MARK: 头部：大头像+用户名+Lv徽标+UID/加入天数+齿轮，下方数据行
@@ -437,32 +442,24 @@ struct ProfileView: View {
     // MARK: 设置列表（彩色浅底小图标+名称+右侧值/开关）
     private var settingsSection: some View {
         section {
-            settingPicker("日夜模式", icon: "circle.lefthalf.filled", color: .purple,
-                          selection: $settings.appearance,
-                          options: [("system", "随系统"), ("light", "浅色"), ("dark", "深色")])
-            rowDivider
-            HStack(spacing: 12) {
-                rowIcon("paintpalette.fill", .orange); Text("配色")
-                Spacer()
-                ForEach(Array(AppSettings.accents.enumerated()), id: \.offset) { i, item in
-                    Button { settings.accentIndex = i } label: {
-                        Circle().fill(item.1).frame(width: 24, height: 24)
-                            .overlay(Circle().stroke(Color.primary,
-                                                     lineWidth: settings.accentIndex == i ? 2 : 0))
-                    }.buttonStyle(.plain)
-                }
-            }.padding(.horizontal, 16).padding(.vertical, 9)
-            rowDivider
-            NavigationLink { PageBackgroundSettingsView() } label: {
+            NavigationLink { ThemeSettingsView() } label: {
                 HStack(spacing: 12) {
-                    rowIcon("paintbrush.fill", .pink)
-                    Text("背景底色").foregroundColor(.primary)
+                    rowIcon("paintpalette.fill", settings.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("外观与主题").foregroundColor(.primary)
+                        Text("主题套件、配色、字体与玻璃栏样式")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
                     Spacer()
-                    Circle()
-                        .fill(settings.resolvedPageBackground(dark: scheme == .dark))
-                        .frame(width: 20, height: 20)
-                        .overlay(Circle().stroke(Color.secondary.opacity(0.35), lineWidth: 1))
-                    Text(settings.pageBackgroundHex.isEmpty ? "随系统" : "自定义")
+                    HStack(spacing: 3) {
+                        ForEach(Array(settings.themeID.previewColors.enumerated()), id: \.offset) { _, c in
+                            Circle().fill(c)
+                                .frame(width: 10, height: 10)
+                                .overlay(Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
+                        }
+                    }
+                    Text(settings.themeID.name)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                     Image(systemName: "chevron.right")
@@ -471,46 +468,6 @@ struct ProfileView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            rowDivider
-            settingPicker("字体", icon: "textformat", color: .indigo,
-                          selection: $settings.fontName,
-                          options: [("system", "系统"), ("rounded", "圆体"), ("serif", "衬线"), ("mono", "等宽")])
-            rowDivider
-            NavigationLink { FontSizeSettingsView() } label: {
-                HStack(spacing: 12) {
-                    rowIcon("textformat.size", .cyan)
-                    Text("字体大小").foregroundColor(.primary)
-                    Spacer()
-                    Text(verbatim: "\(Int((settings.clampedFontScale * 100).rounded()))%")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 9)
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            rowDivider
-            NavigationLink { LayoutSizeSettingsView() } label: {
-                HStack(spacing: 12) {
-                    rowIcon("rectangle.compress.vertical", .teal)
-                    Text("布局大小").foregroundColor(.primary)
-                    Spacer()
-                    Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 9)
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            rowDivider
-            NavigationLink { ChromeBarSettingsView() } label: {
-                rowLabel("顶栏与底栏外观", icon: "rectangle.topthird.inset.filled", color: .cyan, chevron: true)
             }.buttonStyle(.plain)
             rowDivider
             NavigationLink { CategoryManageView() } label: {
@@ -710,7 +667,7 @@ struct ProfileView: View {
                 if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary) }
             }
             Spacer()
-            Toggle("", isOn: isOn).labelsHidden().tint(.orange)
+            Toggle("", isOn: isOn).labelsHidden().tint(settings.accent)
         }.padding(.horizontal, 16).padding(.vertical, 9)
     }
 
@@ -764,6 +721,7 @@ struct ProfileView: View {
 // 不编造兑换接口。本页照此：余额真实读取，确认弹窗明示扣费，
 // 兑换在已登录内嵌页完成，邀请码在该页长按复制。
 struct InviteView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @Environment(\.dismiss) var dismiss
@@ -773,6 +731,7 @@ struct InviteView: View {
     @State private var goRedeem = false
 
     var body: some View {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -790,7 +749,7 @@ struct InviteView: View {
                                  balance: stardust.map { "当前星辰余额 \($0)" })
                     }
                     .padding(16)
-                    .background(Color(.systemBackground)).cornerRadius(16)
+                    .background(theme.surfaceBackground).cornerRadius(16)
                     Button {
                         confirming = true
                     } label: {
@@ -805,7 +764,8 @@ struct InviteView: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(theme.id == .liquid && !settings.hasCustomPageBackground
+                        ? theme.separatorColor : theme.pageBackground)
             .navigationTitle("邀请好友").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1166,7 +1126,7 @@ struct RulingRecordsView: View {
     }
 
     private var cardBackground: Color {
-        colorScheme == .dark ? Color(.secondarySystemGroupedBackground) : Color(.systemBackground)
+        settings.resolvedTheme(dark: colorScheme == .dark).surfaceBackground
     }
 
     var body: some View {
@@ -2790,6 +2750,7 @@ struct ChromeBarSettingsView: View {
                 }
             }
         }
+        .themedListBackground()
         .safeAreaInset(edge: .top, spacing: 0) {
             StickyPreviewContainer(title: "实时预览",
                                    expanded: $previewExpanded) {
@@ -2820,7 +2781,8 @@ struct ChromeBarSettingsView: View {
 
     private func styleCard(_ style: ChromeGlassStyle, active: Bool,
                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: style.icon)
                     .font(.system(size: 13, weight: .semibold))
@@ -2845,7 +2807,7 @@ struct ChromeBarSettingsView: View {
             .padding(.horizontal, 9).padding(.vertical, 7)
             .background(
                 active ? settings.accent.opacity(0.12)
-                       : Color(.secondarySystemGroupedBackground),
+                       : theme.surfaceBackground,
                 in: RoundedRectangle(cornerRadius: 11, style: .continuous)
             )
             .overlay(
@@ -3396,6 +3358,7 @@ struct PageBackgroundSettingsView: View {
                 .disabled(settings.pageBackgroundHex.isEmpty)
             }
         }
+        .themedListBackground()
         .safeAreaInset(edge: .top, spacing: 0) {
             StickyPreviewContainer(title: "效果预览",
                                    expanded: $previewExpanded) {
@@ -3409,21 +3372,25 @@ struct PageBackgroundSettingsView: View {
     }
 
     private var previewBlock: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        return VStack(alignment: .leading, spacing: 8) {
             Text("帖子标题预览效果")
                 .font(settings.font(15, weight: .semibold))
                 .foregroundColor(.primary)
-            Text("在这里预览自定义背景底色与文字的对比度，以及浅色/护眼纸张质感。")
+            Text("在这里预览自定义背景底色与卡片层次、文字对比度。")
                 .font(settings.font(13))
                 .foregroundColor(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(settings.resolvedPageBackground(dark: scheme == .dark),
+        .background(theme.surfaceBackground,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(8)
+        .background(theme.pageBackground,
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.secondary.opacity(0.2), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(theme.borderColor, lineWidth: 0.7)
         )
     }
 
@@ -3441,8 +3408,15 @@ struct PageBackgroundSettingsView: View {
     private func presetButton(_ preset: ChromeColorPreset) -> some View {
         let selected = settings.pageBackgroundHex
             .caseInsensitiveCompare(preset.hex) == .orderedSame
+        let isDarkPreset = ["night", "oled", "charcoal", "midnight"].contains(preset.id)
         return Button {
             settings.pageBackgroundHex = preset.hex
+            // 避免浅色模式下误选深色底色导致黑字不可读
+            if isDarkPreset && settings.appearance != "dark" {
+                settings.appearance = "dark"
+            } else if !preset.hex.isEmpty && !isDarkPreset && settings.appearance == "dark" {
+                settings.appearance = "light"
+            }
         } label: {
             VStack(spacing: 6) {
                 Circle()
@@ -3457,10 +3431,7 @@ struct PageBackgroundSettingsView: View {
                         if selected {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(
-                                    ["night", "oled", "charcoal", "midnight"]
-                                        .contains(preset.id)
-                                        ? Color.white : settings.accent)
+                                .foregroundColor(isDarkPreset ? Color.white : settings.accent)
                         }
                     }
                 Text(preset.name)
@@ -3471,3 +3442,286 @@ struct PageBackgroundSettingsView: View {
         .buttonStyle(.plain)
     }
 }
+
+// MARK: - 外观与主题中心（一键换主题套件 + 保留全部精细微调）
+struct ThemeSettingsView: View {
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
+    @State private var previewExpanded = true
+
+    private var activeTheme: AppTheme {
+        settings.resolvedTheme(dark: scheme == .dark)
+    }
+
+    var body: some View {
+        List {
+            // 1. 一键主题套件（同时切换色板 / 列表形态 / 材质 / 字体）
+            Section {
+                themeGrid
+            } header: {
+                Text("主题套件")
+            } footer: {
+                Text("切换主题会同步更新配色、列表排版形态（通栏/圆角卡片/描边卡片）、顶底栏与悬浮按钮材质以及推荐字体；下方仍可自由微调。")
+            }
+
+            // 2. 基础外观（微调覆盖）
+            Section {
+                HStack {
+                    Text("日夜模式")
+                    Spacer()
+                    Picker("日夜模式", selection: $settings.appearance) {
+                        Text("随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("主题色")
+                    HStack(spacing: 10) {
+                        ForEach(Array(AppSettings.accents.enumerated()), id: \.offset) { i, item in
+                            Button {
+                                settings.accentIndex = i
+                            } label: {
+                                Circle().fill(item.1)
+                                    .frame(width: 26, height: 26)
+                                    .overlay(
+                                        Circle().stroke(Color.primary,
+                                                        lineWidth: settings.accentIndex == i ? 2.2 : 0)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                Picker("字体风格", selection: $settings.fontName) {
+                    Text("系统").tag("system")
+                    Text("圆体").tag("rounded")
+                    Text("衬线").tag("serif")
+                    Text("等宽").tag("mono")
+                }
+
+                NavigationLink { PageBackgroundSettingsView() } label: {
+                    HStack {
+                        Text("背景底色")
+                        Spacer()
+                        Circle()
+                            .fill(activeTheme.pageBackground)
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().stroke(Color.secondary.opacity(0.35), lineWidth: 1))
+                        Text(settings.pageBackgroundHex.isEmpty ? "跟随主题" : "自定义")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } header: {
+                Text("色彩与字体")
+            }
+
+            // 3. 排版与玻璃栏精细调整
+            Section {
+                NavigationLink { FontSizeSettingsView() } label: {
+                    HStack {
+                        Text("字体大小")
+                        Spacer()
+                        Text(verbatim: "\(Int((settings.clampedFontScale * 100).rounded()))%")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink { LayoutSizeSettingsView() } label: {
+                    HStack {
+                        Text("布局大小")
+                        Spacer()
+                        Text(verbatim: "\(Int((settings.layout * 100).rounded()))%")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink { ChromeBarSettingsView() } label: {
+                    HStack {
+                        Text("顶栏与底栏外观")
+                        Spacer()
+                        Text(settings.topChromeGlassStyle.title)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } header: {
+                Text("排版与导航栏")
+            }
+
+            // 4. 一键恢复当前主题默认值
+            Section {
+                Button(role: .destructive) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        settings.resetToCurrentThemeDefaults()
+                    }
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("恢复「\(settings.themeID.name)」默认外观")
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .themedListBackground()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            StickyPreviewContainer(title: "主题实时预览",
+                                   expanded: $previewExpanded) {
+                themePreviewCard
+            }
+        }
+        .navigationTitle("外观与主题")
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesBottomBar()
+        .glassBackButton()
+    }
+
+    private var themeGrid: some View {
+        let cols = [GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)]
+        return LazyVGrid(columns: cols, spacing: 10) {
+            ForEach(ThemeID.allCases) { item in
+                themeCard(item)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func themeCard(_ item: ThemeID) -> some View {
+        let selected = settings.themeID == item
+        let cardSurface = activeTheme.surfaceBackground
+        return Button {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                settings.applyTheme(item)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: item.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(selected ? .white : settings.accent)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            selected ? settings.accent : settings.accent.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                    Spacer()
+                    HStack(spacing: -4) {
+                        ForEach(Array(item.previewColors.enumerated()), id: \.offset) { _, c in
+                            Circle().fill(c)
+                                .frame(width: 14, height: 14)
+                                .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 0.6))
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(item.subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                selected ? settings.accent.opacity(0.10) : cardSurface,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(selected ? settings.accent : activeTheme.borderColor,
+                            lineWidth: selected ? 1.6 : 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var themePreviewCard: some View {
+        let theme = activeTheme
+        let rowSpacing: CGFloat = theme.listLayout == .flush ? 0 : 8
+        return VStack(spacing: 10) {
+            // 模拟顶栏分类胶囊
+            HStack(spacing: 10) {
+                Text("全部").font(settings.font(11)).foregroundColor(.primary)
+                Text("日常")
+                    .font(settings.font(11, weight: .semibold))
+                    .foregroundColor(settings.accent)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(settings.accent.opacity(0.22), in: Capsule())
+                Text("技术").font(settings.font(11)).foregroundColor(.primary)
+                Text("情报").font(settings.font(11)).foregroundColor(.primary)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .chromeGlassCapsule(radius: 15, fallbackIntensity: 100, slot: .top)
+
+            // 模拟 2 条列表项（直观呈现通栏 / 圆角卡片 / 描边卡片差异）
+            VStack(spacing: rowSpacing) {
+                previewRow(title: "NodeSeek 主题系统预览效果", meta: "alice · 2分钟前 · 技术", showDivider: theme.listLayout == .flush)
+                previewRow(title: "切换套件可同时改变排版与材质", meta: "bob · 8分钟前 · 测评", showDivider: false)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(theme.pageBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(theme.borderColor, lineWidth: 0.7)
+        )
+    }
+
+    private func previewRow(title: String, meta: String, showDivider: Bool) -> some View {
+        let theme = activeTheme
+        let row = HStack(spacing: 8) {
+            Circle()
+                .fill(settings.accent.opacity(0.24))
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(settings.font(12.5, weight: .medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(meta)
+                    .font(settings.font(10.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+
+        if theme.listLayout == .flush {
+            return AnyView(
+                VStack(spacing: 0) {
+                    row.background(theme.surfaceBackground)
+                    if showDivider {
+                        Divider().overlay(theme.dividerColor).padding(.leading, 42)
+                    }
+                }
+            )
+        } else {
+            let shape = RoundedRectangle(cornerRadius: min(theme.cardCornerRadius, 12), style: .continuous)
+            return AnyView(
+                row
+                    .background(theme.surfaceBackground, in: shape)
+                    .overlay(shape.stroke(theme.borderColor, lineWidth: theme.cardBorderWidth))
+                    .shadow(color: theme.cardHasShadow ? Color.black.opacity(0.05) : .clear,
+                            radius: theme.cardHasShadow ? 4 : 0, x: 0, y: theme.cardHasShadow ? 1 : 0)
+            )
+        }
+    }
+}
+

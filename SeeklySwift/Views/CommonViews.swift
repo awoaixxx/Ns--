@@ -90,27 +90,53 @@ struct GlassBackground: UIViewRepresentable {
 struct GlassCapsuleModifier: ViewModifier {
     var radius: CGFloat = 28
     @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject private var settings: AppSettings
     func body(content: Content) -> some View {
+        let dark = scheme == .dark
+        let theme = settings.resolvedTheme(dark: dark)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        // 1.1.3: no white sheen fill over the glass — that gradient (0.28
-        // white at the top) over regular glass on a white page is what made
-        // the top/bottom bars look solid white instead of liquid
-        // transparent. Capsule = clear glass + hairline highlight border +
-        // soft shadow only; content underneath stays visible.
-        content
-            .background(GlassBackground(cornerRadius: radius))
-            .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(scheme == .dark ? 0.45 : 0.75),
-                                 Color.primary.opacity(0.10),
-                                 Color.white.opacity(scheme == .dark ? 0.12 : 0.30)],
-                        startPoint: .top, endPoint: .bottom),
-                    lineWidth: 0.8)
-                    .allowsHitTesting(false))
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.14),
-                    radius: 14, x: 0, y: 5)
+        if theme.isFlatChrome {
+            content
+                .background(
+                    shape.fill(theme.surfaceBackground.opacity(0.94))
+                )
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
+                        theme.borderColor,
+                        lineWidth: max(theme.cardBorderWidth, 0.8)
+                    )
+                    .allowsHitTesting(false)
+                )
+                .shadow(
+                    color: theme.id == .minimal ? .clear : Color.black.opacity(dark ? 0.25 : 0.08),
+                    radius: theme.id == .minimal ? 0 : 6,
+                    x: 0,
+                    y: theme.id == .minimal ? 0 : 2
+                )
+        } else {
+            // 1.1.3: no white sheen fill over the glass — that gradient (0.28
+            // white at the top) over regular glass on a white page is what made
+            // the top/bottom bars look solid white instead of liquid
+            // transparent. Capsule = clear glass + hairline highlight border +
+            // soft shadow only; content underneath stays visible.
+            content
+                .background(GlassBackground(cornerRadius: radius))
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: theme.id == .terminal
+                                ? [theme.borderColor, Color.white.opacity(dark ? 0.20 : 0.45), theme.borderColor]
+                                : [Color.white.opacity(dark ? 0.45 : 0.75),
+                                   Color.primary.opacity(0.10),
+                                   Color.white.opacity(dark ? 0.12 : 0.30)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: theme.id == .terminal ? 1.0 : 0.8)
+                        .allowsHitTesting(false))
+                .shadow(color: Color.black.opacity(dark ? 0.35 : 0.14),
+                        radius: 14, x: 0, y: 5)
+        }
     }
 }
 
@@ -749,16 +775,16 @@ struct PostRow: View {
                         .lineLimit(titleLines)
                     if post.pinned {
                         Image(systemName: "bookmark.fill")
-                            .foregroundColor(.orange)
+                            .foregroundColor(settings.accent)
                             .font(.system(size: 13.5))
                             .padding(.top, 2)
                     }
                     // 阅读等级徽标（发帖人设置）：Lv.1–Lv.6 / 私密，公开不显示
                     if let r = post.requiredLevel, r > 0 {
                         Text(r == 255 ? "私密" : "Lv.\(r)")
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
+                            .font(.system(size: 11, weight: .medium)).foregroundColor(settings.accent)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                            .background(settings.accent.opacity(0.14)).cornerRadius(5)
                             .padding(.top, 1)
                     }
                 }
@@ -1005,8 +1031,8 @@ struct BlocksView: View {
                     if let link = b.linkURL,
                        let u = RichLink.resolved(link) {
                         // 整段链接同样走委托拦截：站内进 app，外链才出浏览器
-                        richView(Self.linkAttr(b.text, u), size: 16,
-                                 color: .orange, lineSpacing: 4)
+                        richView(Self.linkAttr(b.text, u, color: settings.accent), size: 16,
+                                 color: settings.accent, lineSpacing: 4)
                     } else {
                         richView(richText(b), size: 16, lineSpacing: 4)
                     }
@@ -1024,7 +1050,7 @@ struct BlocksView: View {
                     MagicTabsView(tabs: tabs, onMention: onMention, onPost: onPost)
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
-                        Rectangle().fill(Color.orange.opacity(0.6)).frame(width: 3)
+                        Rectangle().fill(settings.accent.opacity(0.65)).frame(width: 3)
                         richView(richText(b), size: 15, color: .secondary)
                     }
                 case .image:
@@ -1068,7 +1094,7 @@ struct BlocksView: View {
                 case .taskItem(let done):
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: done ? "checkmark.square.fill" : "square")
-                            .foregroundColor(done ? .orange : .secondary)
+                            .foregroundColor(done ? settings.accent : .secondary)
                         richView(richText(b), size: 16,
                                  color: done ? .secondary : .primary)
                     }.padding(.leading, 6)
@@ -1099,6 +1125,7 @@ struct BlocksView: View {
                           color: Color = .primary,
                           lineSpacing: CGFloat = 0) -> some View {
         RichTextUIView(attr: attr, size: size, weight: weight, color: color,
+                       linkColor: settings.accent,
                        lineSpacing: lineSpacing) { url in
             handleLink(url)
         }
@@ -1110,10 +1137,10 @@ struct BlocksView: View {
         }
         ExternalLinkOpener.open(url)
     }
-    private static func linkAttr(_ text: String, _ url: URL) -> AttributedString {
+    private static func linkAttr(_ text: String, _ url: URL, color: Color) -> AttributedString {
         var a = AttributedString(text)
         a.link = url
-        a.foregroundColor = .orange
+        a.foregroundColor = color
         return a
     }
     /// 正文富文本：Markdown 渲染后把 @用户名 标橙色并挂主页链接。
@@ -1633,7 +1660,7 @@ struct InlineEmbedVideoView: View {
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .font(.caption.weight(.medium))
-                .foregroundColor(Color.orange)
+                .foregroundStyle(.tint)
             }
             .buttonStyle(.plain)
         }
@@ -2785,8 +2812,8 @@ struct RichTextUIView: UIViewRepresentable {
     var size: CGFloat
     var weight: UIFont.Weight = .regular
     var color: Color = .primary
-    /// 链接色（默认橙色与既有调用一致；私信自己气泡传白色保对比度）。
-    var linkColor: Color = .orange
+    /// 链接色（默认跟随主题色 settings.accent；私信自己气泡传白色保对比度）。
+    var linkColor: Color? = nil
     /// 链接下划线（默认无，与既有调用一致；自己气泡白字链接开启）。
     var linkUnderline: Bool = false
     var lineSpacing: CGFloat = 0
@@ -2801,6 +2828,7 @@ struct RichTextUIView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onLink: onLink) }
 
     func makeUIView(context: Context) -> UITextView {
+        let resolvedLink = UIColor(linkColor ?? settings.accent)
         let tv = UITextView()
         tv.isEditable = false
         tv.isSelectable = true
@@ -2809,12 +2837,12 @@ struct RichTextUIView: UIViewRepresentable {
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
         tv.dataDetectorTypes = []
-        tv.linkTextAttributes = [.foregroundColor: UIColor(linkColor),
+        tv.linkTextAttributes = [.foregroundColor: resolvedLink,
                                  .underlineStyle: linkUnderline
                                      ? NSUnderlineStyle.single.rawValue : 0]
         tv.delegate = context.coordinator
         // 短链接/特殊 URL 在 ScrollView 里可能不触发 UITextView
-        // 链接委托（渲染成橙色却点不动）：挂不拦截滚动与选字的
+        // 链接委托（渲染成主题色却点不动）：挂不拦截滚动与选字的
         // tap 兜底，Coordinator 内精确命中字符 + 0.35s 去重，
         // 与委托回调不会双触发。
         let tap = UITapGestureRecognizer(target: context.coordinator,
@@ -2826,13 +2854,16 @@ struct RichTextUIView: UIViewRepresentable {
         return tv
     }
     func updateUIView(_ tv: UITextView, context: Context) {
+        let resolvedLink = UIColor(linkColor ?? settings.accent)
         context.coordinator.onLink = onLink
-        tv.linkTextAttributes = [.foregroundColor: UIColor(linkColor),
+        tv.linkTextAttributes = [.foregroundColor: resolvedLink,
                                  .underlineStyle: linkUnderline
                                      ? NSUnderlineStyle.single.rawValue : 0]
         let ns = Self.nsAttributed(attr, size: size * settings.baseFontSize / 16.0,
                                    weight: weight, design: settings.fontName,
-                                   color: UIColor(color), lineSpacing: lineSpacing,
+                                   color: UIColor(color),
+                                   linkColor: resolvedLink,
+                                   lineSpacing: lineSpacing,
                                    alignment: alignment)
         if tv.attributedText != ns { tv.attributedText = ns }
     }
@@ -2959,6 +2990,7 @@ struct RichTextUIView: UIViewRepresentable {
     private static func nsAttributed(_ attr: AttributedString, size: CGFloat,
                                      weight: UIFont.Weight, design: String,
                                      color: UIColor,
+                                     linkColor: UIColor,
                                      lineSpacing: CGFloat,
                                      alignment: NSTextAlignment = .natural) -> NSAttributedString {
         let out = NSMutableAttributedString()
@@ -2970,13 +3002,16 @@ struct RichTextUIView: UIViewRepresentable {
             if text.isEmpty { continue }
             let intent = run.inlinePresentationIntent ?? []
             let isCode = intent.contains(.code)
+            let resolvedFG = (run.link != nil)
+                ? linkColor
+                : (run.foregroundColor.map { UIColor($0) } ?? color)
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: uiFont(size: isCode ? size - 1 : size, weight: weight,
                               design: design,
                               bold: intent.contains(.stronglyEmphasized),
                               italic: intent.contains(.emphasized),
                               mono: isCode),
-                .foregroundColor: run.foregroundColor.map { UIColor($0) } ?? color,
+                .foregroundColor: resolvedFG,
                 .paragraphStyle: para,
             ]
             if intent.contains(.strikethrough) {
@@ -3852,6 +3887,7 @@ struct ImageLightboxView: View {
 /// 首帧立即显示标题与作者信息，异步拉取主楼正文前 8 个块渲染。
 struct PostLongPressPreviewView: View {
     let summary: PostSummary
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @State private var detail: PostDetail?
     @State private var loading = true
@@ -3914,7 +3950,7 @@ struct PostLongPressPreviewView: View {
             .padding(16)
         }
         .frame(width: 340, height: 420)
-        .background(Color(.systemBackground))
+        .background(settings.resolvedTheme(dark: scheme == .dark).surfaceBackground)
         .task(id: summary.id) {
             loading = true
             failed = false

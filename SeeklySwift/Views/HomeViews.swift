@@ -629,17 +629,15 @@ private struct CategoryFeedPage: View {
                         .padding(30)
                     }
                     ForEach(visiblePosts, id: \.listID) { post in
-                        VStack(spacing: 0) {
-                            PostRow(post: post,
-                                    isRead: local.readIDs.contains(post.id),
-                                    onOpen: { onOpen(post) })
-                            Divider().padding(.leading, 16)
-                        }
-                        .task {
-                            vm.prefetchAvatarsAhead(category: category, current: post)
-                            await vm.loadMoreIfNeeded(category: category,
-                                                      current: post)
-                        }
+                        PostRow(post: post,
+                                isRead: local.readIDs.contains(post.id),
+                                onOpen: { onOpen(post) })
+                            .themedFeedRow()
+                            .task {
+                                vm.prefetchAvatarsAhead(category: category, current: post)
+                                await vm.loadMoreIfNeeded(category: category,
+                                                          current: post)
+                            }
                     }
                     // 过滤后可见条数过少时自动补拉下一页，防滚动卡死；
                     // 仅当前板块触发，相邻预加载页不后台连环请求；
@@ -728,6 +726,7 @@ private struct PinnedPostCarousel: View {
     /// 只监听离散 isAtTop（翻转才发布），不随滚动每像素重绘。
     @ObservedObject private var topState = ScrollChromeController.shared.topState
     @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
 
     /// 多于一条时复制 3 份槽位 `[0..<count, count..<2*count, 2*count..<3*count]`，
@@ -785,9 +784,13 @@ private struct PinnedPostCarousel: View {
                 pageDots
             }
 
-            Divider()
-                .padding(.leading, 16)
+            if settings.resolvedTheme(dark: scheme == .dark).listLayout == .flush {
+                Divider()
+                    .overlay(settings.resolvedTheme(dark: scheme == .dark).dividerColor)
+                    .padding(.leading, 16)
+            }
         }
+        .themedFeedRow(showDivider: false)
         .onAppear {
             isVisible = true
             let ids = posts.map(\.id)
@@ -971,14 +974,14 @@ private struct PinnedPostRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10 * settings.layout) {
+        HStack(alignment: .top, spacing: 12 * settings.layout) {
             AvatarView(
                 uid: post.authorUID,
                 pageURL: post.avatarURL,
-                size: 44 * settings.layout,
+                size: 38 * settings.layout,
                 name: post.author
             )
-            VStack(alignment: .leading, spacing: 4 * settings.layout) {
+            VStack(alignment: .leading, spacing: 6 * settings.layout) {
                 HStack(alignment: .top, spacing: 6) {
                     if post.locked {
                         Label("已锁定", systemImage: "lock.fill")
@@ -987,49 +990,49 @@ private struct PinnedPostRow: View {
                             .background(Color.secondary.opacity(0.14)).cornerRadius(5)
                     }
                     Text(post.title)
-                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
+                        .font(settings.font(16 * settings.layoutFontScale, weight: .medium))
                         .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "bookmark.fill")
-                        .foregroundColor(.orange)
-                        .font(.system(size: 14))
-                        .padding(.top, 3)
+                        .foregroundColor(settings.accent)
+                        .font(.system(size: 13.5))
+                        .padding(.top, 2)
                     if let r = post.requiredLevel, r > 0 {
                         Text(r == 255 ? "私密" : "Lv.\(r)")
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
+                            .font(.system(size: 11, weight: .medium)).foregroundColor(settings.accent)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                            .background(settings.accent.opacity(0.14)).cornerRadius(5)
                     }
                 }
                 HStack(spacing: 4) {
                     if !post.author.isEmpty {
                         Text(post.author)
-                            .font(settings.font(13 * settings.layoutFontScale))
+                            .font(settings.font(12.5 * settings.layoutFontScale))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .padding(.vertical, 1)
                     }
                     if !metaRest.isEmpty {
                         Text(metaRest)
-                            .font(settings.font(13 * settings.layoutFontScale))
+                            .font(settings.font(12.5 * settings.layoutFontScale))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 6)
                     if post.countsKnown != false {
-                        Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
-                        Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+                        Image(systemName: "eye").font(.system(size: 11.5)).foregroundColor(.secondary.opacity(0.85))
+                        Text(formatCount(post.views)).font(settings.font(12.5 * settings.layoutFontScale)).foregroundColor(.secondary)
+                        Image(systemName: "bubble.right").font(.system(size: 11.5)).foregroundColor(.secondary.opacity(0.85)).padding(.leading, 4)
+                        Text(verbatim: String(post.comments)).font(settings.font(12.5 * settings.layoutFontScale)).foregroundColor(.secondary)
                     }
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10 * settings.layout)
-        .padding(.bottom, 2 * settings.layout)
+        .padding(.bottom, 4 * settings.layout)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
         .onTapGesture { onOpen() }
