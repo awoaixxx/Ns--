@@ -93,7 +93,7 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
     @AppStorage("set.themeID") var themeIDRaw = ThemeID.liquid.rawValue
-    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.calm.rawValue
+    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.zhihu.rawValue
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）

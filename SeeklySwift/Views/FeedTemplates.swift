@@ -20,6 +20,11 @@ struct FeedPostRow: View {
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
         switch settings.feedTemplate {
+        case .zhihu:
+            attachInteractions {
+                ZhihuPostRow(post: post, isRead: readFlag, titleLines: titleLines,
+                             showAuthor: showAuthor, theme: theme)
+            }
         case .calm:
             attachInteractions {
                 CalmPostRow(post: post, isRead: readFlag, titleLines: titleLines,
@@ -194,7 +199,116 @@ private func wrapFeedRow<Content: View>(
     }
 }
 
-// MARK: - 1. 舒雅留白（新默认：去胶囊、去杂色、极度舒适耐读）
+// MARK: - 0. 知乎宽卡（忠实还原 zhihu-minus-minus FeedCard.tsx + designTokens.json）
+// 6pt 极窄外边距（mx-1.5）、16pt 舒展内边距（p-4）、12pt 圆角、8pt 卡片间距；
+// 浅色 #FFFFFF 落 #F6F6F6、深色 #1E1E22 落 #121212；零边框、零阴影，靠色阶拉开层次。
+private struct ZhihuPostRow: View {
+    let post: PostSummary
+    let isRead: Bool
+    let titleLines: Int
+    let showAuthor: Bool
+    let theme: AppTheme
+    @EnvironmentObject private var settings: AppSettings
+
+    private var timeLabel: String { englishRelative(post.timeText) }
+    private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
+
+    var body: some View {
+        let useZhihuBase = (theme.id == .liquid && !settings.hasCustomPageBackground)
+        let cardSurface: Color = useZhihuBase
+            ? (theme.isDark ? Color(red: 0.118, green: 0.118, blue: 0.133) : Color.white)
+            : theme.surfaceBackground
+        let titleColor: Color = isRead
+            ? .secondary
+            : (theme.isDark ? Color.white : Color(red: 0.102, green: 0.102, blue: 0.102))
+        let secondaryColor: Color = theme.isDark
+            ? Color(red: 0.733, green: 0.733, blue: 0.733)
+            : Color(red: 0.40, green: 0.40, blue: 0.40)
+        let tertiaryColor: Color = theme.isDark
+            ? Color(red: 0.62, green: 0.62, blue: 0.62)
+            : Color(red: 0.60, green: 0.60, blue: 0.60)
+        let tagBg: Color = theme.isDark
+            ? Color.white.opacity(0.08)
+            : Color(red: 0, green: 0, blue: 0.518).opacity(0.05)
+
+        VStack(alignment: .leading, spacing: 8 * settings.layout) {
+            // 第一行：22pt 头像 + 13pt 作者 + 时间（左） / 极简方形板块标签（右）
+            HStack(spacing: 8) {
+                if showAuthor, !post.author.isEmpty {
+                    AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                               size: 22 * settings.layout, name: post.author)
+                    Text(post.author)
+                        .font(settings.font(13 * settings.layoutFontScale))
+                        .foregroundColor(secondaryColor)
+                        .lineLimit(1)
+                }
+                if !timeLabel.isEmpty {
+                    Text(showAuthor && !post.author.isEmpty ? "· \(timeLabel)" : timeLabel)
+                        .font(settings.font(12 * settings.layoutFontScale))
+                        .foregroundColor(tertiaryColor)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if !post.category.isEmpty {
+                    Text(post.category)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundColor(tertiaryColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(tagBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .fixedSize()
+                }
+            }
+
+            // 第二行：宽幅舒展标题（16.5pt semibold，高对比阅读主焦点）
+            Text(post.title)
+                .font(settings.font(16.5 * settings.layoutFontScale,
+                                    weight: isRead ? .regular : .semibold))
+                .lineSpacing(4)
+                .foregroundColor(titleColor)
+                .lineLimit(titleLines)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            // 第三行：平实底部信息栏（浏览量 + 评论数 + 必要状态标，无多余胶囊底色）
+            if post.countsKnown != false || post.pinned || post.locked || (post.requiredLevel ?? 0) > 0 {
+                HStack(spacing: 16) {
+                    if post.countsKnown != false {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 12))
+                            Text("\(formatCount(post.views)) 浏览")
+                                .font(settings.font(12.5 * settings.layoutFontScale).monospacedDigit())
+                        }
+                        .foregroundColor(secondaryColor)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: "bubble.right")
+                                .font(.system(size: 12))
+                            Text("\(formatCount(post.comments)) 评论")
+                                .font(settings.font(12.5 * settings.layoutFontScale,
+                                                    weight: hot ? .semibold : .regular).monospacedDigit())
+                        }
+                        .foregroundColor(hot ? theme.accent : secondaryColor)
+                    }
+                    Spacer(minLength: 4)
+                    if post.pinned || post.locked || (post.requiredLevel ?? 0) > 0 {
+                        PostStatusPills(post: post, accent: theme.accent)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 15 * settings.layout)
+        .padding(.bottom, 12 * settings.layout)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 6)
+        .padding(.bottom, 8)
+    }
+}
+
+// MARK: - 1. 舒雅留白（去胶囊、去杂色、极度舒适耐读）
 private struct CalmPostRow: View {
     let post: PostSummary
     let isRead: Bool
@@ -797,7 +911,7 @@ struct FeedTemplatePreviewSample: View {
     private let title2 = "大家最近续费小鸡都选哪家的线路？"
 
     var body: some View {
-        let isCard = (template == .modernCard || template == .softCard || theme.listLayout != .flush)
+        let isCard = (template == .zhihu || template == .modernCard || template == .softCard || theme.listLayout != .flush)
         VStack(spacing: isCard ? 6 : 0) {
             sampleRow(title: title1, author: "alice", time: "2m", cat: "技术", views: "1.2k", replies: 42, hot: true, showDivider: true)
             sampleRow(title: title2, author: "bob", time: "8m", cat: "日常", views: "640", replies: 11, hot: false, showDivider: false)
@@ -808,11 +922,27 @@ struct FeedTemplatePreviewSample: View {
     private func sampleRow(title: String, author: String, time: String, cat: String,
                            views: String, replies: Int, hot: Bool, showDivider: Bool) -> some View {
         let tint = FeedTemplate.categoryTint(for: cat, accent: theme.accent, dark: theme.isDark)
-        let isCard = (template == .modernCard || template == .softCard || theme.listLayout != .flush)
+        let isCard = (template == .zhihu || template == .modernCard || template == .softCard || theme.listLayout != .flush)
         let shape = RoundedRectangle(cornerRadius: min(max(theme.cardCornerRadius, 10), 12), style: .continuous)
 
         let inner: AnyView = {
             switch template {
+            case .zhihu:
+                return AnyView(
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Circle().fill(theme.accent.opacity(0.24)).frame(width: 14, height: 14)
+                            Text("\(author) · \(time)").font(settings.font(9)).foregroundColor(.secondary)
+                            Spacer()
+                            Text(cat).font(.system(size: 8)).foregroundColor(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                        }
+                        Text(title).font(settings.font(11.5, weight: .semibold)).foregroundColor(.primary).lineLimit(1)
+                        Text("\(views) 浏览   \(replies) 评论").font(.system(size: 8.5).monospacedDigit())
+                            .foregroundColor(hot ? theme.accent : .secondary)
+                    }
+                )
             case .calm:
                 return AnyView(
                     VStack(alignment: .leading, spacing: 3.5) {

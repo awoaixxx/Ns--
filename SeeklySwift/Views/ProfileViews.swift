@@ -3467,7 +3467,7 @@ struct ThemeSettingsView: View {
             } header: {
                 Text("列表排版模板")
             } footer: {
-                Text("可与任意主题自由组合（共 40 种搭配），均保留标题、头像作者、时间、板块、阅读量与评论数。")
+                Text("可与任意主题自由组合（共 54 种搭配），均保留标题、头像作者、时间、板块、阅读量与评论数。")
             }
 
             // 2. 基础外观（微调覆盖）
@@ -3710,10 +3710,18 @@ struct ThemeSettingsView: View {
 
     private var themePreviewCard: some View {
         let theme = activeTheme
-        let previewCanvas = ((settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
-                             && theme.id == .liquid && !settings.hasCustomPageBackground)
-            ? theme.separatorColor
-            : theme.pageBackground
+        let previewCanvas: Color = {
+            if settings.feedTemplate == .zhihu && theme.id == .liquid && !settings.hasCustomPageBackground {
+                return theme.isDark
+                    ? Color(red: 0.071, green: 0.071, blue: 0.071)
+                    : Color(red: 0.965, green: 0.965, blue: 0.965)
+            }
+            if (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
+                && theme.id == .liquid && !settings.hasCustomPageBackground {
+                return theme.separatorColor
+            }
+            return theme.pageBackground
+        }()
         return VStack(spacing: 10) {
             // 模拟顶栏分类胶囊
             HStack(spacing: 10) {

@@ -5,16 +5,18 @@ import UIKit
 /// 顶/底/悬浮栏材质与推荐字体，做到「切换主题即换一套 UI」。
 enum ThemeID: String, CaseIterable, Identifiable {
     case liquid   = "liquid"    // 液态默认（通栏 + 液态玻璃）
-    case card     = "card"      // 卡片轻读（圆角卡片 + 轻阴影）
+    case zhihu    = "zhihu"     // 知乎清朗（#F6F6F6 底 + 纯白宽卡片 + 无边框无阴影）
+    case card     = "card"      // 卡片轻读（圆角卡片 + 柔和层次）
     case paper    = "paper"     // 护眼纸感（暖米纸 + 衬线 + 细框）
     case minimal  = "minimal"   // 极简纯平（高对比黑白灰 + 去模糊）
-    case terminal = "terminal"  // 极客终端（深邃夜色 + 等宽 + 细框）
+    case terminal = "terminal"  // 极客终端（深色描边 + 等宽极客）
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
         case .liquid:   return "液态默认"
+        case .zhihu:    return "知乎清朗"
         case .card:     return "卡片轻读"
         case .paper:    return "护眼纸感"
         case .minimal:  return "极简纯平"
@@ -25,6 +27,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .liquid:   return "通栏分割 · 液态玻璃"
+        case .zhihu:    return "清朗灰白 · 宽幅卡片"
         case .card:     return "圆角卡片 · 柔和层次"
         case .paper:    return "暖纸色调 · 衬线阅读"
         case .minimal:  return "去雾纯平 · 高效利落"
@@ -35,6 +38,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .liquid:   return "drop.fill"
+        case .zhihu:    return "text.bubble.fill"
         case .card:     return "rectangle.grid.1x2.fill"
         case .paper:    return "book.closed.fill"
         case .minimal:  return "square.on.square"
@@ -54,6 +58,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var defaultAccentIndex: Int {
         switch self {
         case .liquid:   return 0
+        case .zhihu:    return 1
         case .card:     return 1
         case .paper:    return 0
         case .minimal:  return 7
@@ -72,6 +77,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var defaultChromeStyle: ChromeGlassStyle {
         switch self {
         case .liquid:   return .liquidRegular
+        case .zhihu:    return .liquidRegular
         case .card:     return .liquidFrosted
         case .paper:    return .solidTint
         case .minimal:  return .solidTint
@@ -82,6 +88,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var defaultChromeTintAlpha: Double {
         switch self {
         case .liquid:   return 0.58
+        case .zhihu:    return 0.15
         case .card:     return 0.72
         case .paper:    return 0.90
         case .minimal:  return 0.92
@@ -92,6 +99,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var defaultChromeBorderAlpha: Double {
         switch self {
         case .liquid:   return 0.10
+        case .zhihu:    return 0.08
         case .card:     return 0.10
         case .paper:    return 0.14
         case .minimal:  return 0.14
@@ -102,7 +110,7 @@ enum ThemeID: String, CaseIterable, Identifiable {
     var listLayout: ThemeListLayout {
         switch self {
         case .liquid, .minimal: return .flush
-        case .card:             return .card
+        case .zhihu, .card:     return .card
         case .paper, .terminal: return .bordered
         }
     }
@@ -111,6 +119,8 @@ enum ThemeID: String, CaseIterable, Identifiable {
         switch self {
         case .liquid:
             return [Color(red: 0.98, green: 0.98, blue: 0.99), .orange, Color(red: 0.88, green: 0.90, blue: 0.93)]
+        case .zhihu:
+            return [Color(red: 0.965, green: 0.965, blue: 0.965), Color(red: 0.0, green: 0.518, blue: 1.0), .white]
         case .card:
             return [Color(red: 0.95, green: 0.96, blue: 0.98), .blue, .white]
         case .paper:
@@ -133,6 +143,7 @@ enum ThemeListLayout: String {
 /// 帖子列表排版模板：与色彩主题完全正交，任意主题 × 任意模板自由组合。
 /// 所有模板均完整保留：标题、头像与作者、发布时间、板块、阅读量、评论数。
 enum FeedTemplate: String, CaseIterable, Identifiable {
+    case zhihu        = "zhihu"         // 知乎宽卡（参考 zhihu-minus-minus：6pt 窄外距 + 纯白宽卡 + 无边框无阴影）
     case calm         = "calm"          // 舒雅留白（推荐：去噪克制、纯灰元信息、极高可读性）
     case splitMeta    = "split_meta"    // 右置数据（左标题+元信息 / 右纯数字对齐阅读与回复）
     case softCard     = "soft_card"     // 柔光卡片（低对比细框轻卡片 + 舒展留白）
@@ -146,6 +157,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var name: String {
         switch self {
+        case .zhihu:        return "知乎宽卡"
         case .calm:         return "舒雅留白"
         case .splitMeta:    return "右置数据"
         case .softCard:     return "柔光卡片"
@@ -159,6 +171,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .zhihu:        return "6pt 窄边 · 无框宽卡"
         case .calm:         return "克制留白 · 耐看舒适"
         case .splitMeta:    return "左文右数 · 齐整扫读"
         case .softCard:     return "轻框卡片 · 柔和层次"
@@ -172,6 +185,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .zhihu:        return "text.bubble.fill"
         case .calm:         return "doc.plaintext"
         case .splitMeta:    return "rectangle.split.2x1"
         case .softCard:     return "rectangle.portrait.on.rectangle.portrait"
@@ -271,6 +285,7 @@ struct AppTheme {
             )
         }
 
+        let isZhihu = id == .zhihu
         let isCard = id.listLayout == .card
         let isBordered = id.listLayout == .bordered
         let flatChrome = (id == .minimal || id == .paper || chromeStyle == .solidTint)
@@ -280,11 +295,11 @@ struct AppTheme {
             isDark: dark,
             palette: palette,
             listLayout: id.listLayout,
-            cardCornerRadius: isCard ? 16 : (isBordered ? 12 : 0),
-            cardSpacing: isCard ? 10 : (isBordered ? 8 : 0),
-            cardHorizontalPadding: (isCard || isBordered) ? 12 : 0,
-            cardBorderWidth: isBordered ? (id == .terminal ? 0.9 : 0.7) : (isCard ? 0.5 : 0),
-            cardHasShadow: isCard && !dark,
+            cardCornerRadius: isZhihu ? 12 : (isCard ? 16 : (isBordered ? 12 : 0)),
+            cardSpacing: isZhihu ? 8 : (isCard ? 10 : (isBordered ? 8 : 0)),
+            cardHorizontalPadding: isZhihu ? 6 : ((isCard || isBordered) ? 12 : 0),
+            cardBorderWidth: isZhihu ? 0 : (isBordered ? (id == .terminal ? 0.9 : 0.7) : (isCard ? 0.5 : 0)),
+            cardHasShadow: !isZhihu && isCard && !dark,
             accent: accent,
             isFlatChrome: flatChrome
         )
@@ -312,6 +327,31 @@ struct AppTheme {
                     divider: Color.black.opacity(0.08),
                     border: Color.black.opacity(0.08),
                     chromeTint: UIColor(red: 0.89, green: 0.89, blue: 0.91, alpha: 1)
+                )
+            }
+
+        case .zhihu:
+            // 忠实参考 huamurui/zhihu-minus-minus designTokens.json：
+            // 浅色 #F6F6F6 底 + #FFFFFF 纯白宽卡；深色 #121212 底 + #1E1E22 卡片。
+            if dark {
+                return ThemePalette(
+                    pageBg: Color(red: 0.071, green: 0.071, blue: 0.071),
+                    surface: Color(red: 0.118, green: 0.118, blue: 0.133),
+                    elevated: Color(red: 0.173, green: 0.173, blue: 0.188),
+                    separator: Color(red: 0.071, green: 0.071, blue: 0.071),
+                    divider: Color.white.opacity(0.10),
+                    border: Color(red: 0.20, green: 0.20, blue: 0.20),
+                    chromeTint: UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1)
+                )
+            } else {
+                return ThemePalette(
+                    pageBg: Color(red: 0.965, green: 0.965, blue: 0.965),
+                    surface: Color.white,
+                    elevated: Color(red: 0.953, green: 0.953, blue: 0.953),
+                    separator: Color(red: 0.965, green: 0.965, blue: 0.965),
+                    divider: Color.black.opacity(0.05),
+                    border: Color(red: 0.933, green: 0.933, blue: 0.933),
+                    chromeTint: UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1)
                 )
             }
 

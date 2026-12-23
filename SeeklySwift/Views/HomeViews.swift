@@ -324,6 +324,11 @@ struct HomeView: View {
 
     private var homeCanvasColor: Color {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
+        if settings.feedTemplate == .zhihu && !settings.hasCustomPageBackground && theme.id == .liquid {
+            return theme.isDark
+                ? Color(red: 0.071, green: 0.071, blue: 0.071)
+                : Color(red: 0.965, green: 0.965, blue: 0.965)
+        }
         if (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
             && theme.id == .liquid && !settings.hasCustomPageBackground {
             return theme.separatorColor
@@ -790,8 +795,12 @@ private struct PinnedPostCarousel: View {
 
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
-        let isCard = (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
-        let shape = RoundedRectangle(cornerRadius: max(theme.cardCornerRadius, 14), style: .continuous)
+        let isZhihu = (settings.feedTemplate == .zhihu)
+        let isCard = (isZhihu || settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
+        let shape = RoundedRectangle(cornerRadius: isZhihu ? 12 : max(theme.cardCornerRadius, 14), style: .continuous)
+        let cardBg: Color = (isZhihu && theme.id == .liquid && !settings.hasCustomPageBackground)
+            ? (theme.isDark ? Color(red: 0.118, green: 0.118, blue: 0.133) : Color.white)
+            : (theme.id == .liquid && !theme.isDark && !settings.hasCustomPageBackground ? Color.white : theme.surfaceBackground)
         let inner = VStack(spacing: 0) {
             if count == 1, let first = posts.first {
                 PinnedPostRow(
@@ -818,18 +827,14 @@ private struct PinnedPostCarousel: View {
         Group {
             if isCard {
                 inner
-                    .background(
-                        theme.id == .liquid && !theme.isDark && !settings.hasCustomPageBackground
-                            ? Color.white
-                            : theme.surfaceBackground,
-                        in: shape
-                    )
+                    .background(cardBg, in: shape)
                     .overlay(
-                        shape.stroke(theme.borderColor.opacity(0.8), lineWidth: 0.6)
+                        shape.stroke(isZhihu ? Color.clear : theme.borderColor.opacity(0.8),
+                                     lineWidth: isZhihu ? 0 : 0.6)
                             .allowsHitTesting(false)
                     )
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 6)
+                    .padding(.horizontal, isZhihu ? 6 : 14)
+                    .padding(.bottom, isZhihu ? 8 : 6)
             } else {
                 VStack(spacing: 0) {
                     inner
