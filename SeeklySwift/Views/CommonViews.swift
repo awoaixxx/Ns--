@@ -1039,11 +1039,7 @@ struct BlocksView: View {
                 case .heading(let lvl):
                     richView(richText(b), size: lvl <= 2 ? 20 : 17, weight: .bold)
                 case .code:
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        Text(b.text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
-                            .padding(10)
-                    }
-                    .background(Color.secondary.opacity(0.1)).cornerRadius(8)
+                    CodeBlockView(text: b.text)
                 case .ansiCode:
                     ANSITerminalView(raw: b.text)
                 case .tabs(let tabs):
@@ -1163,6 +1159,12 @@ struct BlocksView: View {
                 case .text(let t):
                     richView(RichTextStyle.attributed(t, mentions: b.mentions),
                              size: size, color: color)
+                case .code(let raw, let isANSI):
+                    if isANSI || raw.contains("\u{1B}[") {
+                        ANSITerminalView(raw: raw)
+                    } else {
+                        CodeBlockView(text: raw)
+                    }
                 case .vote(let voteID):
                     VoteCardView(voteID: voteID)
                 case .image(let u, let link):
@@ -1178,23 +1180,73 @@ struct BlocksView: View {
     }
     private enum BodySegment {
         case text(String)
+        case code(String, isANSI: Bool)
         case image(String, linkURL: String?)
         case vote(Int)
     }
     private static func bodySegments(_ text: String) -> [BodySegment] {
         var out: [BodySegment] = []
         var buf: [String] = []
+        var inCode = false
+        var codeFenceLen = 0
+        var codeIsANSI = false
+        var codeBuf: [String] = []
+
         func flush() {
             let t = buf.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !t.isEmpty { out.append(.text(t)) }
             buf = []
         }
+        func flushCode() {
+            var joined = codeBuf.joined(separator: "\n")
+            while joined.hasSuffix("\n") { joined.removeLast() }
+            if !joined.isEmpty {
+                out.append(.code(joined, isANSI: codeIsANSI))
+            }
+            codeBuf = []
+            inCode = false
+            codeFenceLen = 0
+            codeIsANSI = false
+        }
+        func leadingBacktickCount(_ s: String) -> Int {
+            var count = 0
+            for ch in s {
+                if ch == "`" { count += 1 } else { break }
+            }
+            return count
+        }
+
         let linkedImgRe = try? NSRegularExpression(
             pattern: #"^\[!\[[^\]]*\]\(([^)\s]+)\)\]\(([^)\s]+)\)$"#
         )
         for line in text.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            // 围栏代码块内部严格保留原始前导空格与空行，确保脚本表格/终端输出对齐
+            if inCode {
+                let ticks = leadingBacktickCount(trimmed)
+                if ticks >= codeFenceLen,
+                   trimmed.dropFirst(ticks).trimmingCharacters(in: .whitespaces).isEmpty {
+                    flushCode()
+                } else {
+                    codeBuf.append(line)
+                }
+                continue
+            }
+            let ticks = leadingBacktickCount(trimmed)
+            if ticks >= 3 {
+                let info = trimmed.dropFirst(ticks)
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                flush()
+                inCode = true
+                codeFenceLen = ticks
+                codeIsANSI = info.contains("ansi")
+                codeBuf = []
+                continue
+            }
+
+            let t = trimmed
             let ns = t as NSString
             if let m = linkedImgRe?.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)),
                m.range(at: 1).location != NSNotFound,
@@ -1251,8 +1303,55 @@ struct BlocksView: View {
             }
             buf.append(line)
         }
+        if inCode { flushCode() }
         flush()
         return out
+    }
+}
+
+/// 等宽不折行代码块：横向滚动保留脚本表格/测评报告严格对齐，右上角支持一键复制。
+private struct CodeBlockView: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(text)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 26)
+                    .padding(.bottom, 12)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            Button {
+                UIPasteboard.general.string = text
+                copied = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    copied = false
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(copied ? "已复制" : "复制")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.secondary.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(6)
+        }
     }
 }
 
