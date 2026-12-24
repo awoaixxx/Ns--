@@ -827,8 +827,10 @@ struct PostRow: View {
         }
     }
     private var metaRest: String {
-        // 历史/收藏缓存里可能存着旧版英文时间，展示时再统一转中文。
-        let rest = [englishRelative(post.timeText), post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+        // 优先用绝对时间戳动态计算相对时间，避免静态文案在列表停留或缓存时停滞；
+        // 无时间戳时再对历史/收藏缓存里的 timeText 做格式统一。
+        let timeLabel = post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText)
+        let rest = [timeLabel, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
         if rest.isEmpty { return "" }
         return (showAuthor && !post.author.isEmpty) ? "· \(rest)" : rest
     }

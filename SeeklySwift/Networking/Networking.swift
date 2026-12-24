@@ -599,7 +599,9 @@ final class WebFallback: NSObject, WKNavigationDelegate {
                 self.lastSyncedCookieHeader = cookieHeader
             }
             guard self.generation == gen, self.webView === wv else { return }
-            wv.load(URLRequest(url: url))
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            wv.load(req)
         }
         timeoutTask?.cancel()
         timeoutTask = Task { @MainActor [weak self] in

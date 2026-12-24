@@ -965,7 +965,8 @@ private struct PinnedPostRow: View {
     @EnvironmentObject var local: LocalStore
 
     private var metaRest: String {
-        let rest = [englishRelative(post.timeText), post.category].filter { !$0.isEmpty }.joined(separator: " · ")
+        let timeLabel = post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText)
+        let rest = [timeLabel, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
         if rest.isEmpty { return "" }
         return post.author.isEmpty ? rest : "· \(rest)"
     }
