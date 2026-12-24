@@ -377,9 +377,11 @@ struct HomeView: View {
                                 fabExpanded = false
                             }
                         }
+                        .zIndex(1)
                 }
 
                 floatingButtons(refreshing: curState.refreshing)
+                    .zIndex(2)
             }
             .background(homeCanvasColor.ignoresSafeArea())
             .overlay(alignment: .top) {
@@ -495,44 +497,44 @@ struct HomeView: View {
             VStack(alignment: .trailing, spacing: isClarity ? 10 : 12) {
                 if fabExpanded && hasExpandable {
                     if hasNewPost {
-                        HStack(spacing: 8) {
-                            Text("发帖")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .glassCapsule(radius: 16)
-                                .onTapGesture { openEditorFromFAB() }
+                        Button { openEditorFromFAB() } label: {
+                            HStack(spacing: 8) {
+                                Text("发帖")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassCapsule(radius: 16)
 
-                            Button { openEditorFromFAB() } label: {
                                 Image(systemName: "square.and.pencil")
                                     .font(.system(size: isClarity ? 17 : 18, weight: .medium))
                                     .frame(width: btnSize, height: btnSize)
+                                    .glassCapsule(radius: btnRadius)
                             }
-                            .buttonStyle(.plain)
-                            .glassCapsule(radius: btnRadius)
-                            .accessibilityLabel("发新帖")
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("发新帖")
                         .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
                     }
 
                     if hasSort {
-                        HStack(spacing: 8) {
-                            Text("排序 · \(vm.sort.rawValue)")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .glassCapsule(radius: 16)
-                                .onTapGesture { toggleSortFromFAB() }
+                        Button { toggleSortFromFAB() } label: {
+                            HStack(spacing: 8) {
+                                Text("排序 · \(vm.sort.rawValue)")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassCapsule(radius: 16)
 
-                            Button { toggleSortFromFAB() } label: {
                                 Image(systemName: "arrow.up.arrow.down")
                                     .font(.system(size: isClarity ? 16 : 17, weight: .medium))
                                     .frame(width: btnSize, height: btnSize)
+                                    .glassCapsule(radius: btnRadius)
                             }
-                            .buttonStyle(.plain)
-                            .glassCapsule(radius: btnRadius)
-                            .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
                         .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
                     }
                 }
