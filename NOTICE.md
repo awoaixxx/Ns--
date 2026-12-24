@@ -2215,7 +2215,9 @@ SOFTWARE.
   WebFallback 加载忽略本地缓存。feat 适配差异：
   置顶行与 FeedTemplates 9 个主题行模板的
   timeLabel 一并改走 createdAt（main 无此文件）。
-- 版本 1.13（build 14），未发布。沙箱验证不了
+- 版本 1.13（build 14），2026-12-24 发布。
+  feat/theme-system 合并回 main 后删除该分支，
+  此后只留 main 一条线。沙箱验证不了
   真机刷新后相对时间是否随绝对时间戳更新、
   各主题行模板与置顶轮播显示，未真机测过，
   以真机为准。
