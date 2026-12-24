@@ -1363,7 +1363,7 @@ private struct PinnedPostRow: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
 
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)

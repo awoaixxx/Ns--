@@ -214,7 +214,7 @@ private struct ClarityPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
 
     private var metaText: String {
         var parts: [String] = []
@@ -350,7 +350,7 @@ private struct ZhihuPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -457,7 +457,7 @@ private struct CalmPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -541,7 +541,7 @@ private struct SplitMetaPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -622,7 +622,7 @@ private struct SoftCardPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -707,7 +707,7 @@ private struct EditorialPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -796,7 +796,7 @@ private struct ModernCardPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -899,7 +899,7 @@ private struct CompactBoardPostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {
@@ -976,7 +976,7 @@ private struct TimelinePostRow: View {
     let theme: AppTheme
     @EnvironmentObject private var settings: AppSettings
 
-    private var timeLabel: String { englishRelative(post.timeText) }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
     private var hot: Bool { FeedMetricStyle.isHot(post.comments) }
 
     var body: some View {

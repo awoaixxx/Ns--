@@ -390,6 +390,31 @@ enum HTMLParse {
         return nil
     }
 
+    /// 提取时间元素：优先解析 datetime / title 属性中的绝对时间戳，
+    /// 避免服务端/CDN/WebView 缓存页面内的静态相对文案（如 "3min ago"）
+    /// 导致刷新后时间停滞；属性缺失或不可解析时再回退元素文本。
+    private static func bestTimeInfo(in item: Element, selectors: [String]) -> (raw: String, date: Date?) {
+        for q in selectors {
+            if let el = sel(item, q).first {
+                for attr in ["datetime", "title"] {
+                    let v = ((try? el.attr(attr)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !v.isEmpty, let d = parseAbsoluteNSDate(v) {
+                        return (v, d)
+                    }
+                }
+                let t = text(el)
+                if !t.isEmpty {
+                    return (t, parseAbsoluteNSDate(t))
+                }
+                for attr in ["title", "datetime"] {
+                    let v = ((try? el.attr(attr)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !v.isEmpty { return (v, nil) }
+                }
+            }
+        }
+        return ("", nil)
+    }
+
     // MARK: Post list
     static func parsePostList(_ html: String,
                               allowFallbackLinks: Bool = true) -> [PostSummary] {
@@ -426,9 +451,11 @@ enum HTMLParse {
             var comments = 0
             if let r = sel(item, ".reply-count").first { comments = intFrom(text(r)) }
             else if let r = sel(item, ".info-comments-count span").last { comments = intFrom(text(r)) }
-            // 时间：.last-active / .info-last-comment-time time，退到任意 time
-            var time = firstText(item, [".last-active", ".info-last-comment-time time", "time"])
-            if time.isEmpty, let t = sel(item, "time").first { time = (try? t.attr("title")) ?? "" }
+            // 时间：优先取 datetime/title 绝对时间戳，避免静态相对文案停滞；退到元素文本
+            let timeInfo = bestTimeInfo(in: item, selectors: [
+                ".last-active", ".info-last-comment-time time", ".info-last-comment-time", "time"
+            ])
+            let timeText = timeInfo.date.map { relativeEnglish(from: $0) } ?? englishRelative(timeInfo.raw)
             // 置顶：标题区 title='置顶' / .pined / use[href=#pin]；锁定：use[href=#lock]，徽章文字是阅读等级
             let titleArea = sel(item, ".post-title").first ?? item
             let titleHTML = (try? titleArea.html()) ?? ""
@@ -461,9 +488,10 @@ enum HTMLParse {
 
             out.append(PostSummary(id: pid, title: title, author: author, authorUID: authorUID,
                                    avatarURL: avatarSrc(in: item), level: authorLevel,
-                                   timeText: englishRelative(time), category: cat,
+                                   timeText: timeText, category: cat,
                                    views: views, comments: comments,
-                                   locked: locked, pinned: pinned, requiredLevel: requiredLevel))
+                                   locked: locked, pinned: pinned, requiredLevel: requiredLevel,
+                                   createdAt: timeInfo.date))
         }
 
         // 标准列表项：article.post-item / li.post-list-item；blocked-post 跳过
@@ -1770,7 +1798,17 @@ enum HTMLParse {
             let avatar = cfgStr(op, ["avatar"])
                 ?? cfgStr(post, ["avatar", "author_avatar"])
                 ?? uid.map { "/avatar/\($0).png" }
-            let rawTime = cfgStr(post, ["lastCommentDateRel", "last_comment_date_rel", "time"]) ?? ""
+            let absTimeRaw = cfgStr(post, [
+                "lastCommentDate", "last_comment_date",
+                "updatedAt", "updated_at",
+                "createdAt", "created_at"
+            ])
+            let createdAt = absTimeRaw.flatMap { parseAbsoluteNSDate($0) }
+            let rawTime = createdAt != nil
+                ? (absTimeRaw ?? "")
+                : (cfgStr(post, ["lastCommentDateRel", "last_comment_date_rel", "time"]) ?? absTimeRaw ?? "")
+            let timeText = createdAt.map { relativeEnglish(from: $0) }
+                ?? (rawTime.isEmpty ? "" : englishRelative(rawTime))
             let category = cfgStr(post, ["categoryWord", "category_word", "category_name", "category", "node"]) ?? ""
             let rank = cfgInt(post, ["rank"])
             let requiredLevel = (rank ?? 0) > 0 ? rank : nil
@@ -1782,13 +1820,14 @@ enum HTMLParse {
                 authorUID: uid,
                 avatarURL: avatar,
                 level: nil,
-                timeText: rawTime.isEmpty ? "" : englishRelative(rawTime),
+                timeText: timeText,
                 category: category,
                 views: cfgInt(post, ["views", "view_count", "nView"]) ?? 0,
                 comments: cfgInt(post, ["comments", "comment_count", "nComment", "reply_count"]) ?? 0,
                 locked: locked,
                 pinned: true,
-                requiredLevel: requiredLevel))
+                requiredLevel: requiredLevel,
+                createdAt: createdAt))
         }
         return out
     }

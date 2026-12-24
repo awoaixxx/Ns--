@@ -76,6 +76,9 @@ struct PostSummary: Identifiable, Hashable, Codable {
     var rowKey: String? = nil
     /// 目标跳转楼层（用户资料页/我的评论列表点击进入帖子详情时自动定位高亮）。
     var targetFloor: Int? = nil
+    /// 列表页解析到的绝对时间戳（来自 <time> 的 datetime/title 或接口绝对时间字段），
+    /// 展示时据此动态计算相对时间，避免静态 "3min ago" 随时间推移或缓存而停滞。
+    var createdAt: Date? = nil
     var listID: String { rowKey ?? "\(id)" }
 }
 
@@ -371,6 +374,48 @@ struct CreditRecord: Identifiable, Hashable {
     var rawTime: String = ""
 }
 
+/// 仅解析绝对时间戳（Unix 秒/毫秒、ISO8601、常见中英文日期格式，默认按北京时间
+/// Asia/Shanghai），忽略「刚刚/N分钟前/3min ago」等相对文案；解析失败返回 nil。
+func parseAbsoluteNSDate(_ raw: String) -> Date? {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return nil }
+    // 纯数字时间戳（秒 10 位 / 毫秒 13 位）
+    if s.allSatisfy({ $0.isNumber }), let v = Double(s), v > 1_000_000_000 {
+        return Date(timeIntervalSince1970: v > 10_000_000_000 ? v / 1000 : v)
+    }
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = iso.date(from: s) { return d }
+    iso.formatOptions = [.withInternetDateTime]
+    if let d = iso.date(from: s) { return d }
+    let tz = TimeZone(identifier: "Asia/Shanghai")
+    let asciiFmts = [
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+        "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm"
+    ]
+    let posix = Locale(identifier: "en_US_POSIX")
+    for f in asciiFmts {
+        let df = DateFormatter()
+        df.dateFormat = f
+        df.locale = posix
+        df.timeZone = tz
+        if let d = df.date(from: s) { return d }
+        if s.count >= 19, let d = df.date(from: String(s.prefix(19))) { return d }
+    }
+    if s.contains("年"), s.contains("月"), s.contains("日") {
+        let zhFmts = ["yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"]
+        let zh = Locale(identifier: "zh_CN")
+        for f in zhFmts {
+            let df = DateFormatter()
+            df.dateFormat = f
+            df.locale = zh
+            df.timeZone = tz
+            if let d = df.date(from: s) { return d }
+        }
+    }
+    return nil
+}
+
 /// 将 NodeSeek 接口返回的时间字符串解析为 Date（默认按北京时间
 /// Asia/Shanghai）。支持 ISO8601、常见日期格式、中文日期、相对
 /// 时间（刚刚/N分钟前/N小时前/N天前）与秒/毫秒时间戳；解析
@@ -386,30 +431,7 @@ func parseNSDate(_ raw: String) -> Date? {
     if s.contains("分钟前") { return Date().addingTimeInterval(-num * 60) }
     if s.contains("小时前") { return Date().addingTimeInterval(-num * 3600) }
     if s.contains("天前") { return Date().addingTimeInterval(-num * 86400) }
-    // 纯数字时间戳（秒 10 位 / 毫秒 13 位）
-    if s.allSatisfy({ $0.isNumber }), let v = Double(s), v > 1_000_000_000 {
-        return Date(timeIntervalSince1970: v > 10_000_000_000 ? v / 1000 : v)
-    }
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = iso.date(from: s) { return d }
-    iso.formatOptions = [.withInternetDateTime]
-    if let d = iso.date(from: s) { return d }
-    let tz = TimeZone(identifier: "Asia/Shanghai")
-    let fmts = [
-        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
-        "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm",
-        "yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"
-    ]
-    for f in fmts {
-        let df = DateFormatter()
-        df.dateFormat = f
-        df.locale = Locale(identifier: "zh_CN")
-        df.timeZone = tz
-        if let d = df.date(from: s) { return d }
-        if s.count >= 19, let d = df.date(from: String(s.prefix(19))) { return d }
-    }
-    return nil
+    return parseAbsoluteNSDate(s)
 }
 
 /// 星辰记录（/api/stardust/list，cursor 分页）。
@@ -499,6 +521,15 @@ func formatCount(_ n: Int) -> String {
     return "\(n)"
 }
 
+/// 将绝对日期格式化为英文相对时间：just now / 31min ago / 2h ago / 3d ago。
+func relativeEnglish(from date: Date, now: Date = Date()) -> String {
+    let diff = Int(now.timeIntervalSince(date))
+    if diff < 60 { return "just now" }
+    if diff < 3600 { return "\(diff/60)min ago" }
+    if diff < 86400 { return "\(diff/3600)h ago" }
+    return "\(diff/86400)d ago"
+}
+
 /// English relative time like screenshot: 31min ago / 2h ago / 3d ago. Input may be Chinese text or date string.
 /// 1.2 曾改中文，sry 2026-12-13 要求改回英文；缓存里的中文相对时间
 /// （刚刚/X分钟前/X小时前/X天前/X个月前/X年前）在此一并转回英文不残留。
@@ -506,22 +537,10 @@ func englishRelative(_ raw: String) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.contains("ago") || s.isEmpty { return s }
     if s.contains("刚刚") { return "just now" }
-    func relative(_ d: Date) -> String {
-        let diff = Int(Date().timeIntervalSince(d))
-        if diff < 60 { return "just now" }
-        if diff < 3600 { return "\(diff/60)min ago" }
-        if diff < 86400 { return "\(diff/3600)h ago" }
-        return "\(diff/86400)d ago"
-    }
     // 中文绝对日期「2026年04月27日（可带时分秒）」必须先按日期解析，
     // 不能落到下方「年/月」相对分支被拼成 20260427mo ago。
     if s.contains("年"), s.contains("月"), s.contains("日") {
-        for f in ["yyyy年MM月dd日 HH:mm:ss", "yyyy年MM月dd日 HH:mm", "yyyy年MM月dd日"] {
-            let df = DateFormatter(); df.dateFormat = f
-            df.locale = Locale(identifier: "zh_CN")
-            df.timeZone = TimeZone(identifier: "Asia/Shanghai")
-            if let d = df.date(from: s) { return relative(d) }
-        }
+        if let d = parseAbsoluteNSDate(s) { return relativeEnglish(from: d) }
         return s
     }
     // 中文相对时间：取第一个整数（「1小时30分钟前」按小时计），
@@ -534,18 +553,7 @@ func englishRelative(_ raw: String) -> String {
     if s.contains("天") { return "\(num)d ago" }
     if s.contains("月") { return "\(num)mo ago" }
     if s.contains("年") { return "\(num)y ago" }
-    // ISO8601（通知/私信接口的 created_at）
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let isoDate = iso.date(from: s) ?? { iso.formatOptions = [.withInternetDateTime]; return iso.date(from: s) }()
-    if let d = isoDate { return relative(d) }
-    // yyyy-MM-dd HH:mm（取前 19 位，兼容尾随附加文本）
-    let fmts = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy/MM/dd HH:mm"]
-    for f in fmts {
-        let df = DateFormatter()
-        df.dateFormat = f; df.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        if let d = df.date(from: String(s.prefix(19))) { return relative(d) }
-    }
+    if let d = parseAbsoluteNSDate(s) { return relativeEnglish(from: d) }
     return s
 }
 

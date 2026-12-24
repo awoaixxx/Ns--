@@ -122,7 +122,12 @@ struct PostRepository {
                     if r.author.isEmpty { r.author = row.author }
                     if r.authorUID == nil { r.authorUID = row.authorUID }
                     if r.avatarURL == nil { r.avatarURL = row.avatarURL }
-                    if r.timeText.isEmpty { r.timeText = row.timeText }
+                    if r.createdAt == nil, let rowDate = row.createdAt {
+                        r.createdAt = rowDate
+                        r.timeText = row.timeText
+                    } else if r.timeText.isEmpty {
+                        r.timeText = row.timeText
+                    }
                     if r.category.isEmpty { r.category = row.category }
                     if r.views == 0 { r.views = row.views }
                     if r.comments == 0 { r.comments = row.comments }

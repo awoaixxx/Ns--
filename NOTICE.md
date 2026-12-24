@@ -2206,3 +2206,16 @@ SOFTWARE.
   沙箱验证不了真机点击命中（胶囊/图标边缘、间距、
   空白收起、关闭刷新按钮场景），未真机测过，
   以真机为准。
+- 帖子列表刷新后相对时间停滞修复（main 提交
+  777d2ab 移植至 feat/theme-system，2026-12-24）：
+  PostSummary 新增 createdAt 绝对时间戳；列表解析
+  优先取 <time> 的 datetime/title 属性，置顶轮播
+  取接口绝对时间字段，展示时 relativeEnglish 动态
+  计算英文相对时间，无时间戳回退静态文案；
+  WebFallback 加载忽略本地缓存。feat 适配差异：
+  置顶行与 FeedTemplates 9 个主题行模板的
+  timeLabel 一并改走 createdAt（main 无此文件）。
+- 版本 1.13（build 14），未发布。沙箱验证不了
+  真机刷新后相对时间是否随绝对时间戳更新、
+  各主题行模板与置顶轮播显示，未真机测过，
+  以真机为准。
