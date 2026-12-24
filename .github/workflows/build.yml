@@ -9,6 +9,11 @@ on:
         required: false
         default: ""
         type: string
+      release_notes_file:
+        description: "Optional path to release notes markdown file (defaults to docs/releases/v<ver>.md or CHANGELOG.md section)"
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: write
 jobs:
@@ -54,6 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_NOTES_FILE: ${{ inputs.release_notes_file }}
         run: |
           set -euo pipefail
           VERSION="${RELEASE_VERSION#v}"
@@ -63,14 +69,49 @@ jobs:
           test -f "$SRC"
           shasum -a 256 "$IPA"
           ls -la "$IPA"
+
+          NOTES_FILE=""
+          if [ -n "$RELEASE_NOTES_FILE" ] && [ -f "$RELEASE_NOTES_FILE" ]; then
+            NOTES_FILE="$RELEASE_NOTES_FILE"
+          elif [ -f "docs/releases/$TAG.md" ]; then
+            NOTES_FILE="docs/releases/$TAG.md"
+          elif [ -f "CHANGELOG.md" ]; then
+            python3 - "$TAG" "CHANGELOG.md" "dist/release_notes.md" <<'PY'
+          import re, sys
+          tag, src, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(src, encoding="utf-8").read()
+          m = re.search(rf"^##\s+{re.escape(tag)}\s*\n(.*?)(?=^##\s+|\Z)", text, re.S | re.M)
+          if m:
+              body = m.group(1).strip()
+              if body:
+                  # 去掉末尾多余分隔线
+                  body = re.sub(r"\n+---\s*$", "", body).strip()
+                  open(dst, "w", encoding="utf-8").write(body + "\n")
+          PY
+            if [ -s "dist/release_notes.md" ]; then
+              NOTES_FILE="dist/release_notes.md"
+            fi
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$IPA" --clobber
-            gh release edit "$TAG" --draft=false
+            if [ -n "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --draft=false --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG" --draft=false
+            fi
           else
-            gh release create "$TAG" "$IPA" \
-              --title "Ns-- $VERSION" \
-              --generate-notes \
-              --target "$GITHUB_SHA"
+            if [ -n "$NOTES_FILE" ]; then
+              gh release create "$TAG" "$IPA" \
+                --title "Ns-- $VERSION" \
+                --notes-file "$NOTES_FILE" \
+                --target "$GITHUB_SHA"
+            else
+              gh release create "$TAG" "$IPA" \
+                --title "Ns-- $VERSION" \
+                --generate-notes \
+                --target "$GITHUB_SHA"
+            fi
           fi
           gh release view "$TAG"
       - name: Publish to builds branch
