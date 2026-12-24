@@ -4,45 +4,58 @@ import UIKit
 /// 预设主题 ID：每套主题同时改变配色板、列表容器形态、
 /// 顶/底/悬浮栏材质与推荐字体，做到「切换主题即换一套 UI」。
 enum ThemeID: String, CaseIterable, Identifiable {
-    case liquid   = "liquid"    // 液态默认（通栏 + 液态玻璃）
-    case zhihu    = "zhihu"     // 知乎清朗（#F6F6F6 底 + 纯白宽卡片 + 无边框无阴影）
-    case card     = "card"      // 卡片轻读（圆角卡片 + 柔和层次）
-    case paper    = "paper"     // 护眼纸感（暖米纸 + 衬线 + 细框）
-    case minimal  = "minimal"   // 极简纯平（高对比黑白灰 + 去模糊）
-    case terminal = "terminal"  // 极客终端（深色描边 + 等宽极客）
+    case clarity   = "clarity"    // 素净通栏（白底橙色 + 顶栏下划线分类 + 左圆头像通栏细线）
+    case cleanCard = "clean_card" // 柔卡清朗（浅灰底蓝点 + 圆角白卡 + 左圆头像轻盈卡片）
+    case liquid    = "liquid"     // 液态默认（通栏 + 液态玻璃）
+    case zhihu     = "zhihu"      // 知乎清朗（#F6F6F6 底 + 纯白宽卡片 + 无边框无阴影）
+    case card      = "card"       // 卡片轻读（圆角卡片 + 柔和层次）
+    case paper     = "paper"      // 护眼纸感（暖米纸 + 衬线 + 细框）
+    case minimal   = "minimal"    // 极简纯平（高对比黑白灰 + 去模糊）
+    case terminal  = "terminal"   // 极客终端（深色描边 + 等宽极客）
 
     var id: String { rawValue }
 
+    /// 是否使用带「新帖子 | NodeSeek | +」导航头与下划线/悬浮切换分类条的清朗顶栏
+    var usesClarityChrome: Bool {
+        self == .clarity || self == .cleanCard
+    }
+
     var name: String {
         switch self {
-        case .liquid:   return "液态默认"
-        case .zhihu:    return "知乎清朗"
-        case .card:     return "卡片轻读"
-        case .paper:    return "护眼纸感"
-        case .minimal:  return "极简纯平"
-        case .terminal: return "极客终端"
+        case .clarity:   return "素净通栏"
+        case .cleanCard: return "柔卡清朗"
+        case .liquid:    return "液态默认"
+        case .zhihu:     return "知乎清朗"
+        case .card:      return "卡片轻读"
+        case .paper:     return "护眼纸感"
+        case .minimal:   return "极简纯平"
+        case .terminal:  return "极客终端"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .liquid:   return "通栏分割 · 液态玻璃"
-        case .zhihu:    return "清朗灰白 · 宽幅卡片"
-        case .card:     return "圆角卡片 · 柔和层次"
-        case .paper:    return "暖纸色调 · 衬线阅读"
-        case .minimal:  return "去雾纯平 · 高效利落"
-        case .terminal: return "深色描边 · 等宽极客"
+        case .clarity:   return "纯白细线 · 下划顶栏"
+        case .cleanCard: return "柔灰白卡 · 悬浮胶囊"
+        case .liquid:    return "通栏分割 · 液态玻璃"
+        case .zhihu:     return "清朗灰白 · 宽幅卡片"
+        case .card:      return "圆角卡片 · 柔和层次"
+        case .paper:     return "暖纸色调 · 衬线阅读"
+        case .minimal:   return "去雾纯平 · 高效利落"
+        case .terminal:  return "深色描边 · 等宽极客"
         }
     }
 
     var icon: String {
         switch self {
-        case .liquid:   return "drop.fill"
-        case .zhihu:    return "text.bubble.fill"
-        case .card:     return "rectangle.grid.1x2.fill"
-        case .paper:    return "book.closed.fill"
-        case .minimal:  return "square.on.square"
-        case .terminal: return "chevron.left.forwardslash.chevron.right"
+        case .clarity:   return "sun.max.fill"
+        case .cleanCard: return "rectangle.roundedtop.fill"
+        case .liquid:    return "drop.fill"
+        case .zhihu:     return "text.bubble.fill"
+        case .card:      return "rectangle.grid.1x2.fill"
+        case .paper:     return "book.closed.fill"
+        case .minimal:   return "square.on.square"
+        case .terminal:  return "chevron.left.forwardslash.chevron.right"
         }
     }
 
@@ -57,12 +70,14 @@ enum ThemeID: String, CaseIterable, Identifiable {
     /// 对应 `AppSettings.accents` 下标：0橙 1蓝 2绿 3红 4紫 5粉 6青 7靛
     var defaultAccentIndex: Int {
         switch self {
-        case .liquid:   return 0
-        case .zhihu:    return 1
-        case .card:     return 1
-        case .paper:    return 0
-        case .minimal:  return 7
-        case .terminal: return 6
+        case .clarity:   return 0
+        case .cleanCard: return 1
+        case .liquid:    return 0
+        case .zhihu:     return 1
+        case .card:      return 1
+        case .paper:     return 0
+        case .minimal:   return 7
+        case .terminal:  return 6
         }
     }
 
@@ -76,47 +91,57 @@ enum ThemeID: String, CaseIterable, Identifiable {
 
     var defaultChromeStyle: ChromeGlassStyle {
         switch self {
-        case .liquid:   return .liquidRegular
-        case .zhihu:    return .liquidRegular
-        case .card:     return .liquidFrosted
-        case .paper:    return .solidTint
-        case .minimal:  return .solidTint
-        case .terminal: return .liquidDarkSmoke
+        case .clarity:   return .liquidRegular
+        case .cleanCard: return .liquidRegular
+        case .liquid:    return .liquidRegular
+        case .zhihu:     return .liquidRegular
+        case .card:      return .liquidFrosted
+        case .paper:     return .solidTint
+        case .minimal:   return .solidTint
+        case .terminal:  return .liquidDarkSmoke
         }
     }
 
     var defaultChromeTintAlpha: Double {
         switch self {
-        case .liquid:   return 0.58
-        case .zhihu:    return 0.15
-        case .card:     return 0.72
-        case .paper:    return 0.90
-        case .minimal:  return 0.92
-        case .terminal: return 0.80
+        case .clarity:   return 0.14
+        case .cleanCard: return 0.16
+        case .liquid:    return 0.58
+        case .zhihu:     return 0.15
+        case .card:      return 0.72
+        case .paper:     return 0.90
+        case .minimal:   return 0.92
+        case .terminal:  return 0.80
         }
     }
 
     var defaultChromeBorderAlpha: Double {
         switch self {
-        case .liquid:   return 0.10
-        case .zhihu:    return 0.08
-        case .card:     return 0.10
-        case .paper:    return 0.14
-        case .minimal:  return 0.14
-        case .terminal: return 0.20
+        case .clarity:   return 0.08
+        case .cleanCard: return 0.08
+        case .liquid:    return 0.10
+        case .zhihu:     return 0.08
+        case .card:      return 0.10
+        case .paper:     return 0.14
+        case .minimal:   return 0.14
+        case .terminal:  return 0.20
         }
     }
 
     var listLayout: ThemeListLayout {
         switch self {
-        case .liquid, .minimal: return .flush
-        case .zhihu, .card:     return .card
-        case .paper, .terminal: return .bordered
+        case .clarity, .liquid, .minimal: return .flush
+        case .cleanCard, .zhihu, .card:   return .card
+        case .paper, .terminal:           return .bordered
         }
     }
 
     var previewColors: [Color] {
         switch self {
+        case .clarity:
+            return [.white, .orange, Color(red: 0.92, green: 0.92, blue: 0.93)]
+        case .cleanCard:
+            return [Color(red: 0.953, green: 0.957, blue: 0.969), Color(red: 0.0, green: 0.478, blue: 1.0), .white]
         case .liquid:
             return [Color(red: 0.98, green: 0.98, blue: 0.99), .orange, Color(red: 0.88, green: 0.90, blue: 0.93)]
         case .zhihu:
@@ -143,6 +168,7 @@ enum ThemeListLayout: String {
 /// 帖子列表排版模板：与色彩主题完全正交，任意主题 × 任意模板自由组合。
 /// 所有模板均完整保留：标题、头像与作者、发布时间、板块、阅读量、评论数。
 enum FeedTemplate: String, CaseIterable, Identifiable {
+    case clarity      = "clarity"       // 清朗头像（左 36pt 圆头像 + 标题 + 单行纯灰元信息/数据，自动适配通栏细线与圆角白卡）
     case zhihu        = "zhihu"         // 知乎宽卡（参考 zhihu-minus-minus：6pt 窄外距 + 纯白宽卡 + 无边框无阴影）
     case calm         = "calm"          // 舒雅留白（推荐：去噪克制、纯灰元信息、极高可读性）
     case splitMeta    = "split_meta"    // 右置数据（左标题+元信息 / 右纯数字对齐阅读与回复）
@@ -157,6 +183,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var name: String {
         switch self {
+        case .clarity:      return "清朗头像"
         case .zhihu:        return "知乎宽卡"
         case .calm:         return "舒雅留白"
         case .splitMeta:    return "右置数据"
@@ -171,6 +198,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .clarity:      return "左圆头像 · 两层轻扫"
         case .zhihu:        return "6pt 窄边 · 无框宽卡"
         case .calm:         return "克制留白 · 耐看舒适"
         case .splitMeta:    return "左文右数 · 齐整扫读"
@@ -185,6 +213,7 @@ enum FeedTemplate: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .clarity:      return "person.crop.circle"
         case .zhihu:        return "text.bubble.fill"
         case .calm:         return "doc.plaintext"
         case .splitMeta:    return "rectangle.split.2x1"
@@ -286,6 +315,7 @@ struct AppTheme {
         }
 
         let isZhihu = id == .zhihu
+        let isCleanCard = id == .cleanCard
         let isCard = id.listLayout == .card
         let isBordered = id.listLayout == .bordered
         let flatChrome = (id == .minimal || id == .paper || chromeStyle == .solidTint)
@@ -295,11 +325,11 @@ struct AppTheme {
             isDark: dark,
             palette: palette,
             listLayout: id.listLayout,
-            cardCornerRadius: isZhihu ? 12 : (isCard ? 16 : (isBordered ? 12 : 0)),
-            cardSpacing: isZhihu ? 8 : (isCard ? 10 : (isBordered ? 8 : 0)),
-            cardHorizontalPadding: isZhihu ? 6 : ((isCard || isBordered) ? 12 : 0),
-            cardBorderWidth: isZhihu ? 0 : (isBordered ? (id == .terminal ? 0.9 : 0.7) : (isCard ? 0.5 : 0)),
-            cardHasShadow: !isZhihu && isCard && !dark,
+            cardCornerRadius: isCleanCard ? 14 : (isZhihu ? 12 : (isCard ? 16 : (isBordered ? 12 : 0))),
+            cardSpacing: isCleanCard ? 8 : (isZhihu ? 8 : (isCard ? 10 : (isBordered ? 8 : 0))),
+            cardHorizontalPadding: isCleanCard ? 10 : (isZhihu ? 6 : ((isCard || isBordered) ? 12 : 0)),
+            cardBorderWidth: (isZhihu || isCleanCard) ? 0 : (isBordered ? (id == .terminal ? 0.9 : 0.7) : (isCard ? 0.5 : 0)),
+            cardHasShadow: !isZhihu && !isCleanCard && isCard && !dark,
             accent: accent,
             isFlatChrome: flatChrome
         )
@@ -307,6 +337,52 @@ struct AppTheme {
 
     static func basePalette(for id: ThemeID, dark: Bool) -> ThemePalette {
         switch id {
+        case .clarity:
+            if dark {
+                return ThemePalette(
+                    pageBg: Color(red: 0.067, green: 0.067, blue: 0.075),
+                    surface: Color(red: 0.094, green: 0.094, blue: 0.106),
+                    elevated: Color(red: 0.133, green: 0.133, blue: 0.149),
+                    separator: Color(red: 0.067, green: 0.067, blue: 0.075),
+                    divider: Color.white.opacity(0.09),
+                    border: Color.white.opacity(0.11),
+                    chromeTint: UIColor(red: 0.09, green: 0.09, blue: 0.10, alpha: 1)
+                )
+            } else {
+                return ThemePalette(
+                    pageBg: Color.white,
+                    surface: Color.white,
+                    elevated: Color(red: 0.969, green: 0.973, blue: 0.980),
+                    separator: Color(red: 0.961, green: 0.965, blue: 0.973),
+                    divider: Color.black.opacity(0.075),
+                    border: Color.black.opacity(0.07),
+                    chromeTint: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+                )
+            }
+
+        case .cleanCard:
+            if dark {
+                return ThemePalette(
+                    pageBg: Color(red: 0.055, green: 0.059, blue: 0.071),
+                    surface: Color(red: 0.110, green: 0.114, blue: 0.133),
+                    elevated: Color(red: 0.149, green: 0.157, blue: 0.180),
+                    separator: Color(red: 0.055, green: 0.059, blue: 0.071),
+                    divider: Color.white.opacity(0.08),
+                    border: Color.white.opacity(0.09),
+                    chromeTint: UIColor(red: 0.11, green: 0.115, blue: 0.13, alpha: 1)
+                )
+            } else {
+                return ThemePalette(
+                    pageBg: Color(red: 0.953, green: 0.957, blue: 0.969),
+                    surface: Color.white,
+                    elevated: Color(red: 0.976, green: 0.980, blue: 0.988),
+                    separator: Color(red: 0.953, green: 0.957, blue: 0.969),
+                    divider: Color.black.opacity(0.06),
+                    border: Color.black.opacity(0.05),
+                    chromeTint: UIColor(red: 0.98, green: 0.985, blue: 0.992, alpha: 1)
+                )
+            }
+
         case .liquid:
             if dark {
                 return ThemePalette(

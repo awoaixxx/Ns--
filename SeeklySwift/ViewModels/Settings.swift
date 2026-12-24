@@ -92,8 +92,8 @@ struct ChromeColorPreset: Identifiable {
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     @AppStorage("set.appearance") var appearance = "system"      // system/light/dark
-    @AppStorage("set.themeID") var themeIDRaw = ThemeID.liquid.rawValue
-    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.zhihu.rawValue
+    @AppStorage("set.themeID") var themeIDRaw = ThemeID.clarity.rawValue
+    @AppStorage("set.feedTemplate") var feedTemplateRaw = FeedTemplate.clarity.rawValue
     @AppStorage("set.accent") var accentIndex = 0
     @AppStorage("set.font") var fontName = "system"             // system/rounded/serif/mono
     @AppStorage("set.fontSize") var fontSize = 1                // 旧版档位 0小 1中 2大 3特大（自动迁移用）
@@ -395,13 +395,13 @@ final class AppSettings: ObservableObject {
 
     /// 当前激活的主题
     var themeID: ThemeID {
-        get { ThemeID(rawValue: themeIDRaw) ?? .liquid }
+        get { ThemeID(rawValue: themeIDRaw) ?? .clarity }
         set { themeIDRaw = newValue.rawValue }
     }
 
     /// 当前激活的列表排版模板（与色彩主题正交）
     var feedTemplate: FeedTemplate {
-        get { FeedTemplate(rawValue: feedTemplateRaw) ?? .calm }
+        get { FeedTemplate(rawValue: feedTemplateRaw) ?? .clarity }
         set { feedTemplateRaw = newValue.rawValue }
     }
 
@@ -419,6 +419,9 @@ final class AppSettings: ObservableObject {
     /// 一键切换主题：同步切换色板、列表形态、推荐材质、推荐字体与配色
     func applyTheme(_ id: ThemeID) {
         themeIDRaw = id.rawValue
+        if id.usesClarityChrome {
+            feedTemplateRaw = FeedTemplate.clarity.rawValue
+        }
         appearance = id.recommendedAppearance
         accentIndex = id.defaultAccentIndex
         fontName = id.defaultFontName

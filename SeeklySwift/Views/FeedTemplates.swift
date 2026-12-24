@@ -20,6 +20,11 @@ struct FeedPostRow: View {
     var body: some View {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
         switch settings.feedTemplate {
+        case .clarity:
+            attachInteractions {
+                ClarityPostRow(post: post, isRead: readFlag, titleLines: titleLines,
+                               showAuthor: showAuthor, theme: theme)
+            }
         case .zhihu:
             attachInteractions {
                 ZhihuPostRow(post: post, isRead: readFlag, titleLines: titleLines,
@@ -195,6 +200,141 @@ private func wrapFeedRow<Content: View>(
                 )
                 .padding(.horizontal, 14)
                 .padding(.vertical, cardVPad)
+        }
+    }
+}
+
+// MARK: - 00. 清朗头像（1:1 对齐参考图：左 36pt 圆头像 + 标题 + 单行纯灰作者/时间/板块与右置浏览/评论数）
+// 在「素净通栏」(.flush) 下呈现纯白通栏细线；在「柔卡清朗」(.card) 下呈现浅灰底圆角白卡。
+private struct ClarityPostRow: View {
+    let post: PostSummary
+    let isRead: Bool
+    let titleLines: Int
+    let showAuthor: Bool
+    let theme: AppTheme
+    @EnvironmentObject private var settings: AppSettings
+
+    private var timeLabel: String { englishRelative(post.timeText) }
+
+    private var metaText: String {
+        var parts: [String] = []
+        if showAuthor, !post.author.isEmpty { parts.append(post.author) }
+        if !timeLabel.isEmpty { parts.append(timeLabel) }
+        if !post.category.isEmpty { parts.append(post.category) }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let isCard = theme.listLayout != .flush
+        let rowBg: Color = theme.surfaceBackground
+        let titleColor: Color = isRead
+            ? .secondary
+            : (theme.isDark ? Color.white.opacity(0.95) : Color(red: 0.08, green: 0.08, blue: 0.09))
+        let metaColor: Color = theme.isDark
+            ? Color.white.opacity(0.50)
+            : Color.black.opacity(0.42)
+        let metricColor: Color = theme.isDark
+            ? Color.white.opacity(0.48)
+            : Color.black.opacity(0.40)
+
+        let rowContent = HStack(alignment: .top, spacing: 11 * settings.layout) {
+            if showAuthor {
+                AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                           size: 36 * settings.layout, name: post.author)
+                    .padding(.top, 1)
+            }
+
+            VStack(alignment: .leading, spacing: 6 * settings.layout) {
+                HStack(alignment: .top, spacing: 4) {
+                    Text(post.title)
+                        .font(settings.font(15.5 * settings.layoutFontScale,
+                                            weight: isRead ? .regular : .medium))
+                        .lineSpacing(3)
+                        .foregroundColor(titleColor)
+                        .lineLimit(titleLines)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if post.pinned {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 12))
+                            .foregroundColor(theme.accent)
+                            .padding(.top, 3)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if !metaText.isEmpty {
+                        Text(metaText)
+                            .font(settings.font(12 * settings.layoutFontScale))
+                            .foregroundColor(metaColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    if post.locked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(metaColor)
+                    }
+                    if let r = post.requiredLevel, r > 0 {
+                        Text(r == 255 ? "私密" : "Lv.\(r)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(theme.accent.opacity(0.9))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if post.countsKnown != false {
+                        HStack(spacing: 10) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "eye")
+                                    .font(.system(size: 11))
+                                Text(formatCount(post.views))
+                                    .font(settings.font(11.5 * settings.layoutFontScale).monospacedDigit())
+                            }
+                            HStack(spacing: 3) {
+                                Image(systemName: "bubble.left")
+                                    .font(.system(size: 10.5))
+                                Text(verbatim: formatCount(post.comments))
+                                    .font(settings.font(11.5 * settings.layoutFontScale).monospacedDigit())
+                            }
+                        }
+                        .foregroundColor(metricColor)
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, isCard ? 14 : 16)
+        .padding(.vertical, isCard ? 12 * settings.layout : 12.5 * settings.layout)
+
+        if isCard {
+            let shape = RoundedRectangle(cornerRadius: theme.cardCornerRadius > 0 ? theme.cardCornerRadius : 14, style: .continuous)
+            rowContent
+                .background(rowBg, in: shape)
+                .overlay(
+                    shape.stroke(theme.borderColor, lineWidth: theme.cardBorderWidth)
+                        .allowsHitTesting(false)
+                )
+                .shadow(
+                    color: theme.id == .cleanCard && !theme.isDark
+                        ? Color.black.opacity(0.025)
+                        : (theme.cardHasShadow ? Color.black.opacity(0.035) : .clear),
+                    radius: theme.id == .cleanCard ? 4 : (theme.cardHasShadow ? 5 : 0),
+                    x: 0,
+                    y: theme.id == .cleanCard ? 1 : (theme.cardHasShadow ? 1.5 : 0)
+                )
+                .padding(.horizontal, theme.id == .cleanCard ? 10 : 12)
+                .padding(.vertical, 4)
+        } else {
+            VStack(spacing: 0) {
+                rowContent
+                    .background(rowBg)
+                Divider()
+                    .overlay(theme.dividerColor)
+                    .padding(.horizontal, 16)
+            }
         }
     }
 }
@@ -927,6 +1067,23 @@ struct FeedTemplatePreviewSample: View {
 
         let inner: AnyView = {
             switch template {
+            case .clarity:
+                return AnyView(
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(theme.accent.opacity(0.24)).frame(width: 24, height: 24)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3.5) {
+                            Text(title).font(settings.font(11.5, weight: .medium)).foregroundColor(.primary).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text("\(author) · \(time) · \(cat)")
+                                    .font(settings.font(8.5)).foregroundColor(.secondary).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("\(views)  \(replies)")
+                                    .font(settings.font(8.5).monospacedDigit()).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                )
             case .zhihu:
                 return AnyView(
                     VStack(alignment: .leading, spacing: 4) {

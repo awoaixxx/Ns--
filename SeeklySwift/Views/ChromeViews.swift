@@ -68,7 +68,8 @@ final class ScrollChromeController: ObservableObject {
                 .safeAreaInsets.top
         }
         let topInset = cachedTopInset ?? 62
-        return ceil(topInset + AppSettings.shared.topBarH + 6 + 24)
+        let barH = AppSettings.shared.themeID.usesClarityChrome ? 46 : AppSettings.shared.topBarH
+        return ceil(topInset + barH + 6 + 24)
     }
     // insets.bottom (~34) + BOTTOM_NAV_HEIGHT (64)
     let bottomHideDistance: CGFloat = 98

@@ -3467,7 +3467,7 @@ struct ThemeSettingsView: View {
             } header: {
                 Text("列表排版模板")
             } footer: {
-                Text("可与任意主题自由组合（共 54 种搭配），均保留标题、头像作者、时间、板块、阅读量与评论数。")
+                Text("可与任意主题自由组合（共 80 种搭配），均保留标题、头像作者、时间、板块、阅读量与评论数。")
             }
 
             // 2. 基础外观（微调覆盖）
@@ -3722,21 +3722,58 @@ struct ThemeSettingsView: View {
             }
             return theme.pageBackground
         }()
-        return VStack(spacing: 10) {
-            // 模拟顶栏分类胶囊
-            HStack(spacing: 10) {
-                Text("全部").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
-                Text("日常")
-                    .font(settings.font(11, weight: .semibold))
-                    .foregroundColor(settings.accent)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(settings.accent.opacity(0.14), in: Capsule())
-                Text("技术").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
-                Text("情报").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
+        return VStack(spacing: theme.id.usesClarityChrome ? 6 : 10) {
+            if theme.id.usesClarityChrome {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("新帖子")
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundColor(.primary)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(theme.elevatedBackground, in: Capsule())
+                        Spacer()
+                        Text("NodeSeek")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(width: 19, height: 19)
+                            .background(theme.elevatedBackground, in: Circle())
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 5)
+                    HStack(spacing: 12) {
+                        VStack(spacing: 2) {
+                            Text("全部").font(.system(size: 9.5, weight: .semibold)).foregroundColor(.primary)
+                            Capsule().fill(settings.accent).frame(width: 16, height: 2)
+                        }
+                        Text("日常").font(.system(size: 9.5)).foregroundColor(.secondary).padding(.bottom, 4)
+                        Text("技术").font(.system(size: 9.5)).foregroundColor(.secondary).padding(.bottom, 4)
+                        Text("情报").font(.system(size: 9.5)).foregroundColor(.secondary).padding(.bottom, 4)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    Divider().overlay(theme.dividerColor)
+                }
+                .padding(.top, 2)
+            } else {
+                // 模拟顶栏分类胶囊
+                HStack(spacing: 10) {
+                    Text("全部").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
+                    Text("日常")
+                        .font(settings.font(11, weight: .semibold))
+                        .foregroundColor(settings.accent)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(settings.accent.opacity(0.14), in: Capsule())
+                    Text("技术").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
+                    Text("情报").font(settings.font(11)).foregroundColor(.primary.opacity(0.82))
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .chromeGlassCapsule(radius: 14, fallbackIntensity: 100, slot: .top)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .chromeGlassCapsule(radius: 14, fallbackIntensity: 100, slot: .top)
 
             // 模拟 2 条当前选中模板的列表项
             FeedTemplatePreviewSample(template: settings.feedTemplate, theme: theme)
