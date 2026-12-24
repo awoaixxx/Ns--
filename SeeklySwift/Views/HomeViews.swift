@@ -321,6 +321,7 @@ struct HomeView: View {
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
     @State private var scrollTopTick = 0
+    @State private var fabExpanded = false
 
     private var homeCanvasColor: Color {
         let theme = settings.resolvedTheme(dark: scheme == .dark)
@@ -366,6 +367,17 @@ struct HomeView: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .ignoresSafeArea(.container, edges: .bottom)
+
+                if fabExpanded {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                fabExpanded = false
+                            }
+                        }
+                }
 
                 floatingButtons(refreshing: curState.refreshing)
             }
@@ -416,7 +428,7 @@ struct HomeView: View {
                                 .padding(.vertical, 7)
                                 .background(settings.accent, in: Capsule())
                                 .shadow(color: settings.accent.opacity(0.22), radius: 6, y: 2)
-                                .padding(.top, theme.id.usesClarityChrome ? 92 : settings.topBarH + 18)
+                                .padding(.top, theme.id == .clarity ? 82 : (theme.id.usesClarityChrome ? 92 : settings.topBarH + 18))
                                 .transition(.move(edge: .top).combined(with: .opacity))
                                 .allowsHitTesting(false)
                         }
@@ -441,6 +453,7 @@ struct HomeView: View {
                                             visible: settings.visibleCategories)
             }
             .onChange(of: vm.category) { _, newCat in
+                fabExpanded = false
                 chrome.expand()
                 Task {
                     await vm.loadIfNeeded(category: newCat)
@@ -466,89 +479,172 @@ struct HomeView: View {
         }
     }
 
-    /// 右下角悬浮按钮：刷新 / 排序 / 发帖，可在「我的 →
-    /// 首页悬浮按钮」分别隐藏，全部关闭整组不渲染。
+    /// 右下角悬浮按钮（全主题统一）：默认单颗圆形按钮，轻点刷新（刷新关闭时则切换展开），
+    /// 长按展开「发帖」「排序」操作菜单；点空白处或再点收起图标自动折叠。
     @ViewBuilder
     private func floatingButtons(refreshing: Bool) -> some View {
         let isClarity = settings.themeID.usesClarityChrome
         let btnSize: CGFloat = isClarity ? 48 : 52
         let btnRadius: CGFloat = btnSize / 2
-        if settings.showRefreshButton || settings.showSortButton
-            || settings.showNewPostButton {
+        let hasRefresh = settings.showRefreshButton
+        let hasSort = settings.showSortButton
+        let hasNewPost = settings.showNewPostButton
+        let hasExpandable = hasSort || hasNewPost
+
+        if hasRefresh || hasExpandable {
             VStack(alignment: .trailing, spacing: isClarity ? 10 : 12) {
-                if settings.showRefreshButton {
-                    Button {
-                        chrome.expand()
-                        scrollTopTick += 1
-                        Task { await vm.refresh(category: vm.category) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: isClarity ? 16 : 17, weight: .medium))
-                            .frame(width: btnSize, height: btnSize)
-                            .rotationEffect(.degrees(refreshing ? 360 : 0))
-                            .animation(refreshing
-                                       ? .linear(duration: 0.8).repeatForever(autoreverses: false)
-                                       : .default,
-                                       value: refreshing)
-                    }
-                    .glassCapsule(radius: btnRadius)
-                    .disabled(refreshing)
-                    .accessibilityLabel("刷新")
-                }
-                if settings.showSortButton {
-                    HStack(spacing: 8) {
-                        if showSortLabel {
-                            Text(vm.sort.rawValue)
+                if fabExpanded && hasExpandable {
+                    if hasNewPost {
+                        HStack(spacing: 8) {
+                            Text("发帖")
                                 .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .glassCapsule(radius: 18)
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .glassCapsule(radius: 16)
+                                .onTapGesture { openEditorFromFAB() }
+
+                            Button { openEditorFromFAB() } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: isClarity ? 17 : 18, weight: .medium))
+                                    .frame(width: btnSize, height: btnSize)
+                            }
+                            .buttonStyle(.plain)
+                            .glassCapsule(radius: btnRadius)
+                            .accessibilityLabel("发新帖")
                         }
-                        Button {
-                            vm.sort = vm.sort == .newPost ? .newComment : .newPost
-                            settings.sortRaw = vm.sort.rawValue
-                            sortLabelToken += 1
-                            let token = sortLabelToken
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                                showSortLabel = true
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
+                    }
+
+                    if hasSort {
+                        HStack(spacing: 8) {
+                            Text("排序 · \(vm.sort.rawValue)")
+                                .font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .glassCapsule(radius: 16)
+                                .onTapGesture { toggleSortFromFAB() }
+
+                            Button { toggleSortFromFAB() } label: {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: isClarity ? 16 : 17, weight: .medium))
+                                    .frame(width: btnSize, height: btnSize)
                             }
-                            Task {
-                                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                                if sortLabelToken == token {
-                                    withAnimation(.easeOut(duration: 0.3)) {
-                                        showSortLabel = false
-                                    }
-                                }
-                            }
-                            // 当前板块立即按新排序重拉，其余板块滑过去时
-                            // 因 loadedSort != sort 自动刷新。
-                            Task {
-                                await vm.load(category: vm.category, reset: true)
-                                vm.scheduleAdjacentPrefetch(
-                                    around: vm.category,
-                                    visible: settings.visibleCategories)
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: isClarity ? 16 : 17, weight: .medium))
-                                .frame(width: btnSize, height: btnSize)
+                            .buttonStyle(.plain)
+                            .glassCapsule(radius: btnRadius)
+                            .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
                         }
-                        .glassCapsule(radius: btnRadius)
-                        .accessibilityLabel("排序：\(vm.sort.rawValue)")
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
                     }
                 }
-                if settings.showNewPostButton {
-                    Button { showEditor = true } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: isClarity ? 17 : 18, weight: .medium))
-                            .frame(width: btnSize, height: btnSize)
+
+                HStack(spacing: 8) {
+                    if showSortLabel && !fabExpanded {
+                        Text(vm.sort.rawValue)
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .glassCapsule(radius: 18)
+                            .transition(.move(edge: .trailing).combined(with: .scale(scale: 0.88, anchor: .trailing)))
                     }
+
+                    Group {
+                        if fabExpanded {
+                            Image(systemName: "xmark")
+                                .font(.system(size: isClarity ? 16 : 17, weight: .semibold))
+                        } else if hasRefresh {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: isClarity ? 16 : 17, weight: .medium))
+                                .rotationEffect(.degrees(refreshing ? 360 : 0))
+                                .animation(refreshing
+                                           ? .linear(duration: 0.8).repeatForever(autoreverses: false)
+                                           : .default,
+                                           value: refreshing)
+                        } else {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: isClarity ? 17 : 18, weight: .medium))
+                        }
+                    }
+                    .frame(width: btnSize, height: btnSize)
+                    .contentShape(Circle())
                     .glassCapsule(radius: btnRadius)
+                    .onTapGesture {
+                        if fabExpanded {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                fabExpanded = false
+                            }
+                        } else if hasRefresh {
+                            guard !refreshing else { return }
+                            chrome.expand()
+                            scrollTopTick += 1
+                            Task { await vm.refresh(category: vm.category) }
+                        } else if hasExpandable {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                fabExpanded = true
+                            }
+                        }
+                    }
+                    .onLongPressGesture(minimumDuration: 0.32) {
+                        guard hasExpandable else { return }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                            fabExpanded.toggle()
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(fabExpanded ? "收起操作菜单" : (hasRefresh ? "刷新，长按展开更多操作" : "展开操作菜单"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(named: hasExpandable ? "展开更多操作" : "刷新") {
+                        if hasExpandable {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                fabExpanded.toggle()
+                            }
+                        } else if hasRefresh && !refreshing {
+                            chrome.expand()
+                            scrollTopTick += 1
+                            Task { await vm.refresh(category: vm.category) }
+                        }
+                    }
                 }
             }
             .foregroundColor(.primary)
             .padding(.trailing, isClarity ? 14 : 16)
             .floatingBottomChromePadding(chrome, base: 104 - AppSettings.bottomBarDownShift)
+        }
+    }
+
+    private func openEditorFromFAB() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            fabExpanded = false
+        }
+        showEditor = true
+    }
+
+    private func toggleSortFromFAB() {
+        vm.sort = vm.sort == .newPost ? .newComment : .newPost
+        settings.sortRaw = vm.sort.rawValue
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            fabExpanded = false
+        }
+        sortLabelToken += 1
+        let token = sortLabelToken
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            showSortLabel = true
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if sortLabelToken == token {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showSortLabel = false
+                }
+            }
+        }
+        // 当前板块立即按新排序重拉，其余板块滑过去时
+        // 因 loadedSort != sort 自动刷新。
+        Task {
+            await vm.load(category: vm.category, reset: true)
+            vm.scheduleAdjacentPrefetch(
+                around: vm.category,
+                visible: settings.visibleCategories)
         }
     }
 
@@ -613,8 +709,9 @@ struct HomeView: View {
 }
 
 /// 清朗主题专属顶栏：
-/// - 顶部态（photo-1.png）：左「新帖子/新评论」排序胶囊 + 中「NodeSeek」粗体标题 + 右「+」发帖圆钮，下方无胶囊纯平分类条 + 底部主题色短下划线 + 细分割线
-/// - 滚动收起态（photo-2.png）：只保留悬浮磨砂分类胶囊，选中项以柔和浅色胶囊高亮（若关闭「自动缩回」则常驻顶部完整栏）
+/// - 素净通栏（clarity）顶部态：居中「NodeSeek」标题（无左右按钮），下方纯平分类条 + 底部主题色短下划线 + 细分割线
+/// - 柔卡清朗（cleanCard）顶部态：左「新帖子/新评论」排序胶囊 + 中「NodeSeek」标题 + 右「+」发帖圆钮 + 下划线分类条
+/// - 滚动收起态：只保留悬浮磨砂分类胶囊，选中项以柔和浅色胶囊高亮（若关闭「自动缩回」则常驻顶部完整栏）
 private struct ClarityTopHeader: View {
     @ObservedObject var vm: HomeViewModel
     let chrome: ScrollChromeController
@@ -644,8 +741,9 @@ private struct ClarityTopHeader: View {
 
     private func fullHeader(theme: AppTheme) -> some View {
         let headerBg: Color = theme.id == .clarity ? theme.surfaceBackground : canvasColor
+        let isPlainClarity = theme.id == .clarity
         return VStack(spacing: 0) {
-            // 导航栏：左排序胶囊 / 中标题（点击回顶） / 右新建圆钮
+            // 导航栏：素净通栏仅保留居中标题，柔卡清朗保留左右排序/发帖按钮
             ZStack {
                 Text("NodeSeek")
                     .font(.system(size: 17.5, weight: .bold))
@@ -653,41 +751,43 @@ private struct ClarityTopHeader: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onScrollTop() }
 
-                HStack {
-                    Button {
-                        vm.sort = vm.sort == .newPost ? .newComment : .newPost
-                        settings.sortRaw = vm.sort.rawValue
-                        Task {
-                            await vm.load(category: vm.category, reset: true)
-                            vm.scheduleAdjacentPrefetch(
-                                around: vm.category,
-                                visible: settings.visibleCategories)
+                if !isPlainClarity {
+                    HStack {
+                        Button {
+                            vm.sort = vm.sort == .newPost ? .newComment : .newPost
+                            settings.sortRaw = vm.sort.rawValue
+                            Task {
+                                await vm.load(category: vm.category, reset: true)
+                                vm.scheduleAdjacentPrefetch(
+                                    around: vm.category,
+                                    visible: settings.visibleCategories)
+                            }
+                        } label: {
+                            Text(vm.sort.rawValue)
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundColor(.primary)
+                                .padding(.horizontal, 15)
+                                .frame(height: 36)
                         }
-                    } label: {
-                        Text(vm.sort.rawValue)
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, 15)
-                            .frame(height: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .glassCapsule(radius: 18)
-                    .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
+                        .buttonStyle(.plain)
+                        .glassCapsule(radius: 18)
+                        .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
 
-                    Spacer()
+                        Spacer()
 
-                    Button { onNewPost() } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .regular))
-                            .foregroundColor(.primary)
-                            .frame(width: 36, height: 36)
+                        Button { onNewPost() } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .regular))
+                                .foregroundColor(.primary)
+                                .frame(width: 36, height: 36)
+                        }
+                        .buttonStyle(.plain)
+                        .glassCapsule(radius: 18)
+                        .accessibilityLabel("发新帖")
                     }
-                    .buttonStyle(.plain)
-                    .glassCapsule(radius: 18)
-                    .accessibilityLabel("发新帖")
                 }
             }
-            .frame(height: 44)
+            .frame(height: isPlainClarity ? 34 : 44)
             .padding(.horizontal, 16)
             .padding(.top, 2)
 
@@ -842,9 +942,9 @@ private struct CategoryFeedPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    let topSpacerH: CGFloat = theme.id.usesClarityChrome
-                        ? (theme.listLayout == .flush ? 86 : 92)
-                        : (settings.topBarH + 32)
+                    let topSpacerH: CGFloat = theme.id == .clarity
+                        ? 76
+                        : (theme.id.usesClarityChrome ? 92 : (settings.topBarH + 32))
                     Color.clear.frame(height: topSpacerH).id("home-top")
                     // 刷新动画只包裹提示条，不挂整棵 LazyVStack，
                     // 避免刷新开关触发全列表布局动画插值。

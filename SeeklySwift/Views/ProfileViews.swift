@@ -3726,21 +3726,25 @@ struct ThemeSettingsView: View {
             if theme.id.usesClarityChrome {
                 VStack(spacing: 0) {
                     HStack {
-                        Text("新帖子")
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundColor(.primary)
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(theme.elevatedBackground, in: Capsule())
+                        if theme.id != .clarity {
+                            Text("新帖子")
+                                .font(.system(size: 8.5, weight: .medium))
+                                .foregroundColor(.primary)
+                                .padding(.horizontal, 7).padding(.vertical, 3)
+                                .background(theme.elevatedBackground, in: Capsule())
+                        }
                         Spacer()
                         Text("NodeSeek")
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundColor(.primary)
                         Spacer()
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .frame(width: 19, height: 19)
-                            .background(theme.elevatedBackground, in: Circle())
+                        if theme.id != .clarity {
+                            Image(systemName: "plus")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .frame(width: 19, height: 19)
+                                .background(theme.elevatedBackground, in: Circle())
+                        }
                     }
                     .padding(.horizontal, 6)
                     .padding(.bottom, 5)
