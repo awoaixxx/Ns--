@@ -128,7 +128,7 @@ struct LotteryCard: View {
                         .font(.system(size: 24))
                         .foregroundColor(.white)
                         .frame(width: 52, height: 52)
-                        .background(LinearGradient(colors: [.orange, .red],
+                        .background(LinearGradient(colors: [settings.accent, settings.accent.opacity(0.75)],
                                                    startPoint: .topLeading,
                                                    endPoint: .bottomTrailing))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -139,7 +139,7 @@ struct LotteryCard: View {
                     Spacer(minLength: 8)
                     Text(verbatim: "×\(prize.quantity)")
                         .font(settings.font(17, weight: .bold))
-                        .foregroundColor(.orange)
+                        .foregroundColor(settings.accent)
                         .fixedSize()
                 }
             }
@@ -154,7 +154,7 @@ struct LotteryCard: View {
                         .font(settings.font(12, weight: .bold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Color.orange)
+                        .background(settings.accent)
                         .clipShape(Capsule())
                 }
                 if let date = info.drawDate {
@@ -174,7 +174,7 @@ struct LotteryCard: View {
             }
         }
         .padding(14)
-        .background(Color.orange.opacity(0.08))
+        .background(settings.accent.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .sheet(isPresented: $showPage) {
             NavigationStack {
@@ -233,7 +233,7 @@ struct LotteryCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("中奖用户")
                 .font(settings.font(14, weight: .bold))
-                .foregroundColor(.orange)
+                .foregroundColor(settings.accent)
             if let winners {
                 if winners.isEmpty {
                     Text("暂无中奖名单")
@@ -244,7 +244,7 @@ struct LotteryCard: View {
                     HStack(spacing: 10) {
                         Text(verbatim: String(w.rank))
                             .font(settings.font(14, weight: .bold))
-                            .foregroundColor(.orange)
+                            .foregroundColor(settings.accent)
                             .frame(width: 24, alignment: .leading)
                         UserProfileTap(uid: w.uid, name: w.name, onTap: onMention) {
                             AvatarView(uid: w.uid, pageURL: w.avatarURL,

@@ -309,6 +309,7 @@ final class HomeViewModel: ObservableObject {
 }
 
 struct HomeView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
     @EnvironmentObject var session: SessionStore
@@ -320,6 +321,21 @@ struct HomeView: View {
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
     @State private var scrollTopTick = 0
+    @State private var fabExpanded = false
+
+    private var homeCanvasColor: Color {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        if settings.feedTemplate == .zhihu && !settings.hasCustomPageBackground && theme.id == .liquid {
+            return theme.isDark
+                ? Color(red: 0.071, green: 0.071, blue: 0.071)
+                : Color(red: 0.965, green: 0.965, blue: 0.965)
+        }
+        if (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard)
+            && theme.id == .liquid && !settings.hasCustomPageBackground {
+            return theme.separatorColor
+        }
+        return theme.pageBackground
+    }
 
     var body: some View {
         let curState = vm.state(for: vm.category)
@@ -352,11 +368,59 @@ struct HomeView: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .ignoresSafeArea(.container, edges: .bottom)
 
+                if fabExpanded {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                fabExpanded = false
+                            }
+                        }
+                        .zIndex(1)
+                }
+
                 floatingButtons(refreshing: curState.refreshing)
+                    .zIndex(2)
             }
-            .appPageBackground()
+            .background(homeCanvasColor.ignoresSafeArea())
             .overlay(alignment: .top) {
+                let theme = settings.resolvedTheme(dark: scheme == .dark)
                 ZStack(alignment: .top) {
+                    if !theme.id.usesClarityChrome {
+                        // 顶部柔光羽化遮罩：按真实顶部安全区 + 顶栏高度 + 38pt 羽化区计算，
+                        // 完整覆盖状态栏与胶囊底部，让滚动内容平滑隐入后方，绝不硬截断。
+                        let safeTop = AppSettings.deviceSafeTop
+                        let scrimH = safeTop + settings.topBarH + 38
+                        LinearGradient(
+                            stops: [
+                                .init(color: homeCanvasColor, location: 0.0),
+                                .init(color: homeCanvasColor.opacity(0.95), location: Double((safeTop + 8) / max(scrimH, 1))),
+                                .init(color: homeCanvasColor.opacity(0.72), location: Double((safeTop + settings.topBarH + 6) / max(scrimH, 1))),
+                                .init(color: homeCanvasColor.opacity(0.0), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: scrimH)
+                        .frame(maxWidth: .infinity)
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                    }
+
+                    if theme.id.usesClarityChrome {
+                        ClarityTopHeader(
+                            vm: vm,
+                            chrome: chrome,
+                            canvasColor: homeCanvasColor,
+                            categoryNS: categoryNS,
+                            onNewPost: { showEditor = true },
+                            onScrollTop: { scrollTopTick += 1 }
+                        )
+                    } else {
+                        categoryBar
+                    }
+
                     Group {
                         if let banner = vm.refreshBanner {
                             Text(banner.text)
@@ -365,18 +429,16 @@ struct HomeView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 7)
                                 .background(settings.accent, in: Capsule())
-                                .shadow(color: settings.accent.opacity(0.28), radius: 8, y: 3)
-                                .padding(.top, settings.topBarH + 14)
+                                .shadow(color: settings.accent.opacity(0.22), radius: 6, y: 2)
+                                .padding(.top, theme.id == .clarity ? 82 : (theme.id.usesClarityChrome ? 92 : settings.topBarH + 18))
                                 .transition(.move(edge: .top).combined(with: .opacity))
                                 .allowsHitTesting(false)
                         }
                     }
-                    // 动画仅作用于刷新胶囊，不包裹 categoryBar，
+                    // 动画仅作用于刷新胶囊，不包裹顶栏，
                     // 避免动画组破坏顶栏液态玻璃折射（1.5）
                     .animation(.spring(response: 0.3, dampingFraction: 0.85),
                                value: vm.refreshBanner)
-
-                    categoryBar
                 }
             }
             .navigationBarHidden(true)
@@ -393,6 +455,7 @@ struct HomeView: View {
                                             visible: settings.visibleCategories)
             }
             .onChange(of: vm.category) { _, newCat in
+                fabExpanded = false
                 chrome.expand()
                 Task {
                     await vm.loadIfNeeded(category: newCat)
@@ -418,86 +481,172 @@ struct HomeView: View {
         }
     }
 
-    /// 右下角悬浮按钮：刷新 / 排序 / 发帖，可在「我的 →
-    /// 首页悬浮按钮」分别隐藏，全部关闭整组不渲染。
+    /// 右下角悬浮按钮（全主题统一）：默认单颗圆形按钮，轻点刷新（刷新关闭时则切换展开），
+    /// 长按展开「发帖」「排序」操作菜单；点空白处或再点收起图标自动折叠。
     @ViewBuilder
     private func floatingButtons(refreshing: Bool) -> some View {
-        if settings.showRefreshButton || settings.showSortButton
-            || settings.showNewPostButton {
-            VStack(alignment: .trailing, spacing: 12) {
-                if settings.showRefreshButton {
-                    Button {
-                        chrome.expand()
-                        scrollTopTick += 1
-                        Task { await vm.refresh(category: vm.category) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 17, weight: .medium))
-                            .frame(width: 52, height: 52)
-                            .rotationEffect(.degrees(refreshing ? 360 : 0))
-                            .animation(refreshing
-                                       ? .linear(duration: 0.8).repeatForever(autoreverses: false)
-                                       : .default,
-                                       value: refreshing)
+        let isClarity = settings.themeID.usesClarityChrome
+        let btnSize: CGFloat = isClarity ? 48 : 52
+        let btnRadius: CGFloat = btnSize / 2
+        let hasRefresh = settings.showRefreshButton
+        let hasSort = settings.showSortButton
+        let hasNewPost = settings.showNewPostButton
+        let hasExpandable = hasSort || hasNewPost
+
+        if hasRefresh || hasExpandable {
+            VStack(alignment: .trailing, spacing: isClarity ? 10 : 12) {
+                if fabExpanded && hasExpandable {
+                    if hasNewPost {
+                        Button { openEditorFromFAB() } label: {
+                            HStack(spacing: 8) {
+                                Text("发帖")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassCapsule(radius: 16)
+
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: isClarity ? 17 : 18, weight: .medium))
+                                    .frame(width: btnSize, height: btnSize)
+                                    .glassCapsule(radius: btnRadius)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("发新帖")
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
                     }
-                    .glassCapsule(radius: 26)
-                    .disabled(refreshing)
-                    .accessibilityLabel("刷新")
-                }
-                if settings.showSortButton {
-                    HStack(spacing: 8) {
-                        if showSortLabel {
-                            Text(vm.sort.rawValue)
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .glassCapsule(radius: 18)
-                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+
+                    if hasSort {
+                        Button { toggleSortFromFAB() } label: {
+                            HStack(spacing: 8) {
+                                Text("排序 · \(vm.sort.rawValue)")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassCapsule(radius: 16)
+
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: isClarity ? 16 : 17, weight: .medium))
+                                    .frame(width: btnSize, height: btnSize)
+                                    .glassCapsule(radius: btnRadius)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        Button {
-                            vm.sort = vm.sort == .newPost ? .newComment : .newPost
-                            settings.sortRaw = vm.sort.rawValue
-                            sortLabelToken += 1
-                            let token = sortLabelToken
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                                showSortLabel = true
-                            }
-                            Task {
-                                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                                if sortLabelToken == token {
-                                    withAnimation(.easeOut(duration: 0.3)) {
-                                        showSortLabel = false
-                                    }
-                                }
-                            }
-                            // 当前板块立即按新排序重拉，其余板块滑过去时
-                            // 因 loadedSort != sort 自动刷新。
-                            Task {
-                                await vm.load(category: vm.category, reset: true)
-                                vm.scheduleAdjacentPrefetch(
-                                    around: vm.category,
-                                    visible: settings.visibleCategories)
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 17, weight: .medium))
-                                .frame(width: 52, height: 52)
-                        }
-                        .glassCapsule(radius: 26)
-                        .accessibilityLabel("排序：\(vm.sort.rawValue)")
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.82, anchor: .bottomTrailing)))
                     }
                 }
-                if settings.showNewPostButton {
-                    Button { showEditor = true } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 18, weight: .medium))
-                            .frame(width: 52, height: 52)
+
+                HStack(spacing: 8) {
+                    if showSortLabel && !fabExpanded {
+                        Text(vm.sort.rawValue)
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .glassCapsule(radius: 18)
+                            .transition(.move(edge: .trailing).combined(with: .scale(scale: 0.88, anchor: .trailing)))
                     }
-                    .glassCapsule(radius: 26)
+
+                    Group {
+                        if fabExpanded {
+                            Image(systemName: "xmark")
+                                .font(.system(size: isClarity ? 16 : 17, weight: .semibold))
+                        } else if hasRefresh {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: isClarity ? 16 : 17, weight: .medium))
+                                .rotationEffect(.degrees(refreshing ? 360 : 0))
+                                .animation(refreshing
+                                           ? .linear(duration: 0.8).repeatForever(autoreverses: false)
+                                           : .default,
+                                           value: refreshing)
+                        } else {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: isClarity ? 17 : 18, weight: .medium))
+                        }
+                    }
+                    .frame(width: btnSize, height: btnSize)
+                    .contentShape(Circle())
+                    .glassCapsule(radius: btnRadius)
+                    .onTapGesture {
+                        if fabExpanded {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                fabExpanded = false
+                            }
+                        } else if hasRefresh {
+                            guard !refreshing else { return }
+                            chrome.expand()
+                            scrollTopTick += 1
+                            Task { await vm.refresh(category: vm.category) }
+                        } else if hasExpandable {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                fabExpanded = true
+                            }
+                        }
+                    }
+                    .onLongPressGesture(minimumDuration: 0.32) {
+                        guard hasExpandable else { return }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                            fabExpanded.toggle()
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(fabExpanded ? "收起操作菜单" : (hasRefresh ? "刷新，长按展开更多操作" : "展开操作菜单"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(named: hasExpandable ? "展开更多操作" : "刷新") {
+                        if hasExpandable {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                                fabExpanded.toggle()
+                            }
+                        } else if hasRefresh && !refreshing {
+                            chrome.expand()
+                            scrollTopTick += 1
+                            Task { await vm.refresh(category: vm.category) }
+                        }
+                    }
                 }
             }
             .foregroundColor(.primary)
-            .padding(.trailing, 16)
+            .padding(.trailing, isClarity ? 14 : 16)
             .floatingBottomChromePadding(chrome, base: 104 - AppSettings.bottomBarDownShift)
+        }
+    }
+
+    private func openEditorFromFAB() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            fabExpanded = false
+        }
+        showEditor = true
+    }
+
+    private func toggleSortFromFAB() {
+        vm.sort = vm.sort == .newPost ? .newComment : .newPost
+        settings.sortRaw = vm.sort.rawValue
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+            fabExpanded = false
+        }
+        sortLabelToken += 1
+        let token = sortLabelToken
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            showSortLabel = true
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if sortLabelToken == token {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showSortLabel = false
+                }
+            }
+        }
+        // 当前板块立即按新排序重拉，其余板块滑过去时
+        // 因 loadedSort != sort 自动刷新。
+        Task {
+            await vm.load(category: vm.category, reset: true)
+            vm.scheduleAdjacentPrefetch(
+                around: vm.category,
+                visible: settings.visibleCategories)
         }
     }
 
@@ -512,7 +661,7 @@ struct HomeView: View {
             ZStack {
                 ScrollViewReader { barProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
+                        HStack(spacing: 3) {
                             ForEach(settings.visibleCategories) { c in
                                 Button {
                                     withAnimation(.spring(response: 0.30,
@@ -522,14 +671,14 @@ struct HomeView: View {
                                     chrome.expand()
                                 } label: {
                                     Text(c.rawValue)
-                                        .font(settings.font(15, weight: vm.category == c ? .semibold : .regular))
-                                        .foregroundColor(vm.category == c ? settings.accent : .primary)
-                                        .padding(.horizontal, 14)
+                                        .font(settings.font(14.5, weight: vm.category == c ? .semibold : .regular))
+                                        .foregroundColor(vm.category == c ? settings.accent : .primary.opacity(0.82))
+                                        .padding(.horizontal, 13.5)
                                         .padding(.vertical, pillVPad)
                                         .background {
                                             if vm.category == c {
                                                 Capsule()
-                                                    .fill(settings.accent.opacity(0.26))
+                                                    .fill(settings.accent.opacity(0.14))
                                                     .matchedGeometryEffect(
                                                         id: "categoryPill",
                                                         in: categoryNS)
@@ -554,10 +703,217 @@ struct HomeView: View {
             .frame(height: barH)
             .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
         }
-        .padding(.horizontal, 14).padding(.top, 6)
+        .padding(.horizontal, 16).padding(.top, 8)
         // 只靠位移隐藏，绝不套 .opacity（1.5 修复）；位移由
         // 局部修饰器监听 chrome，不重绘 HomeView。
         .topChromeOffset(chrome)
+    }
+}
+
+/// 清朗主题专属顶栏：
+/// - 素净通栏（clarity）顶部态：居中「NodeSeek」标题（无左右按钮），下方纯平分类条 + 底部主题色短下划线 + 细分割线
+/// - 柔卡清朗（cleanCard）顶部态：左「新帖子/新评论」排序胶囊 + 中「NodeSeek」标题 + 右「+」发帖圆钮 + 下划线分类条
+/// - 滚动收起态：只保留悬浮磨砂分类胶囊，选中项以柔和浅色胶囊高亮（若关闭「自动缩回」则常驻顶部完整栏）
+private struct ClarityTopHeader: View {
+    @ObservedObject var vm: HomeViewModel
+    let chrome: ScrollChromeController
+    let canvasColor: Color
+    let categoryNS: Namespace.ID
+    let onNewPost: () -> Void
+    let onScrollTop: () -> Void
+
+    @ObservedObject private var topState = ScrollChromeController.shared.topState
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject private var settings: AppSettings
+
+    private var showFullHeader: Bool {
+        !settings.topBarAutoHide || topState.isAtTop
+    }
+
+    var body: some View {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        if showFullHeader {
+            fullHeader(theme: theme)
+                .transition(.opacity)
+        } else {
+            floatingCategoryCapsule(theme: theme)
+                .transition(.opacity)
+        }
+    }
+
+    private func fullHeader(theme: AppTheme) -> some View {
+        let headerBg: Color = theme.id == .clarity ? theme.surfaceBackground : canvasColor
+        let isPlainClarity = theme.id == .clarity
+        return VStack(spacing: 0) {
+            // 导航栏：素净通栏仅保留居中标题，柔卡清朗保留左右排序/发帖按钮
+            ZStack {
+                Text("NodeSeek")
+                    .font(.system(size: 17.5, weight: .bold))
+                    .foregroundColor(.primary)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onScrollTop() }
+
+                if !isPlainClarity {
+                    HStack {
+                        Button {
+                            vm.sort = vm.sort == .newPost ? .newComment : .newPost
+                            settings.sortRaw = vm.sort.rawValue
+                            Task {
+                                await vm.load(category: vm.category, reset: true)
+                                vm.scheduleAdjacentPrefetch(
+                                    around: vm.category,
+                                    visible: settings.visibleCategories)
+                            }
+                        } label: {
+                            Text(vm.sort.rawValue)
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundColor(.primary)
+                                .padding(.horizontal, 15)
+                                .frame(height: 36)
+                        }
+                        .buttonStyle(.plain)
+                        .glassCapsule(radius: 18)
+                        .accessibilityLabel("切换排序，当前为\(vm.sort.rawValue)")
+
+                        Spacer()
+
+                        Button { onNewPost() } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .regular))
+                                .foregroundColor(.primary)
+                                .frame(width: 36, height: 36)
+                        }
+                        .buttonStyle(.plain)
+                        .glassCapsule(radius: 18)
+                        .accessibilityLabel("发新帖")
+                    }
+                }
+            }
+            .frame(height: isPlainClarity ? 34 : 44)
+            .padding(.horizontal, 16)
+            .padding(.top, 2)
+
+            // 分类标签条：纯平无胶囊底色，选中项粗体主色 + 短圆角下划线
+            ScrollViewReader { barProxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 22) {
+                        ForEach(settings.visibleCategories) { c in
+                            let selected = vm.category == c
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    vm.category = c
+                                }
+                                chrome.expand()
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Text(c.rawValue)
+                                        .font(settings.font(15.5, weight: selected ? .semibold : .regular))
+                                        .foregroundColor(selected ? .primary : .secondary)
+                                        .fixedSize()
+
+                                    ZStack {
+                                        Capsule()
+                                            .fill(Color.clear)
+                                            .frame(width: 24, height: 2.5)
+                                        if selected {
+                                            Capsule()
+                                                .fill(theme.accent)
+                                                .frame(width: 24, height: 2.5)
+                                                .matchedGeometryEffect(
+                                                    id: "clarityUnderline",
+                                                    in: categoryNS
+                                                )
+                                        }
+                                    }
+                                }
+                                .padding(.top, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .id(c)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .onChange(of: vm.category) { _, newCat in
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        barProxy.scrollTo(newCat, anchor: .center)
+                    }
+                }
+            }
+            .frame(height: 40)
+
+            Divider()
+                .overlay(theme.dividerColor)
+        }
+        .background(headerBg.ignoresSafeArea(edges: .top))
+    }
+
+    private func floatingCategoryCapsule(theme: AppTheme) -> some View {
+        let safeTop = AppSettings.deviceSafeTop
+        let scrimH = safeTop + 56
+        let barH: CGFloat = 44
+        return ZStack(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: canvasColor.opacity(0.92), location: 0.0),
+                    .init(color: canvasColor.opacity(0.55), location: Double((safeTop + 12) / max(scrimH, 1))),
+                    .init(color: canvasColor.opacity(0.0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: scrimH)
+            .frame(maxWidth: .infinity)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+
+            ZStack {
+                ScrollViewReader { barProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(settings.visibleCategories) { c in
+                                let selected = vm.category == c
+                                Button {
+                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                        vm.category = c
+                                    }
+                                } label: {
+                                    Text(c.rawValue)
+                                        .font(settings.font(14.5, weight: selected ? .semibold : .regular))
+                                        .foregroundColor(selected ? theme.accent : .primary.opacity(0.84))
+                                        .padding(.horizontal, 13.5)
+                                        .padding(.vertical, 7)
+                                        .background {
+                                            if selected {
+                                                Capsule()
+                                                    .fill(theme.accent.opacity(theme.isDark ? 0.24 : 0.14))
+                                                    .matchedGeometryEffect(
+                                                        id: "clarityFloatPill",
+                                                        in: categoryNS
+                                                    )
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .id(c)
+                            }
+                        }
+                        .padding(.horizontal, 5)
+                    }
+                    .clipShape(Capsule())
+                    .onChange(of: vm.category) { _, newCat in
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                            barProxy.scrollTo(newCat, anchor: .center)
+                        }
+                    }
+                }
+            }
+            .frame(height: barH)
+            .chromeGlassCapsule(radius: barH / 2, fallbackIntensity: 100, slot: .top)
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+        }
     }
 }
 
@@ -569,10 +925,12 @@ private struct CategoryFeedPage: View {
     let chrome: ScrollChromeController
     let scrollTopTick: Int
     let onOpen: (PostSummary) -> Void
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
 
     var body: some View {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
         let st = vm.state(for: category)
         // 视图层实时过滤：不破坏底层缓存，增删关键词立即生效，
         // 删词后被隐藏帖子无需重新请求即可恢复。
@@ -586,7 +944,10 @@ private struct CategoryFeedPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    Color.clear.frame(height: settings.topBarH + 16).id("home-top")
+                    let topSpacerH: CGFloat = theme.id == .clarity
+                        ? 76
+                        : (theme.id.usesClarityChrome ? 92 : (settings.topBarH + 32))
+                    Color.clear.frame(height: topSpacerH).id("home-top")
                     // 刷新动画只包裹提示条，不挂整棵 LazyVStack，
                     // 避免刷新开关触发全列表布局动画插值。
                     Group {
@@ -629,17 +990,14 @@ private struct CategoryFeedPage: View {
                         .padding(30)
                     }
                     ForEach(visiblePosts, id: \.listID) { post in
-                        VStack(spacing: 0) {
-                            PostRow(post: post,
+                        FeedPostRow(post: post,
                                     isRead: local.readIDs.contains(post.id),
                                     onOpen: { onOpen(post) })
-                            Divider().padding(.leading, 16)
-                        }
-                        .task {
-                            vm.prefetchAvatarsAhead(category: category, current: post)
-                            await vm.loadMoreIfNeeded(category: category,
-                                                      current: post)
-                        }
+                            .task {
+                                vm.prefetchAvatarsAhead(category: category, current: post)
+                                await vm.loadMoreIfNeeded(category: category,
+                                                          current: post)
+                            }
                     }
                     // 过滤后可见条数过少时自动补拉下一页，防滚动卡死；
                     // 仅当前板块触发，相邻预加载页不后台连环请求；
@@ -728,6 +1086,7 @@ private struct PinnedPostCarousel: View {
     /// 只监听离散 isAtTop（翻转才发布），不随滚动每像素重绘。
     @ObservedObject private var topState = ScrollChromeController.shared.topState
     @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
 
     /// 多于一条时复制 3 份槽位 `[0..<count, count..<2*count, 2*count..<3*count]`，
@@ -755,14 +1114,28 @@ private struct PinnedPostCarousel: View {
         return mod >= 0 ? mod : mod + count
     }
 
+    private var isClarityPinned: Bool {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        return theme.id.usesClarityChrome || settings.feedTemplate == .clarity
+    }
+
     private var rowHeight: CGFloat {
-        // 紧凑高度：兼容两行标题 + 元信息行不裁切，去掉多余底部留白
+        // 容纳顶部元信息行 + 舒适两行标题 + 底部数据行；清朗风格为紧凑两层结构
         let scale = max(1, settings.baseFontSize / 16.0)
-        return 76 * settings.layout * scale
+        return (isClarityPinned ? 84 : 96) * settings.layout * scale
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let isZhihu = (settings.feedTemplate == .zhihu)
+        let isCleanCard = (theme.id == .cleanCard)
+        let isClarity = theme.id.usesClarityChrome || settings.feedTemplate == .clarity
+        let isCard = (isZhihu || isCleanCard || settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
+        let shape = RoundedRectangle(cornerRadius: isCleanCard ? 14 : (isZhihu ? 12 : max(theme.cardCornerRadius, 14)), style: .continuous)
+        let cardBg: Color = (isZhihu && theme.id == .liquid && !settings.hasCustomPageBackground)
+            ? (theme.isDark ? Color(red: 0.118, green: 0.118, blue: 0.133) : Color.white)
+            : (theme.id == .liquid && !theme.isDark && !settings.hasCustomPageBackground ? Color.white : theme.surfaceBackground)
+        let inner = VStack(spacing: 0) {
             if count == 1, let first = posts.first {
                 PinnedPostRow(
                     post: first,
@@ -784,9 +1157,34 @@ private struct PinnedPostCarousel: View {
 
                 pageDots
             }
-
-            Divider()
-                .padding(.leading, 16)
+        }
+        Group {
+            if isCard {
+                inner
+                    .background(cardBg, in: shape)
+                    .overlay(
+                        shape.stroke((isZhihu || isCleanCard) ? Color.clear : theme.borderColor.opacity(0.8),
+                                     lineWidth: (isZhihu || isCleanCard) ? 0 : 0.6)
+                            .allowsHitTesting(false)
+                    )
+                    .shadow(
+                        color: isCleanCard && !theme.isDark ? Color.black.opacity(0.025) : .clear,
+                        radius: isCleanCard ? 4 : 0,
+                        x: 0,
+                        y: isCleanCard ? 1 : 0
+                    )
+                    .padding(.horizontal, isCleanCard ? 10 : (isZhihu ? 6 : 14))
+                    .padding(.bottom, isZhihu ? 8 : 6)
+            } else {
+                VStack(spacing: 0) {
+                    inner
+                    Divider()
+                        .overlay(theme.dividerColor)
+                        .padding(.horizontal, isClarity ? 16 : 18)
+                }
+                .background(isClarity ? theme.surfaceBackground : Color.clear)
+                .padding(.bottom, isClarity ? 0 : 2)
+            }
         }
         .onAppear {
             isVisible = true
@@ -961,78 +1359,168 @@ private struct PinnedPostRow: View {
     let post: PostSummary
     var onOpen: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
 
-    private var metaRest: String {
-        let timeLabel = post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText)
-        let rest = [timeLabel, post.category].filter { !$0.isEmpty }.joined(separator: " · ")
-        if rest.isEmpty { return "" }
-        return post.author.isEmpty ? rest : "· \(rest)"
-    }
+    private var timeLabel: String { post.createdAt.map { relativeEnglish(from: $0) } ?? englishRelative(post.timeText) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10 * settings.layout) {
-            AvatarView(
-                uid: post.authorUID,
-                pageURL: post.avatarURL,
-                size: 44 * settings.layout,
-                name: post.author
-            )
-            VStack(alignment: .leading, spacing: 4 * settings.layout) {
-                HStack(alignment: .top, spacing: 6) {
-                    if post.locked {
-                        Label("已锁定", systemImage: "lock.fill")
-                            .font(.system(size: 11)).foregroundColor(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.14)).cornerRadius(5)
+        let theme = settings.resolvedTheme(dark: scheme == .dark)
+        let isClarity = theme.id.usesClarityChrome || settings.feedTemplate == .clarity
+        let isCard = (settings.feedTemplate == .modernCard || settings.feedTemplate == .softCard || theme.listLayout != .flush)
+        let isRead = local.readIDs.contains(post.id)
+
+        if isClarity {
+            let metaColor: Color = theme.isDark ? Color.white.opacity(0.50) : Color.black.opacity(0.42)
+            let metricColor: Color = theme.isDark ? Color.white.opacity(0.48) : Color.black.opacity(0.40)
+            let metaText: String = {
+                var parts: [String] = []
+                if !post.author.isEmpty { parts.append(post.author) }
+                if !timeLabel.isEmpty { parts.append(timeLabel) }
+                if !post.category.isEmpty { parts.append(post.category) }
+                return parts.joined(separator: " · ")
+            }()
+
+            HStack(alignment: .top, spacing: 11 * settings.layout) {
+                AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                           size: 36 * settings.layout, name: post.author)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 6 * settings.layout) {
+                    HStack(alignment: .top, spacing: 5) {
+                        Text(post.title)
+                            .font(settings.font(15.5 * settings.layoutFontScale,
+                                                weight: isRead ? .regular : .medium))
+                            .lineSpacing(3)
+                            .foregroundColor(isRead ? .secondary : (theme.isDark ? Color.white.opacity(0.95) : Color(red: 0.08, green: 0.08, blue: 0.09)))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(theme.accent)
+                            .padding(.top, 2)
                     }
-                    Text(post.title)
-                        .font(settings.font(16.5 * settings.layoutFontScale, weight: .medium))
-                        .foregroundColor(local.readIDs.contains(post.id) ? .secondary : .primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "bookmark.fill")
-                        .foregroundColor(.orange)
-                        .font(.system(size: 14))
-                        .padding(.top, 3)
-                    if let r = post.requiredLevel, r > 0 {
-                        Text(r == 255 ? "私密" : "Lv.\(r)")
-                            .font(.system(size: 11, weight: .medium)).foregroundColor(.orange)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.14)).cornerRadius(5)
-                    }
-                }
-                HStack(spacing: 4) {
-                    if !post.author.isEmpty {
-                        Text(post.author)
-                            .font(settings.font(13 * settings.layoutFontScale))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .padding(.vertical, 1)
-                    }
-                    if !metaRest.isEmpty {
-                        Text(metaRest)
-                            .font(settings.font(13 * settings.layoutFontScale))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if post.countsKnown != false {
-                        Image(systemName: "eye").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(formatCount(post.views)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
-                        Image(systemName: "bubble.right").font(.system(size: 12)).foregroundColor(.secondary)
-                        Text(verbatim: String(post.comments)).font(settings.font(13 * settings.layoutFontScale)).foregroundColor(.secondary)
+
+                    HStack(spacing: 8) {
+                        if !metaText.isEmpty {
+                            Text(metaText)
+                                .font(settings.font(12 * settings.layoutFontScale))
+                                .foregroundColor(metaColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if post.locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(metaColor)
+                        }
+                        Spacer(minLength: 4)
+                        if post.countsKnown != false {
+                            HStack(spacing: 10) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "eye").font(.system(size: 11))
+                                    Text(formatCount(post.views))
+                                        .font(settings.font(11.5 * settings.layoutFontScale).monospacedDigit())
+                                }
+                                HStack(spacing: 3) {
+                                    Image(systemName: "bubble.left").font(.system(size: 10.5))
+                                    Text(verbatim: formatCount(post.comments))
+                                        .font(settings.font(11.5 * settings.layoutFontScale).monospacedDigit())
+                                }
+                            }
+                            .foregroundColor(metricColor)
+                            .fixedSize()
+                        }
                     }
                 }
             }
+            .padding(.horizontal, isCard ? 14 : 16)
+            .padding(.top, 10 * settings.layout)
+            .padding(.bottom, 4 * settings.layout)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .onTapGesture { onOpen() }
+        } else {
+            VStack(alignment: .leading, spacing: 7 * settings.layout) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text("置顶")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundColor(theme.accent)
+
+                    if !post.author.isEmpty {
+                        Text("·")
+                            .foregroundColor(.secondary.opacity(0.5))
+                        AvatarView(uid: post.authorUID, pageURL: post.avatarURL,
+                                   size: 16 * settings.layout, name: post.author)
+                        Text(post.author)
+                            .font(settings.font(11.5 * settings.layoutFontScale, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    if !timeLabel.isEmpty {
+                        Text("· \(timeLabel)")
+                            .font(settings.font(11.5 * settings.layoutFontScale))
+                            .foregroundColor(.secondary.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if !post.category.isEmpty {
+                        Text(post.category)
+                            .font(settings.font(11 * settings.layoutFontScale, weight: .medium))
+                            .foregroundColor(.secondary.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                }
+
+                Text(post.title)
+                    .font(settings.font(15.5 * settings.layoutFontScale, weight: isRead ? .regular : .medium))
+                    .lineSpacing(3)
+                    .foregroundColor(isRead ? .secondary : .primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 10) {
+                    if post.locked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(.secondary.opacity(0.8))
+                    }
+                    if let r = post.requiredLevel, r > 0 {
+                        Text(r == 255 ? "私密" : "Lv.\(r)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(theme.accent.opacity(0.9))
+                    }
+                    if post.countsKnown != false {
+                        HStack(spacing: 3) {
+                            Image(systemName: "eye").font(.system(size: 10))
+                            Text(formatCount(post.views))
+                                .font(settings.font(11 * settings.layoutFontScale).monospacedDigit())
+                        }
+                        .foregroundColor(.secondary.opacity(0.72))
+                        HStack(spacing: 3) {
+                            Image(systemName: "bubble.right").font(.system(size: 10))
+                            Text(verbatim: formatCount(post.comments))
+                                .font(settings.font(11 * settings.layoutFontScale).monospacedDigit())
+                        }
+                        .foregroundColor(.secondary.opacity(0.78))
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, isCard ? 14 : 18)
+            .padding(.top, 11 * settings.layout)
+            .padding(.bottom, 5 * settings.layout)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .onTapGesture { onOpen() }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10 * settings.layout)
-        .padding(.bottom, 2 * settings.layout)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture { onOpen() }
     }
 }

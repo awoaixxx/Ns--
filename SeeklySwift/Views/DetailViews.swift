@@ -982,28 +982,25 @@ struct PostDetailView: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    /// 详情页底色：自定义背景优先，否则浅灰分组底
-    /// （深色自动纯黑），顶栏与隔离带透出此色。
+    /// 详情页底色：随主题与自定义底色动态派生（液态默认保持浅灰分组底拉开层次）。
     private var detailPageBackground: Color {
+        let theme = settings.resolvedTheme(dark: colorScheme == .dark)
         if settings.hasCustomPageBackground {
-            return settings.resolvedPageBackground(dark: colorScheme == .dark)
+            return theme.pageBackground
         }
-        return Color(.systemGroupedBackground)
+        return theme.id == .liquid ? theme.separatorColor : theme.pageBackground
     }
 
-    /// 主楼/评论模块底色：浅色纯白；深色用次级分组底
-    /// （#1C1C1E）与纯黑页底拉开层次，不刺眼。
+    /// 主楼/评论模块底色：自动与页底拉开层次，不再写死纯白或 #1C1C1E。
     private var detailModuleBackground: Color {
-        colorScheme == .dark
-            ? Color(.secondarySystemGroupedBackground)
-            : Color(.systemBackground)
+        settings.resolvedTheme(dark: colorScheme == .dark).surfaceBackground
     }
 
-    /// 主楼独立纯白模块（参考图 2：与浅灰顶栏、下方
-    /// 评论模块分层）。外层普通 VStack 承载、非懒加载，
-    /// 滑到底不卸载重建（1.1.37 跳楼层修复不回归）。
+    /// 主楼独立模块（外层普通 VStack 承载、非懒加载，
+    /// 滑到底不卸载重建，跳楼层修复不回归）。
     @ViewBuilder
     private func mainPostSection(_ d: PostDetail) -> some View {
+        let theme = settings.resolvedTheme(dark: colorScheme == .dark)
         let opUID = d.authorUID ?? summary.authorUID
         let opName = d.author.isEmpty ? summary.author : d.author
         let isSelfOP = opUID != nil && opUID == session.currentUser?.uid
@@ -1026,9 +1023,9 @@ struct PostDetailView: View {
                 ) { _ in }
                 if let r = reqLevel, r > 0 {
                     Text(r == 255 ? "私密" : "Lv.\(r)")
-                        .font(.system(size: 12, weight: .medium)).foregroundColor(.orange)
+                        .font(.system(size: 12, weight: .medium)).foregroundColor(settings.accent)
                         .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Color.orange.opacity(0.14)).cornerRadius(5)
+                        .background(settings.accent.opacity(0.14)).cornerRadius(5)
                         .padding(.top, 3)
                         .fixedSize()
                 }
@@ -1089,7 +1086,7 @@ struct PostDetailView: View {
             if let translated {
                 Text(translated).font(settings.font(16)).lineSpacing(4)
                     .textSelection(.enabled)
-                    .padding(12).background(Color.orange.opacity(0.07)).cornerRadius(10)
+                    .padding(12).background(settings.accent.opacity(0.08)).cornerRadius(10)
             } else {
                 BlocksView(blocks: d.blocks,
                            onMention: { target = .mention(uid: $0, name: $1) },
@@ -1102,7 +1099,7 @@ struct PostDetailView: View {
             if settings.showSignature, let sig = d.signature, !sig.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
-                    RichTextView(text: sig, fontSize: 14, color: .orange,
+                    RichTextView(text: sig, fontSize: 14, color: settings.accent,
                                  onMention: { target = .mention(uid: $0, name: $1) },
                                  onPost: { target = .post(pid: $0) })
                 }
@@ -1112,17 +1109,16 @@ struct PostDetailView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(detailModuleBackground)
-        .overlay(alignment: .top) { Divider().opacity(0.5) }
-        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+        .themedSurface(cornerRadius: theme.cardCornerRadius, useOuterPadding: theme.listLayout != .flush)
     }
 
     @ViewBuilder private func content(_ d: PostDetail) -> some View {
+        let theme = settings.resolvedTheme(dark: colorScheme == .dark)
         // 1) 独立主楼模块
         mainPostSection(d)
 
-        // 2) 模块间 8pt 隔离带（透出浅灰/自定义页底）
-        Color.clear.frame(height: 8)
+        // 2) 模块间隔离带（透出主题/自定义页底）
+        Color.clear.frame(height: theme.listLayout == .flush ? 8 : 10)
 
         // 3) 独立评论区模块：回复数头与评论列表同落
         // 模块底色。不用 VStack 包裹 LazyVStack（嵌套
@@ -1137,8 +1133,8 @@ struct PostDetailView: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(detailModuleBackground)
-        .overlay(alignment: .top) { Divider().opacity(0.5) }
-        Divider().background(detailModuleBackground)
+        .overlay(alignment: .top) { Rectangle().fill(theme.dividerColor).frame(height: 0.5) }
+        Rectangle().fill(theme.dividerColor).frame(height: 0.5)
 
         // 仅对评论列表使用 LazyVStack，主楼与底部按钮保持稳定高度
         LazyVStack(alignment: .leading, spacing: 0) {
@@ -1175,11 +1171,11 @@ struct PostDetailView: View {
                        highlightedFloor: highlightedFloor,
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
-            Divider().padding(.leading, 16)
+            Divider().overlay(theme.dividerColor).padding(.leading, 16)
         }
         }
         .background(detailModuleBackground)
-        .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.dividerColor).frame(height: 0.5) }
         // 分页/刷新在评论模块下方，落在浅灰页底上。
         if settings.commentMode == "scroll" {
             if vm.loadedPages < d.totalPages {
@@ -1790,7 +1786,7 @@ struct CommentRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().frame(width: 60)
                     // 签名富文本：链接可点（站内进主页/帖子，外链浏览器），@可点
-                    RichTextView(text: sig, fontSize: 14, color: .orange,
+                    RichTextView(text: sig, fontSize: 14, color: settings.accent,
                                  onMention: onMention, onPost: onPost)
                 }
             }
@@ -2076,10 +2072,10 @@ private struct ReactionBar: View {
                         Image(systemName: favorited ? "star.fill" : "star")
                         Text(verbatim: String(favoriteCount))
                     }
-                    .foregroundColor(favorited ? .orange : .secondary)
+                    .foregroundColor(favorited ? settings.accent : .secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(favorited ? Color.orange.opacity(0.14) : Color.clear)
+                    .background(favorited ? settings.accent.opacity(0.14) : Color.clear)
                     .clipShape(Capsule())
                     .contentShape(Rectangle())
                 }

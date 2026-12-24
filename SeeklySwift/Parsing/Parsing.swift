@@ -888,6 +888,22 @@ enum HTMLParse {
                 }
                 return lines
             }
+            func encodePreBlock(_ preEl: Element) -> String {
+                let codeEl = (try? preEl.select("code").first()) ?? preEl
+                let codeCls = ((try? codeEl.className()) ?? "").lowercased()
+                let ansiSpans = sel(codeEl, "span[data-ansicode]")
+                var raw = rawCodeText(codeEl)
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                while raw.hasSuffix("\n") { raw.removeLast() }
+                guard !raw.isEmpty else { return "" }
+                let isANSI = codeCls.contains("language-ansi") || !ansiSpans.isEmpty || raw.contains("\u{1B}[")
+                var fenceLen = 3
+                while raw.contains(String(repeating: "`", count: fenceLen)) { fenceLen += 1 }
+                let fence = String(repeating: "`", count: fenceLen)
+                let lang = isANSI ? "ansi" : ""
+                return "\(fence)\(lang)\n\(raw)\n\(fence)"
+            }
             func parts(of container: Element) -> [String] {
                 var out: [String] = []
                 for kid in container.children() {
@@ -895,6 +911,16 @@ enum HTMLParse {
                     let c = ((try? kid.className()) ?? "").lowercased()
                     if tag == "summary" || c.contains("callout-title")
                         || c.contains("markdown-alert-title") { continue }
+                    if tag == "pre" {
+                        let encoded = encodePreBlock(kid)
+                        if !encoded.isEmpty { out.append(encoded) }
+                        continue
+                    }
+                    if (tag == "div" || tag == "section" || tag == "article"),
+                       !sel(kid, "pre").isEmpty {
+                        out.append(contentsOf: parts(of: kid))
+                        continue
+                    }
                     if tag == "img" {
                         if let s = imgSrc(kid), !isSiteAvatarURL(s) {
                             out.append(encodeImageMarkdown(

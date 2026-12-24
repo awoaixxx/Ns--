@@ -27,6 +27,7 @@ struct SeeklyApp: App {
 enum Tab: Int, CaseIterable { case home, history, search, messages, profile }
 
 struct RootView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
     @State private var tab: Tab = .home
@@ -330,8 +331,10 @@ struct RootView: View {
                         TabPressedGlassLens(radius: (height - 4) / 2)
                             .scaleEffect(x: 1.14, y: 1.24)
                     } else {
+                        let isClarity = settings.themeID.usesClarityChrome
+                        let pillAlpha = isClarity ? (scheme == .dark ? 0.22 : 0.14) : 0.24
                         Capsule()
-                            .fill(settings.accent.opacity(0.24 * Double(1 - p)))
+                            .fill(settings.accent.opacity(pillAlpha * Double(1 - p)))
                     }
                 }
                 .matchedGeometryEffect(id: "bottomTabPill", in: bottomTabNS)
