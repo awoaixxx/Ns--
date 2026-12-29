@@ -1170,6 +1170,7 @@ struct PostDetailView: View {
                        onFollowTap: { uid, name in handleFollowTap(uid: uid, name: name) },
                        onBlockTap: { uid, name in handleBlockTap(uid: uid, name: name) },
                        onBanTap: { target = .ruling(query: $0) },
+                       onRequireLogin: { showLogin = true },
                        highlightedFloor: highlightedFloor,
                        autoExpandForFloor: initialFloor)
             .id("floor-\(c.floor)")
@@ -1628,6 +1629,7 @@ struct CommentRow: View {
     var onBlockTap: ((Int?, String) -> Void)? = nil
     /// 处罚红标点击上抛详情根视图跳管理记录（1.5）。
     var onBanTap: ((String) -> Void)? = nil
+    var onRequireLogin: (() -> Void)? = nil
     /// 楼中楼深度（0=主列表根楼，1=平铺子楼）；只套一层。
     var depth: Int = 0
     /// 根楼作者（子楼实际回复根楼时「回复 @对方」点按带 uid 直推）。
@@ -1639,7 +1641,6 @@ struct CommentRow: View {
     var autoExpandForFloor: Int? = nil
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var session: SessionStore
-    @State private var showLogin = false
     @State private var expanded: Bool
     init(comment: CommentItem, postID: Int, onChanged: @escaping () -> Void,
          onMention: ((Int, String) -> Void)? = nil,
@@ -1654,6 +1655,7 @@ struct CommentRow: View {
          onFollowTap: ((Int, String) -> Void)? = nil,
          onBlockTap: ((Int?, String) -> Void)? = nil,
          onBanTap: ((String) -> Void)? = nil,
+         onRequireLogin: (() -> Void)? = nil,
          depth: Int = 0, parentName: String? = nil, parentUID: Int? = nil,
          highlightedFloor: Int? = nil,
          autoExpandForFloor: Int? = nil) {
@@ -1670,6 +1672,7 @@ struct CommentRow: View {
         self.onFollowTap = onFollowTap
         self.onBlockTap = onBlockTap
         self.onBanTap = onBanTap
+        self.onRequireLogin = onRequireLogin
         self.depth = depth; self.parentName = parentName; self.parentUID = parentUID
         self.highlightedFloor = highlightedFloor
         self.autoExpandForFloor = autoExpandForFloor
@@ -1812,7 +1815,7 @@ struct CommentRow: View {
                 isLoggedIn: session.isLoggedIn || session.currentUser != nil,
                 trailingLabel: settings.t("回复"),
                 onTrailingTap: { onReplyComment?(comment) },
-                onRequireLogin: { showLogin = true },
+                onRequireLogin: { onRequireLogin?() },
                 onReacted: { kind, remove, current in
                     if let cid = comment.commentID {
                         onReacted?(cid, kind, remove, current)
@@ -1843,6 +1846,7 @@ struct CommentRow: View {
                                            onFollowTap: onFollowTap,
                                            onBlockTap: onBlockTap,
                                            onBanTap: onBanTap,
+                                           onRequireLogin: onRequireLogin,
                                            depth: depth + 1,
                                            parentName: comment.author,
                                            parentUID: comment.authorUID,
@@ -1879,8 +1883,7 @@ struct CommentRow: View {
                 : Color.clear
         )
         .animation(.easeOut(duration: 0.35), value: highlightedFloor)
-        // 三动作确认弹窗在 ReactionBar 内；toast 上抛详情页 banner。
-        .sheet(isPresented: $showLogin) { LoginSheet() }
+        // 三动作确认弹窗在 ReactionBar 内；toast 与登录页上抛详情页根视图。
     }
 }
 

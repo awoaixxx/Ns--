@@ -4,6 +4,32 @@
 
 ---
 
+## v1.16
+
+**发布版本**：`Ns-- 1.16`（build `17`）
+
+### 修复
+- **修复刷帖弹 Cloudflare 后退出登录导致登录页打不开 / 白屏的问题**：
+  - 登录页 `LoginWebView` 不再从共享存储注入刷帖失败残留的 `cf_chl_*` / 失效 Cloudflare Cookie，改为干净的隔离容器并强制忽略本地缓存加载。
+  - 登录页不再强行覆盖 `customUserAgent`，使用系统真实 `WKWebView` UA 以匹配 Cloudflare 验证指纹；同时捕获真实 `navigator.userAgent` 供 `HTTPClient` / `WebFallback` 复用，并修正兜底 UA 的次版本号。
+  - 登录成功后将新获取的 `cf_clearance` Cookie 同步回 `WKWebsiteDataStore.default()` 与 `HTTPCookieStorage.shared`，避免回首页刷帖再次立即触发 CF。
+  - 补齐 `LoginWebView` / `LoginSheet` 的加载进度条、错误原因提示、手动刷新、「清除验证缓存并重试」、「在 Safari 打开」、`WKUIDelegate` 弹窗/对话框支持及渲染进程崩溃恢复，不再静默白屏。
+  - 修复 `LoginWebView` 与 `NodeImageAuthWebView` 的 `dismantleUIView` 漏写 `static` 导致弹窗关闭后定时器泄漏的问题。
+- **修复退出登录/切号时的会话竞态**：
+  - 新增 `SessionStore.sessionEpoch` 世代号；退出登录、切号、删除账号时立即递增世代号并取消在途 `WebFallback` 降级请求，阻止旧响应回写已退出的 `guest-*` 槽位。
+  - 退出登录时同步清理共享存储中的失效 Cloudflare Cookie；完善 `NSCookieClass` 对 `cf_*` / `__cf*` / `_ga*` 的排除分类。
+- **优化登录入口**：
+  - 首页出现 Cloudflare 或登录错误时，在「重试」旁新增「去登录 / 验证」按钮，验证完成后自动刷新当前板块。
+  - 修复「账号管理 → 添加账号」同步执行 `showLogin = true; dismiss()` 可能导致的弹窗丢失问题。
+  - 将评论行 `CommentRow` 内嵌的 `.sheet(isPresented: $showLogin)` 上提到 `PostDetailView` 统一管理。
+
+### 安装说明
+- 未签名 IPA（`Ns---1.16.ipa`），需自行签名安装（AltStore / SideStore / TrollStore / 自有证书）。
+- Bundle ID：`com.example.nodeseekswift`，覆盖安装保留登录状态与全部设置。
+- 最低支持 iOS 17，仅限 iPhone。
+
+---
+
 ## v1.15
 
 **发布版本**：`Ns-- 1.15`（build `16`）

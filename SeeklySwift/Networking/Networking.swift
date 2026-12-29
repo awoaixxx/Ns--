@@ -9,13 +9,15 @@ import Security
 
 enum NSConfig {
     static let base = "https://www.nodeseek.com"
-    /// 登录页是 /signIn.html（不是 /signin）。注：Views 层仍写 /signin，需另行改。
     static let loginURL = base + "/signIn.html"
     static let htmlAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     static let imageAccept = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
-    /// The one and only UA for the whole app (URLSession + WKWebView + images).
-    /// 按当前系统版本/设备动态拼 Safari UA：cf_clearance 与 UA 绑定，写死旧版本易触发过盾。
-    static let userAgent: String = {
+    private static let uaLock = NSLock()
+    private static let uaDefaultsKey = "ns.resolvedUserAgent"
+    private static var _resolvedUserAgent: String? = UserDefaults.standard.string(forKey: uaDefaultsKey)
+    /// 按当前系统版本/设备动态拼的兜底 Safari UA；一旦登录 WebView 读到真实
+    /// navigator.userAgent，会优先使用真实值，避免 cf_clearance 与 UA 指纹不匹配。
+    static let fallbackUserAgent: String = {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let osToken = os.patchVersion > 0
             ? "\(os.majorVersion)_\(os.minorVersion)_\(os.patchVersion)"
@@ -23,8 +25,26 @@ enum NSConfig {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let platform = isPad ? "iPad" : "iPhone"
         let cpu = isPad ? "CPU OS" : "CPU iPhone OS"
-        return "Mozilla/5.0 (\(platform); \(cpu) \(osToken) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(os.majorVersion).0 Mobile/15E148 Safari/604.1"
+        return "Mozilla/5.0 (\(platform); \(cpu) \(osToken) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(os.majorVersion).\(os.minorVersion) Mobile/15E148 Safari/604.1"
     }()
+    /// The one and only UA for HTTPClient / WebFallback / images.
+    static var userAgent: String {
+        uaLock.lock()
+        defer { uaLock.unlock() }
+        if let ua = _resolvedUserAgent, !ua.isEmpty { return ua }
+        return fallbackUserAgent
+    }
+    static func updateResolvedUserAgent(_ ua: String) {
+        let trimmed = ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("AppleWebKit/") else { return }
+        uaLock.lock()
+        let changed = (_resolvedUserAgent != trimmed)
+        _resolvedUserAgent = trimmed
+        uaLock.unlock()
+        if changed {
+            UserDefaults.standard.set(trimmed, forKey: uaDefaultsKey)
+        }
+    }
     static var acceptLanguage: String {
         let langs = Locale.preferredLanguages.map { $0.replacingOccurrences(of: "_", with: "-") }.filter { !$0.isEmpty }
         guard !langs.isEmpty else { return "en-US,en;q=0.9" }
@@ -41,12 +61,26 @@ enum NSConfig {
 /// Cookie 分类（排除法）：站点登录 Cookie 名不硬编码，凡 nodeseek 域下
 /// 非 Cloudflare、非站点偏好的都算账号会话 Cookie。
 enum NSCookieClass {
+    /// 一次性 Cloudflare 挑战/风控状态 Cookie：绝不能跨 WebView 注入或回写。
+    static func isCloudflareChallenge(name: String) -> Bool {
+        let n = name.lowercased()
+        return ["__cf_bm", "_cfuvid", "__cflb"].contains(n) || n.hasPrefix("cf_chl_")
+    }
+    /// 仅长期过盾凭证（cf_clearance）：可在用户真实过盾后同步回共享存储。
+    static func isCloudflareClearance(name: String) -> Bool {
+        name.lowercased() == "cf_clearance"
+    }
     static func isCloudflare(name: String) -> Bool {
         let n = name.lowercased()
-        return ["cf_clearance", "__cf_bm", "_cfuvid", "__cflb"].contains(n) || n.hasPrefix("cf_chl_")
+        return isCloudflareClearance(name: n)
+            || isCloudflareChallenge(name: n)
+            || n.hasPrefix("cf_")
+            || n.hasPrefix("__cf")
     }
     static func isPreference(name: String) -> Bool {
-        ["colorscheme", "sortby", "hmti_"].contains(name.lowercased())
+        let n = name.lowercased()
+        return ["colorscheme", "sortby", "hmti_"].contains(n)
+            || n == "_ga" || n == "_gid" || n == "_gat" || n.hasPrefix("_ga_")
     }
     static func isAccountSession(name: String, domain: String) -> Bool {
         NSConfig.isNodeSeekDomain(domain) && !isCloudflare(name: name) && !isPreference(name: name)
@@ -109,6 +143,8 @@ final class SessionStore: ObservableObject {
     @Published var currentID: String = "main"
     @Published var currentUser: NSUser?
     @Published var sessionExpired = false
+    /// 每次退出登录/切换或删除账号时递增，用来拦截在途响应回写旧会话 Cookie。
+    private(set) var sessionEpoch = 0
     private var persistTask: Task<Void, Never>?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
@@ -180,8 +216,12 @@ final class SessionStore: ObservableObject {
     /// 只存账号会话 Cookie：cf_clearance/sortBy 等不进快照，
     /// 否则旧过盾 Cookie 会在切号时覆盖最新状态（P0-7）；
     /// sortBy 等偏好 Cookie 也不再触发 Keychain 同步写（P2）。
-    func mergeCookies(_ incoming: [HTTPCookie], accountID: String? = nil, name: String? = nil, uid: Int? = nil) {
+    func mergeCookies(_ incoming: [HTTPCookie], accountID: String? = nil, name: String? = nil, uid: Int? = nil, expectedEpoch: Int? = nil) {
+        if let expectedEpoch, expectedEpoch != sessionEpoch { return }
         let id = accountID ?? currentID
+        // 游客态下后台响应（accountID == nil）绝不自动把响应 Cookie 写进 guest 槽位，
+        // 避免退出登录后在途请求或非会话 Cookie 意外把登录态“复活”。
+        if accountID == nil, id.hasPrefix("guest-"), !isLoggedIn { return }
         let existing = accounts.first { $0.id == id }
         var merged = (existing?.cookies ?? []).filter { NSCookieClass.isAccountSession($0) }
         let before = merged
@@ -218,6 +258,8 @@ final class SessionStore: ObservableObject {
     }
 
     func switchAccount(_ id: String) {
+        sessionEpoch += 1
+        WebFallback.shared.cancelAllAndReset()
         currentID = id; currentUser = nil; sessionExpired = false
         // 同步清旧账号的 currentUser 缓存，防切号后串号显示（P0-7）。
         UserDefaults.standard.removeObject(forKey: "ns.currentUser")
@@ -227,6 +269,10 @@ final class SessionStore: ObservableObject {
 
     func removeAccount(_ id: String) {
         let wasCurrent = currentID == id
+        if wasCurrent {
+            sessionEpoch += 1
+            WebFallback.shared.cancelAllAndReset()
+        }
         accounts.removeAll { $0.id == id }
         if wasCurrent {
             currentID = accounts.first?.id ?? "main"; currentUser = nil
@@ -244,14 +290,21 @@ final class SessionStore: ObservableObject {
     /// 界面回到未登录态（不自动切到下一个账号）。currentID
     /// 指向一个空槽位，重新登录时在此槽位建新快照；
     /// 账号管理里仍可手动切到保留的其他账号。
+    /// 同时递增 sessionEpoch、取消在途 WebFallback 请求并清理
+    /// 失效的 Cloudflare 挑战 Cookie，防止脏 Cookie 污染后续登录。
     func logout() {
+        sessionEpoch += 1
+        WebFallback.shared.cancelAllAndReset()
         accounts.removeAll { $0.id == currentID }
         currentID = "guest-\(UUID().uuidString)"
         currentUser = nil
         sessionExpired = false
         UserDefaults.standard.removeObject(forKey: "ns.currentUser")
         persist(); applyToHTTPCookieStorage()
-        Task { await WebCookieSync.pushToWebView([]) }
+        Task {
+            await WebCookieSync.pushToWebView([])
+            await WebCookieSync.clearCloudflareCookies()
+        }
     }
 
     func setCurrentUser(_ u: NSUser?) {
@@ -276,6 +329,31 @@ enum WebCookieSync {
         for c in await store.allCookies() where NSCookieClass.isAccountSession(c) { await store.deleteCookie(c) }
         for r in records where NSCookieClass.isAccountSession(r) {
             if let c = r.cookie { await store.setCookie(c) }
+        }
+    }
+    /// 将登录页刚通过验证获得的 cf_clearance 同步回共享 WebView 与 HTTPCookieStorage，
+    /// 避免回首页刷帖时丢掉新过盾状态再次弹 CF。一次性 cf_chl_* 等挑战 Cookie 不同步。
+    @MainActor static func pushClearanceCookies(_ cookies: [HTTPCookie]) async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let shared = HTTPCookieStorage.shared
+        for c in cookies where NSConfig.isNodeSeekDomain(c.domain)
+            && NSCookieClass.isCloudflareClearance(name: c.name) {
+            await store.setCookie(c)
+            shared.setCookie(c)
+        }
+    }
+    /// 清理共享 WebView 与 HTTPCookieStorage 中的 Cloudflare Cookie，
+    /// 用于退出登录或遭遇 CF 循环后重置干净状态。
+    @MainActor static func clearCloudflareCookies() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for c in await store.allCookies()
+        where NSConfig.isNodeSeekDomain(c.domain) && NSCookieClass.isCloudflare(name: c.name) {
+            await store.deleteCookie(c)
+        }
+        let shared = HTTPCookieStorage.shared
+        for c in shared.cookies ?? []
+        where NSConfig.isNodeSeekDomain(c.domain) && NSCookieClass.isCloudflare(name: c.name) {
+            shared.deleteCookie(c)
         }
     }
     @MainActor static func pullFromWebView() async -> [HTTPCookie] {
@@ -395,12 +473,13 @@ final class HTTPClient {
         guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
             throw NSErr.msg("非法地址")
         }
+        let epoch = await MainActor.run { SessionStore.shared.sessionEpoch }
         let req = await makeRequest(url, method: "GET", body: nil, json: false, extra: [:])
         do {
             let (data, resp) = try await session.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let html = String(decoding: data, as: UTF8.self)
-            await syncResponseCookies(resp)
+            await syncResponseCookies(resp, expectedEpoch: epoch)
             if Self.isCloudflare(html, status: status) || status == 403 || status == 503 {
                 let r = try await WebFallback.shared.fetchHTMLResolved(url: url)
                 return (r.html, r.finalURL ?? resp.url)
@@ -421,13 +500,14 @@ final class HTTPClient {
         guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
             throw NSErr.msg("非法地址")
         }
+        let epoch = await MainActor.run { SessionStore.shared.sessionEpoch }
         let data = body.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) } // 与 DynamicSign 键序一致（P2）
         let req = await makeRequest(url, method: method, body: data, json: body != nil,
                                     extra: extra.merging(["Accept": "application/json",
                                                           "X-Requested-With": "XMLHttpRequest"]) { a, _ in a })
         let (respData, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        await syncResponseCookies(resp)
+        await syncResponseCookies(resp, expectedEpoch: epoch)
         let text = String(decoding: respData, as: UTF8.self)
         if Self.isCloudflare(text, status: status) { throw NSErr.cloudflare }
         if status == 401 { throw NSErr.notLoggedIn }
@@ -466,19 +546,22 @@ final class HTTPClient {
         guard let url = URL(string: path.hasPrefix("http") ? path : NSConfig.base + path) else {
             throw NSErr.msg("非法地址")
         }
+        let epoch = await MainActor.run { SessionStore.shared.sessionEpoch }
         let req = await makeRequest(url, method: method, body: body,
                                     json: body != nil, extra: extra)
         let (data, resp) = try await session.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        await syncResponseCookies(resp)
+        await syncResponseCookies(resp, expectedEpoch: epoch)
         return (data, status)
     }
 
-    @MainActor private func syncResponseCookies(_ resp: URLResponse) {
+    @MainActor private func syncResponseCookies(_ resp: URLResponse, expectedEpoch: Int) {
         guard let http = resp as? HTTPURLResponse, let url = http.url,
               let fields = http.allHeaderFields as? [String: String] else { return }
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-        if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }
+        if !cookies.isEmpty {
+            SessionStore.shared.mergeCookies(cookies, expectedEpoch: expectedEpoch)
+        }
     }
 }
 
@@ -499,6 +582,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     private var readySelector: String?
     /// 代次号：超时/失败后旧 didFinish 任务不得误伤下一个排队请求。
     private var generation = 0
+    private var requestEpoch = 0
     private var finishing = false
     /// 常驻复用隐藏 WKWebView：不每次重建 WebContent 进程。
     private var reusableWebView: WKWebView?
@@ -508,6 +592,30 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     /// 主框架真实 HTTP 状态码：判定拦截页时用它，不再硬编码 403
     /// （硬编码会让含 cloudflare 字样的正常帖子在降级里必误判）。
     private var lastMainFrameStatus: Int = 200
+
+    /// 退出登录或切换账号时调用：取消当前及排队中的全部降级请求，
+    /// 重置 Cookie 同步缓存，避免旧响应回写新会话或沿用旧状态。
+    func cancelAllAndReset() {
+        timeoutTask?.cancel(); timeoutTask = nil
+        generation += 1
+        finishing = false
+        lastSyncedCookieHeader = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+        targetURL = nil
+        readySelector = nil
+        currentRequestID = nil
+        lastMainFrameStatus = 200
+        let pendingCont = continuation
+        continuation = nil
+        let pendingWaiters = waiters
+        waiters.removeAll()
+        pendingCont?.resume(throwing: CancellationError())
+        for w in pendingWaiters {
+            w.cont.resume(throwing: CancellationError())
+        }
+    }
 
     /// 屏蔽图片/媒体/字体/样式表子资源，只保留 document 与
     /// script（Cloudflare 过盾与 window.__config__ 不受影响），
@@ -532,7 +640,10 @@ final class WebFallback: NSObject, WKNavigationDelegate {
     }
 
     private func obtainWebView() async -> WKWebView {
-        if let existing = reusableWebView { return existing }
+        if let existing = reusableWebView {
+            existing.customUserAgent = NSConfig.userAgent
+            return existing
+        }
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         if let rules = await ensureContentRuleList() {
@@ -582,6 +693,7 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         currentRequestID = id
         generation += 1
         let gen = generation
+        requestEpoch = SessionStore.shared.sessionEpoch
         finishing = false
         lastMainFrameStatus = 200
         continuation = cont; targetURL = url; self.readySelector = readySelector
@@ -705,8 +817,11 @@ final class WebFallback: NSObject, WKNavigationDelegate {
         guard gen == generation, !finishing, continuation != nil else { return }
         finishing = true
         timeoutTask?.cancel(); timeoutTask = nil
+        let epoch = requestEpoch
         let cookies = await WebCookieSync.pullFromWebView()
-        if !cookies.isEmpty { SessionStore.shared.mergeCookies(cookies) }  // merge, never wipe
+        if !cookies.isEmpty {
+            SessionStore.shared.mergeCookies(cookies, expectedEpoch: epoch)
+        }
         guard gen == generation, let c = continuation else { return }
         continuation = nil
         if html.isEmpty || HTTPClient.isCloudflare(html, status: self.lastMainFrameStatus) {

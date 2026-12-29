@@ -2108,7 +2108,7 @@ struct NodeImageAuthWebView: UIViewRepresentable {
         return wv
     }
     func updateUIView(_ wv: WKWebView, context: Context) {}
-    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
         coordinator.stop()
         wv.configuration.userContentController
             .removeScriptMessageHandler(forName: "nodeImageAuthorization")

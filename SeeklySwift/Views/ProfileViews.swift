@@ -22,23 +22,50 @@ import PhotosUI
 // Switching to 邮箱登录 cannot bounce back: no logged-in user parses
 // out of a login form page.
 struct LoginWebView: UIViewRepresentable {
+    @Binding var isLoading: Bool
+    @Binding var errorMessage: String?
+    var reloadToken: Int
+    var clearCookiesToken: Int
     var onSuccess: () -> Void
+
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
         let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.customUserAgent = NSConfig.userAgent
+        // 不覆盖 customUserAgent：让登录 WebView 使用系统真实 Safari/WebKit UA，
+        // 避免 Cloudflare Turnstile 校验 UA/Client Hints 不一致而卡住或拦截。
         wv.navigationDelegate = context.coordinator
+        wv.uiDelegate = context.coordinator
         context.coordinator.webView = wv
+        context.coordinator.parent = self
+        context.coordinator.lastReloadToken = reloadToken
+        context.coordinator.lastClearCookiesToken = clearCookiesToken
         context.coordinator.begin(onSuccess: onSuccess)
         return wv
     }
-    func updateUIView(_ wv: WKWebView, context: Context) {}
-    func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) { coordinator.stop() }
+    func updateUIView(_ wv: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.lastClearCookiesToken != clearCookiesToken {
+            context.coordinator.lastClearCookiesToken = clearCookiesToken
+            context.coordinator.lastReloadToken = reloadToken
+            context.coordinator.clearAndReload()
+        } else if context.coordinator.lastReloadToken != reloadToken {
+            context.coordinator.lastReloadToken = reloadToken
+            context.coordinator.reloadLogin()
+        }
+    }
+    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         weak var webView: WKWebView?
+        private var popupWebView: WKWebView?
+        var parent: LoginWebView?
+        var lastReloadToken = 0
+        var lastClearCookiesToken = 0
         private var timer: Timer?
         private var done = false
         private var checking = false
@@ -47,6 +74,8 @@ struct LoginWebView: UIViewRepresentable {
         private var checkTask: Task<Void, Never>?
         private var retryTask: Task<Void, Never>?
         private var navFailures = 0
+        private var processCrashRetries = 0
+        private var lastMainFrameStatus = 200
 
         // NodeSeekPageScripts.outerHTMLWithCapturedConfig (NS Connect):
         // plain outerHTML misses window.__config__.user, which is where
@@ -62,19 +91,36 @@ struct LoginWebView: UIViewRepresentable {
         })()
         """
 
+        private func makeLoginRequest() -> URLRequest {
+            var req = URLRequest(url: URL(string: NSConfig.loginURL)!)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.timeoutInterval = 30
+            return req
+        }
+
+        private func setUIState(loading: Bool? = nil, error: String?? = nil) {
+            Task { @MainActor [weak self] in
+                guard let self, !self.done, let parent = self.parent else { return }
+                if let loading { parent.isLoading = loading }
+                if let error { parent.errorMessage = error }
+            }
+        }
+
+        private func captureUserAgent(from wv: WKWebView) async {
+            if let ua = (try? await wv.evaluateJavaScript("navigator.userAgent")) as? String {
+                NSConfig.updateResolvedUserAgent(ua)
+            }
+        }
+
         func begin(onSuccess: @escaping () -> Void) {
-            beginTask = Task { @MainActor in
-                guard let wv = webView, !done else { return }
-                // Inject only Cloudflare cookies from the shared store.
-                let store = wv.configuration.websiteDataStore.httpCookieStore
-                for c in await WebCookieSync.pullFromWebView()
-                where NSCookieClass.isCloudflare(name: c.name) {
-                    await store.setCookie(c)
-                }
-                guard !done, !Task.isCancelled else { return }
-                wv.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
-                timer?.invalidate()
-                timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            beginTask = Task { @MainActor [weak self] in
+                guard let self, let wv = self.webView, !self.done else { return }
+                // 登录页始终以干净的 nonPersistent() 容器打开，绝不从共享存储
+                // 注入刷帖失败残留的 cf_chl_* / 失效 cf_clearance，防止污染过盾流程。
+                self.setUIState(loading: true, error: .some(nil))
+                wv.load(self.makeLoginRequest())
+                self.timer?.invalidate()
+                self.timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                     guard let self, !self.done, let wv = self.webView else { return }
                     self.checkTask = Task { @MainActor in
                         await self.checkLoginStatus(wv, onSuccess: onSuccess)
@@ -82,6 +128,37 @@ struct LoginWebView: UIViewRepresentable {
                 }
             }
         }
+
+        func reloadLogin() {
+            guard let wv = webView, !done else { return }
+            retryTask?.cancel(); retryTask = nil
+            navFailures = 0
+            processCrashRetries = 0
+            lastMainFrameStatus = 200
+            popupWebView?.removeFromSuperview(); popupWebView = nil
+            setUIState(loading: true, error: .some(nil))
+            wv.load(makeLoginRequest())
+        }
+
+        func clearAndReload() {
+            guard let wv = webView, !done else { return }
+            retryTask?.cancel(); retryTask = nil
+            navFailures = 0
+            processCrashRetries = 0
+            lastMainFrameStatus = 200
+            popupWebView?.removeFromSuperview(); popupWebView = nil
+            setUIState(loading: true, error: .some(nil))
+            Task { @MainActor [weak self, weak wv] in
+                await WebCookieSync.clearCloudflareCookies()
+                guard let wv else { return }
+                let dataStore = wv.configuration.websiteDataStore
+                let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+                await dataStore.removeData(ofTypes: allTypes, modifiedSince: .distantPast)
+                guard let self, !self.done else { return }
+                wv.load(self.makeLoginRequest())
+            }
+        }
+
         /// 关闭/销毁时置 done 并取消全部在途任务，定时器与回调不再残留；
         /// 正在 finish 的那次检查不取消（它要完成落盘与 onSuccess）。
         func stop() {
@@ -89,6 +166,7 @@ struct LoginWebView: UIViewRepresentable {
             timer?.invalidate(); timer = nil
             beginTask?.cancel(); beginTask = nil
             retryTask?.cancel(); retryTask = nil
+            popupWebView?.removeFromSuperview(); popupWebView = nil
             if !finishing { checkTask?.cancel() }
             checkTask = nil
         }
@@ -107,6 +185,7 @@ struct LoginWebView: UIViewRepresentable {
                 .filter { NSConfig.isNodeSeekDomain($0.domain) }
             guard !done, !Task.isCancelled,
                   cookies.contains(where: { NSCookieClass.isAccountSession($0) }) else { return }
+            await captureUserAgent(from: wv)
             await finish(cookies: cookies, user: user, onSuccess: onSuccess)
         }
 
@@ -119,20 +198,58 @@ struct LoginWebView: UIViewRepresentable {
             retryTask?.cancel(); retryTask = nil
             SessionStore.shared.mergeCookies(cookies, accountID: "\(user.uid)",
                                              name: user.name, uid: user.uid)
+            // 先把登录页刚获得的 cf_clearance 同步回共享 WebView 与 HTTPCookieStorage，
+            // 这样紧随其后的 currentUser() 和回首页刷帖都不会立刻再次触发 CF。
+            await WebCookieSync.pushClearanceCookies(cookies)
+            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
             if let fresh = try? await PostRepository().currentUser() {
                 SessionStore.shared.setCurrentUser(fresh)
             } else {
                 SessionStore.shared.setCurrentUser(user)
             }
             SessionStore.shared.sessionExpired = false
-            // Keep the shared web view in sync for hidden-page fallback.
-            await WebCookieSync.pushToWebView(SessionStore.shared.currentCookies)
             onSuccess()
         }
 
+        // MARK: WKNavigationDelegate
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard webView === self.webView, !done else { return }
+            lastMainFrameStatus = 200
+            setUIState(loading: true, error: .some(nil))
+        }
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if webView === self.webView,
+               navigationResponse.isForMainFrame,
+               let http = navigationResponse.response as? HTTPURLResponse {
+                lastMainFrameStatus = http.statusCode
+            }
+            decisionHandler(.allow)
+        }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            navFailures = 0
-            // Poll timer covers this too; didFinish just makes it snappier.
+            guard !done else { return }
+            if webView === self.webView {
+                navFailures = 0
+                processCrashRetries = 0
+                setUIState(loading: false)
+                Task { @MainActor [weak self, weak webView] in
+                    guard let self, let webView, !self.done else { return }
+                    await self.captureUserAgent(from: webView)
+                    // 仅对非 Cloudflare 挑战的真实 HTTP 5xx/404 提示错误；
+                    // CF 质询页本身返回 403/503，绝不能遮挡交互验证组件。
+                    if self.lastMainFrameStatus >= 400 {
+                        let html = (try? await webView.evaluateJavaScript("document.documentElement.outerHTML")) as? String ?? ""
+                        if !HTTPClient.isCloudflare(html, status: self.lastMainFrameStatus),
+                           !html.contains("signIn"),
+                           HTMLParse.parseCurrentUser(html) == nil,
+                           self.lastMainFrameStatus != 403,
+                           self.lastMainFrameStatus != 503 {
+                            self.setUIState(error: .some("登录页返回 HTTP \(self.lastMainFrameStatus)，请点击重试或清缓存重试"))
+                        }
+                    }
+                }
+            }
         }
         func webView(_ webView: WKWebView,
                      didFailProvisionalNavigation navigation: WKNavigation!,
@@ -144,37 +261,210 @@ struct LoginWebView: UIViewRepresentable {
                      withError error: Error) {
             handleNavFailure(webView, error)
         }
-        /// 导航失败（建连失败/中断）：有限次自动重载登录页，
-        /// 不无限重试；用户取消类错误忽略，关闭后 done 拦截。
-        private func handleNavFailure(_ webView: WKWebView, _ error: Error) {
-            guard !done else { return }
-            if (error as? URLError)?.code == .cancelled { return }
-            guard navFailures < 2 else { return }
-            navFailures += 1
-            retryTask?.cancel()
-            retryTask = Task { @MainActor [weak self, weak webView] in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard let self, !self.done, !Task.isCancelled,
-                      let webView else { return }
-                webView.load(URLRequest(url: URL(string: NSConfig.loginURL)!))
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard webView === self.webView, !done else { return }
+            if processCrashRetries < 1 {
+                processCrashRetries += 1
+                setUIState(loading: true, error: .some(nil))
+                webView.load(makeLoginRequest())
+            } else {
+                setUIState(loading: false, error: .some("网页渲染进程异常中断，请点击重试"))
             }
+        }
+        /// 导航失败（建连失败/中断）：有限次自动重载登录页，
+        /// 超过次数后显式展示错误原因与重试按钮，不再静默白屏。
+        private func handleNavFailure(_ webView: WKWebView, _ error: Error) {
+            guard webView === self.webView, !done else { return }
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+            // WKErrorFrameLoadInterruptedByPolicyChange(102) / PlugInHandledLoad(204)
+            if ns.domain == "WebKitErrorDomain", (ns.code == 102 || ns.code == 204) { return }
+            if navFailures < 2 {
+                navFailures += 1
+                setUIState(loading: true, error: .some(nil))
+                retryTask?.cancel()
+                retryTask = Task { @MainActor [weak self, weak webView] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard let self, !self.done, !Task.isCancelled,
+                          let webView else { return }
+                    webView.load(self.makeLoginRequest())
+                }
+            } else {
+                setUIState(loading: false, error: .some("登录页加载失败：\(error.localizedDescription)"))
+            }
+        }
+
+        // MARK: WKUIDelegate
+        func webView(_ webView: WKWebView,
+                     createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            guard navigationAction.targetFrame == nil else { return nil }
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.translatesAutoresizingMaskIntoConstraints = false
+            popupWebView?.removeFromSuperview()
+            popupWebView = popup
+            if let host = webView.superview ?? Optional(webView) {
+                host.addSubview(popup)
+                NSLayoutConstraint.activate([
+                    popup.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                    popup.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                    popup.topAnchor.constraint(equalTo: host.topAnchor),
+                    popup.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                ])
+            }
+            return popup
+        }
+        func webViewDidClose(_ webView: WKWebView) {
+            guard webView === popupWebView else { return }
+            popupWebView?.removeFromSuperview()
+            popupWebView = nil
+        }
+        private func topPresenter(from webView: WKWebView) -> UIViewController? {
+            var vc = webView.window?.rootViewController
+            while let presented = vc?.presentedViewController {
+                vc = presented
+            }
+            return vc
+        }
+        func webView(_ webView: WKWebView,
+                     runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping () -> Void) {
+            guard let presenter = topPresenter(from: webView) else {
+                completionHandler(); return
+            }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler() })
+            presenter.present(alert, animated: true)
+        }
+        func webView(_ webView: WKWebView,
+                     runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (Bool) -> Void) {
+            guard let presenter = topPresenter(from: webView) else {
+                completionHandler(false); return
+            }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+            presenter.present(alert, animated: true)
+        }
+        func webView(_ webView: WKWebView,
+                     runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (String?) -> Void) {
+            guard let presenter = topPresenter(from: webView) else {
+                completionHandler(nil); return
+            }
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+            alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in
+                completionHandler(alert.textFields?.first?.text)
+            })
+            presenter.present(alert, animated: true)
         }
     }
 }
 
 struct LoginSheet: View {
     @Environment(\.dismiss) var dismiss
+    var onLoggedIn: (() -> Void)? = nil
+    @State private var isLoading = true
+    @State private var errorMessage: String? = nil
+    @State private var reloadToken = 0
+    @State private var clearCookiesToken = 0
+
     var body: some View {
         NavigationStack {
-            LoginWebView { dismiss() }
-                .navigationTitle("登录 NodeSeek").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() } } }
-                .safeAreaInset(edge: .bottom) {
-                    Text("在网页中完成登录（含 Cloudflare 验证），成功后自动同步并关闭")
-                        .font(.footnote).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
+            ZStack {
+                LoginWebView(
+                    isLoading: $isLoading,
+                    errorMessage: $errorMessage,
+                    reloadToken: reloadToken,
+                    clearCookiesToken: clearCookiesToken
+                ) {
+                    onLoggedIn?()
+                    dismiss()
                 }
+                if let errorMessage {
+                    VStack(spacing: 14) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 36))
+                            .foregroundColor(.orange)
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        HStack(spacing: 12) {
+                            Button("重试") {
+                                self.errorMessage = nil
+                                reloadToken += 1
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("清缓存重试") {
+                                self.errorMessage = nil
+                                clearCookiesToken += 1
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        if let url = URL(string: NSConfig.loginURL) {
+                            Link("在浏览器中打开", destination: url)
+                                .font(.footnote)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemBackground).opacity(0.96))
+                }
+            }
+            .overlay(alignment: .top) {
+                if isLoading && errorMessage == nil {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .allowsHitTesting(false)
+                }
+            }
+            .navigationTitle("登录 NodeSeek").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        errorMessage = nil
+                        reloadToken += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新登录页")
+                    Menu {
+                        Button {
+                            errorMessage = nil
+                            clearCookiesToken += 1
+                        } label: {
+                            Label("清除验证缓存并重试", systemImage: "trash")
+                        }
+                        if let url = URL(string: NSConfig.loginURL) {
+                            Link(destination: url) {
+                                Label("在 Safari 打开", systemImage: "safari")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Text("在网页中完成登录（含 Cloudflare 验证），成功后自动同步并关闭")
+                    .font(.footnote).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity).padding(10).background(.ultraThinMaterial)
+            }
         }
     }
 }
@@ -2045,7 +2335,11 @@ struct AccountsView: View {
             Button {
                 // 新账号走 LoginWebView 的 nonPersistent() 隔离存储，
                 // 不清共享 WebView Cookie（会误伤当前账号的过盾/会话）。
-                showLogin = true; dismiss()
+                // 先退出账号管理页再弹登录页，避免 pop 与 sheet 并发冲突丢失弹窗。
+                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showLogin = true
+                }
             } label: { Label("添加账号", systemImage: "plus.circle") }
         }
         .navigationTitle("账号管理").navigationBarTitleDisplayMode(.inline)

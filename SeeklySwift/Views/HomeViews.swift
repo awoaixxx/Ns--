@@ -317,6 +317,7 @@ struct HomeView: View {
     let chrome: ScrollChromeController
     @Namespace private var categoryNS
     @State private var showEditor = false
+    @State private var showLogin = false
     @State private var target: PostListTarget?
     @State private var showSortLabel = false
     @State private var sortLabelToken = 0
@@ -360,7 +361,8 @@ struct HomeView: View {
                             onOpen: { post in
                                 target = .post(post)
                                 local.recordView(post)
-                            }
+                            },
+                            onRequireLogin: { showLogin = true }
                         )
                         .tag(cat)
                     }
@@ -445,6 +447,11 @@ struct HomeView: View {
             .postListDestination($target)
             .sheet(isPresented: $showEditor) {
                 EditorSheet(mode: .newPost) {
+                    Task { await vm.load(category: vm.category, reset: true) }
+                }
+            }
+            .sheet(isPresented: $showLogin) {
+                LoginSheet {
                     Task { await vm.load(category: vm.category, reset: true) }
                 }
             }
@@ -925,6 +932,7 @@ private struct CategoryFeedPage: View {
     let chrome: ScrollChromeController
     let scrollTopTick: Int
     let onOpen: (PostSummary) -> Void
+    let onRequireLogin: () -> Void
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var local: LocalStore
@@ -983,8 +991,17 @@ private struct CategoryFeedPage: View {
                                 .font(.footnote)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
-                            Button("重试") {
-                                Task { await vm.load(category: category, reset: true) }
+                            HStack(spacing: 12) {
+                                Button("重试") {
+                                    Task { await vm.load(category: category, reset: true) }
+                                }
+                                .buttonStyle(.bordered)
+                                if e.contains("Cloudflare") || e.contains("登录") {
+                                    Button("去登录 / 验证") {
+                                        onRequireLogin()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                }
                             }
                         }
                         .padding(30)
