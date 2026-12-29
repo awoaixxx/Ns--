@@ -1505,18 +1505,12 @@ struct ChatView: View {
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var isSystemThread: Bool {
-        let lower = peerName.lowercased()
-        return thread.uid == 1 || peerName.contains("系统") || lower.contains("system")
-    }
-
     /// 气泡链接原生路由：站内帖子带 #楼层定位、用户进主页、
     /// 其余站内页登录态内嵌网页，真外链按链接打开方式设置。
     private func handleChatLink(_ url: URL) {
         if RichLink.handle(
             url,
             onMention: { uid, name in
-                guard !isSystemThread else { return }
                 navTarget = .user(uid: uid, name: name)
             },
             onPost: { pid in
@@ -1871,7 +1865,6 @@ struct ChatView: View {
                 myUID: session.currentUser?.uid ?? 0,
                 myName: session.currentUser?.displayName ?? "",
                 myAvatarURL: session.currentUser?.avatarURL,
-                disableUserProfileLinks: isSystemThread,
                 onTapPeerAvatar: { navTarget = .user(uid: thread.uid, name: peerName) },
                 onLink: { handleChatLink($0) }
             )
@@ -2061,7 +2054,6 @@ private struct ChatMessageRow: View {
     let myUID: Int
     let myName: String
     let myAvatarURL: String?
-    var disableUserProfileLinks: Bool = false
     let onTapPeerAvatar: () -> Void
     let onLink: (URL) -> Void
     @EnvironmentObject var settings: AppSettings
@@ -2078,7 +2070,6 @@ private struct ChatMessageRow: View {
                         .padding(.bottom, 3)
                     ChatBubbleContent(text: message.text, mine: true,
                                       isGroupStart: isGroupStart,
-                                      disableUserProfileLinks: disableUserProfileLinks,
                                       onLink: onLink)
                 }
                 if isGroupStart && myUID > 0 {
@@ -2097,7 +2088,6 @@ private struct ChatMessageRow: View {
                 }
                 ChatBubbleContent(text: message.text, mine: false,
                                   isGroupStart: isGroupStart,
-                                  disableUserProfileLinks: disableUserProfileLinks,
                                   onLink: onLink)
                 Spacer(minLength: 44)
             }
@@ -2112,7 +2102,6 @@ private struct ChatBubbleContent: View {
     let text: String
     let mine: Bool
     let isGroupStart: Bool
-    var disableUserProfileLinks: Bool = false
     let onLink: (URL) -> Void
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var settings: AppSettings
@@ -2182,17 +2171,6 @@ private struct ChatBubbleContent: View {
         }
     }
 
-    private func isUserProfileURL(_ url: URL) -> Bool {
-        let comps = url.pathComponents.filter { $0 != "/" }
-        if comps.count == 2 && comps[0] == "space" { return true }
-        if url.path == "/member",
-           URLComponents(url: url, resolvingAgainstBaseURL: false)?
-               .queryItems?.contains(where: { $0.name == "t" }) == true {
-            return true
-        }
-        return false
-    }
-
     /// 解析消息中的 Markdown 链接 [文本](url) 与裸链接，生成
     /// 可点击富文本；对方气泡跟随主题色、自己气泡白色带下划线保对比度。
     /// 长按复制仍用原始文本 str，不受渲染影响。
@@ -2221,17 +2199,11 @@ private struct ChatBubbleContent: View {
                 let urlStr = ns.substring(with: m.range(at: 2))
                 var seg = AttributedString(label)
                 if let url = RichLink.resolved(urlStr) {
-                    if disableUserProfileLinks && isUserProfileURL(url) {
-                        result.append(seg)
-                    } else {
-                        seg.link = url
-                        seg.foregroundColor = linkTint
-                        if mine { seg.underlineStyle = .single }
-                        result.append(seg)
-                    }
-                } else {
-                    result.append(seg)
+                    seg.link = url
+                    seg.foregroundColor = linkTint
+                    if mine { seg.underlineStyle = .single }
                 }
+                result.append(seg)
             } else if m.range(at: 3).location != NSNotFound {
                 var urlStr = ns.substring(with: m.range(at: 3))
                 // 裸链接尾随的中英文标点不进链接，留作普通文本。
@@ -2244,8 +2216,7 @@ private struct ChatBubbleContent: View {
                     urlStr.removeLast()
                 }
                 var seg = AttributedString(urlStr)
-                if let url = URL(string: urlStr),
-                   !(disableUserProfileLinks && isUserProfileURL(url)) {
+                if let url = URL(string: urlStr) {
                     seg.link = url
                     seg.foregroundColor = linkTint
                     if mine { seg.underlineStyle = .single }
